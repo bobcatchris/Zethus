@@ -160,6 +160,23 @@ struct Qwen9bEngine::Impl {
   std::unordered_map<std::string, std::shared_ptr<host::Buffer>> device_weights;
   std::shared_ptr<host::Buffer> device_x, device_y;
   std::uint64_t device_x_bytes{0}, device_y_bytes{0};
+
+  // Z-845 stage D: the whole-step arenas. When the backend answers every fused kind (ABI 1.26), one
+  // decoding step is enqueued against these resident buffers - no per-op download, no per-op sync -
+  // and only the sampled row of logits comes back. GDN conv/rec state and the KV arenas live on the
+  // card between steps.
+  bool device_stage{false};
+  struct DevStep {
+    std::shared_ptr<host::Buffer> work;    // x, xn, qkv/qg, z, a, b, gout, tmp, mlp g, mlp u
+    std::shared_ptr<host::Buffer> params;  // every layer's F32 vectors, one upload per job
+    std::shared_ptr<host::Buffer> state;   // conv+rec (GDN layers), k|v arenas (attention layers)
+    std::shared_ptr<host::Buffer> logits;  // one vocabulary row
+    std::uint64_t o_x{0}, o_xn{0}, o_qkv{0}, o_z{0}, o_a{0}, o_b{0}, o_gout{0}, o_tmp{0}, o_mlp1{0}, o_mlp2{0};
+    std::uint64_t o_state_gdn{0}, o_state_kv{0};  // byte bases within `state`
+    bool ready{false};
+  };
+  std::optional<DevStep> dev;
+  std::unordered_map<std::string, std::shared_ptr<host::Buffer>> device_dense;  // F32/BF16 projections as floats
 };
 
 namespace {
@@ -609,9 +626,53 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
           refusal = std::string(which.name) + ": " + probed.error().message;
         }
       }
+      // Z-845 stage D: the whole-step path additionally needs every ABI 1.26 kind the fused forward
+      // enqueues. Asked by descriptor only (op_check), so a backend without them keeps the per-matvec
+      // device path instead of failing the job.
+      bool stage_ran = all_ran;
+      if (stage_ran) {
+        struct StageProbe {
+          zethus_op_kind kind;
+          const char* name;
+        };
+        const StageProbe stages[] = {
+            {ZETHUS_OP_Q4_K_GEMM, "Q4_K_GEMM"},   {ZETHUS_OP_Q6_K_GEMM, "Q6_K_GEMM"}, {ZETHUS_OP_SILU_MUL, "SILU_MUL"},
+            {ZETHUS_OP_QWEN_GDN_CONV, "QWEN_GDN_CONV"}, {ZETHUS_OP_QWEN_GDN_HEADS, "QWEN_GDN_HEADS"},
+            {ZETHUS_OP_QWEN_ATTN_PREP, "QWEN_ATTN_PREP"}, {ZETHUS_OP_QWEN_ATTN_CORE, "QWEN_ATTN_CORE"},
+            {ZETHUS_OP_F32_GEMM, "F32_GEMM"},
+        };
+        for (const StageProbe& which : stages) {
+          zethus_op_desc probe = host::make_op_desc();
+          probe.kind = which.kind;
+          probe.dtype = ZETHUS_DTYPE_F32;
+          probe.rows = 1;
+          probe.cols = 256;
+          probe.heads = 1;
+          probe.head_dim = 0;
+          probe.eps = 0.0;
+          if (which.kind == ZETHUS_OP_QWEN_GDN_CONV) {
+            probe.cols = 8192;  probe.heads = 0;  probe.head_dim = 128;  probe.eps = 1e-6;
+          } else if (which.kind == ZETHUS_OP_QWEN_GDN_HEADS) {
+            probe.cols = 0;  probe.heads = 32;  probe.head_dim = 128;  probe.eps = 1e-5;
+          } else if (which.kind == ZETHUS_OP_QWEN_ATTN_PREP || which.kind == ZETHUS_OP_QWEN_ATTN_CORE) {
+            probe.cols = 4096;  probe.heads = 16;  probe.head_dim = 256;  // the KV capacity the arenas hold
+            probe.eps = which.kind == ZETHUS_OP_QWEN_ATTN_PREP ? 1e-6 : 0.0;
+          } else if (which.kind == ZETHUS_OP_SILU_MUL) {
+            probe.cols = 12288;  probe.heads = 0;
+          }
+          Status ok = context->op_check(probe);
+          if (!ok.ok()) {
+            stage_ran = false;
+            refusal = std::string(which.name) + ": " + ok.error().message;
+            break;
+          }
+        }
+      }
       engine->impl_->device_enabled = all_ran;
-      const std::string line =
-          all_ran ? "Q4_K_GEMV + Q6_K_GEMV device path ON" : "device path off, host cache: " + refusal;
+      engine->impl_->device_stage = stage_ran;
+      const std::string line = all_ran ? (stage_ran ? "Q4_K_GEMV + Q6_K_GEMV device path ON, full-step fused kinds ON"
+                                                     : "Q4_K_GEMV + Q6_K_GEMV device path ON, fused kinds off: " + refusal)
+                                       : "device path off, host cache: " + refusal;
       std::fprintf(stderr, "[qwen9b] %s\n", line.c_str());
       if (std::FILE* f = std::fopen("Temp/q9b_device_probe.txt", "w")) {
         std::fprintf(f, "%s\n", line.c_str());
@@ -638,6 +699,381 @@ namespace {
 
 constexpr std::uint32_t kKVHeads = 4, kQHeads = 16, kHeadDim = 256;
 constexpr std::uint32_t kVHeads = 32, kVDim = 128, kKeyDim = 2048;
+
+// ---------------------------------------------------- whole-step device forward (Z-845 stage D)
+// Every op of one decoding step is enqueued against resident arenas - the GEMM families, the fused
+// GDN/attention stages, the norms, the residuals - and nothing crosses the bus except the embedding
+// rows going up and the sampled logits row coming down. The math is the host stage's by construction:
+// each fused kind is held to these very formulas by hip_qwen_stage_test and hip_gemm_batch_test.
+namespace {
+
+constexpr std::uint32_t kDevTmax = 128;      // positions per enqueued step (prefill chunk, decode T=1)
+constexpr std::uint32_t kDevCap = 4096;      // KV arena rows per attention layer
+constexpr std::uint64_t kDevParamStride = 41664;  // per-layer F32 vectors, floats (layout below)
+constexpr std::uint64_t kDevGdnConvFloats = 8192ull * 3u;             // conv history per GDN layer
+constexpr std::uint64_t kDevGdnRecFloats = kVHeads * kVDim * kVDim;   // recurrent state per GDN layer
+constexpr std::uint64_t kDevGdnFloats = kDevGdnConvFloats + kDevGdnRecFloats;
+constexpr std::uint64_t kDevPre = 0, kDevPost = 4096, kDevQn = 8192, kDevKn = 8448, kDevSsn = 8704,
+    kDevSsmA = 8832, kDevSsmDt = 8864, kDevConv = 8896;  // float offsets within a layer's slot
+
+inline std::uint64_t fbytes(std::uint64_t floats) { return floats * sizeof(float); }
+
+Status dev_upload(Qwen9bEngine::Impl& impl, const host::Buffer& buf, std::uint64_t off, std::span<const float> vals) {
+  return impl.context->upload(buf, off, std::span<const std::byte>(reinterpret_cast<const std::byte*>(vals.data()),
+                                                                   vals.size_bytes()));
+}
+
+// The per-layer F32 vectors (norms, SSM params, conv) in one arena, and the small dense projections
+// (ssm_alpha / ssm_beta, F32 or BF16 in the file) as F32_GEMM weights.
+Result<void> q9b_dev_prepare_params(Qwen9bEngine::Impl& impl, const GgufFile& file, const Qwen9bConfig& cfg) {
+  const std::uint32_t H = cfg.hidden_size;
+  std::vector<float> params(static_cast<std::size_t>(cfg.num_layers) * kDevParamStride + H, 0.0f);
+  const auto take = [&](std::uint64_t at, std::span<const float> v) -> Status {
+    if (v.size() * sizeof(float) > (params.size() - at) * sizeof(float)) return make_error(Errc::Corrupt, "qwen9b: param arena overflow");
+    std::copy(v.begin(), v.end(), params.begin() + static_cast<std::ptrdiff_t>(at));
+    return Status{};
+  };
+  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) {
+    const std::string p = "blk." + std::to_string(l) + ".";
+    const std::uint64_t base = static_cast<std::uint64_t>(l) * kDevParamStride;
+    for (const auto& slot : {std::pair<const char*, std::uint64_t>{"attn_norm.weight", kDevPre},
+                             {"post_attention_norm.weight", kDevPost}}) {
+      auto v = q9b_vector(impl, file, p + slot.first);
+      if (!v) return std::move(v).take_error();
+      if (v->size() != H) return make_error(Errc::Corrupt, "qwen9b: layer norm width mismatch");
+      if (Status s = take(base + slot.second, {v->data(), v->size()}); !s.ok()) return s;
+    }
+    if (l % 4 != 3) {  // GDN layer: the gated-norm weight, the SSM params and the conv1d
+      auto ssn = q9b_vector(impl, file, p + "ssm_norm.weight");
+      if (!ssn || ssn->size() < kVDim) return make_error(Errc::Corrupt, "qwen9b: ssm_norm missing");
+      if (Status s = take(base + kDevSsn, {ssn->data(), kVDim}); !s.ok()) return s;
+      auto a = q9b_vector(impl, file, p + "ssm_a");
+      auto dt = q9b_vector(impl, file, p + "ssm_dt.bias");
+      if (!a || a->size() < kVHeads || !dt || dt->size() < kVHeads) return make_error(Errc::Corrupt, "qwen9b: ssm_a/ssm_dt missing");
+      if (Status s = take(base + kDevSsmA, {a->data(), kVHeads}); !s.ok()) return s;
+      if (Status s = take(base + kDevSsmDt, {dt->data(), kVHeads}); !s.ok()) return s;
+      auto cw = q9b_vector(impl, file, p + "ssm_conv1d.weight");
+      if (!cw || cw->size() < 8192u * 4u) return make_error(Errc::Corrupt, "qwen9b: ssm_conv1d missing");
+      if (Status s = take(base + kDevConv, {cw->data(), 8192ull * 4u}); !s.ok()) return s;
+    } else {  // attention layer: the QK norms, adjacent for ATTN_PREP's one qk_w buffer
+      auto qn = q9b_vector(impl, file, p + "attn_q_norm.weight");
+      auto kn = q9b_vector(impl, file, p + "attn_k_norm.weight");
+      if (!qn || qn->size() < kHeadDim || !kn || kn->size() < kHeadDim) return make_error(Errc::Corrupt, "qwen9b: QK norms missing");
+      if (Status s = take(base + kDevQn, {qn->data(), kHeadDim}); !s.ok()) return s;
+      if (Status s = take(base + kDevKn, {kn->data(), kHeadDim}); !s.ok()) return s;
+    }
+  }
+  auto fin = q9b_vector(impl, file, "output_norm.weight");
+  if (!fin || fin->size() < H) return make_error(Errc::Corrupt, "qwen9b: output_norm missing");
+  if (Status s = take(static_cast<std::uint64_t>(cfg.num_layers) * kDevParamStride, {fin->data(), H}); !s.ok()) return s;
+
+  auto pb = impl.context->allocate(fbytes(params.size()));
+  if (!pb) return std::move(pb).take_error();
+  if (Status s = dev_upload(impl, *pb, 0, params); !s.ok()) return s;
+  impl.dev->params = std::make_shared<host::Buffer>(std::move(*pb));
+
+  // the dense small projections (ssm_alpha.weight / ssm_beta.weight: 32 x hidden) for F32_GEMM
+  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) {
+    if (l % 4 == 3) continue;
+    for (const char* suffix : {"ssm_alpha.weight", "ssm_beta.weight"}) {
+      const std::string name = "blk." + std::to_string(l) + "." + suffix;
+      const GgufTensorInfo* t = file.index().find(name);
+      if (t == nullptr) return make_error(Errc::Corrupt, "qwen9b: missing " + name);
+      auto v = q9b_vector(impl, file, name);
+      if (!v) return std::move(v).take_error();
+      auto b = impl.context->allocate(fbytes(v->size()));
+      if (!b) return std::move(b).take_error();
+      if (Status s = dev_upload(impl, *b, 0, *v); !s.ok()) return s;
+      impl.device_dense[name] = std::make_shared<host::Buffer>(std::move(*b));
+    }
+  }
+  return Status{};
+}
+
+Result<void> q9b_dev_init(Qwen9bEngine::Impl& impl, const GgufFile& file, const Qwen9bConfig& cfg) {
+  if (impl.dev && impl.dev->ready) return Status{};
+  if (impl.context == nullptr) return make_error(Errc::Unsupported, "qwen9b: no device context for the full-step path");
+  Qwen9bEngine::Impl::DevStep d;
+  const std::uint32_t T = kDevTmax;
+  std::uint64_t at = 0;
+  const std::uint64_t hidden = cfg.hidden_size;  // 4096
+  const std::uint64_t inter = cfg.intermediate_size;  // 12288
+  d.o_x = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
+  d.o_xn = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
+  d.o_qkv = at; at += fbytes(static_cast<std::uint64_t>(T) * 8192);
+  d.o_z = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
+  d.o_a = at; at += fbytes(static_cast<std::uint64_t>(T) * kVHeads);
+  d.o_b = at; at += fbytes(static_cast<std::uint64_t>(T) * kVHeads);
+  d.o_gout = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
+  d.o_tmp = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
+  d.o_mlp1 = at; at += fbytes(static_cast<std::uint64_t>(T) * inter);
+  d.o_mlp2 = at; at += fbytes(static_cast<std::uint64_t>(T) * inter);
+  auto wb = impl.context->allocate(at);
+  if (!wb) return std::move(wb).take_error();
+  d.work = std::make_shared<host::Buffer>(std::move(*wb));
+  const std::uint64_t gdn = (static_cast<std::uint64_t>(8192) * 3 + static_cast<std::uint64_t>(kVHeads) * kVDim * kVDim);  // floats per GDN layer
+  std::uint64_t gdn_count = 0, attn_count = 0;
+  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) (l % 4 != 3 ? gdn_count : attn_count)++;
+  d.o_state_gdn = 0;
+  d.o_state_kv = fbytes(gdn_count * gdn);
+  const std::uint64_t state_total = d.o_state_kv + fbytes(attn_count * 2ull * kDevCap * kKeyDim);  // k|v: cap x 4 x 256
+  auto sb = impl.context->allocate(state_total);
+  if (!sb) return std::move(sb).take_error();
+  d.state = std::make_shared<host::Buffer>(std::move(*sb));
+  auto lb = impl.context->allocate(fbytes(cfg.vocab_size));
+  if (!lb) return std::move(lb).take_error();
+  d.logits = std::make_shared<host::Buffer>(std::move(*lb));
+  impl.dev = std::move(d);
+  if (Status s = q9b_dev_prepare_params(impl, file, cfg); !s.ok()) return s;
+  impl.dev->ready = true;
+  return Status{};
+}
+
+// Zero the conv histories and recurrent states, and rewind the position counter. The KV arenas need
+// no clearing: attention only reads rows below the running position.
+Status q9b_dev_reset(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg) {
+  const std::uint64_t gdn = (static_cast<std::uint64_t>(8192) * 3 + static_cast<std::uint64_t>(kVHeads) * kVDim * kVDim);
+  std::uint64_t gdn_count = 0;
+  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) if (l % 4 != 3) ++gdn_count;
+  const std::vector<float> zeros(static_cast<std::size_t>(gdn_count * gdn), 0.0f);
+  if (Status s = dev_upload(impl, *impl.dev->state, impl.dev->o_state_gdn, zeros); !s.ok()) return s;
+  impl.position = 0;
+  return impl.context->synchronize();
+}
+
+Result<std::vector<float>> q9b_embed_rows(Qwen9bEngine::Impl& impl, std::span<const std::int64_t> ids, std::uint32_t H) {
+  const GgufTensorInfo* emb = impl.gguf_file->index().find("token_embd.weight");
+  if (emb == nullptr) return make_error(Errc::Corrupt, "qwen9b: no token_embd.weight");
+  std::vector<float> rows(ids.size() * H);
+  for (std::size_t i = 0; i < ids.size(); ++i) {
+    auto row = gguf_embedding_row(*impl.gguf_file, *emb, static_cast<std::uint32_t>(ids[i]), H);
+    if (!row) return std::move(row).take_error();
+    std::copy(row->begin(), row->end(), rows.begin() + static_cast<std::ptrdiff_t>(i * H));
+  }
+  return rows;
+}
+
+// One enqueued step over T positions. `embed` holds T rows of hidden_size (host embedding lookup),
+// and the last position's logits come back. No other tensor crosses the bus.
+Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
+                                        std::span<const float> embed, std::uint32_t T, const CancelFn& cancel) {
+  auto& file = *impl.gguf_file;
+  const auto W = [&](const std::string& name) -> const GgufTensorInfo* { return file.index().find(name); };
+  if (T == 0 || T > kDevTmax) return make_error(Errc::InvalidArgument, "qwen9b: device step T out of range");
+  if (impl.position + T > kDevCap) return make_error(Errc::InvalidArgument, "qwen9b: device step past the KV arena");
+  const bool step_time = std::getenv("ZETHUS_QWEN9B_STEP_TIME") != nullptr;
+  const auto step_t0 = std::chrono::steady_clock::now();
+  const auto up_t0 = std::chrono::steady_clock::now();
+  if (Status s = dev_upload(impl, *impl.dev->work, impl.dev->o_x, embed); !s.ok()) return std::move(s).take_error();
+  const double upload_ms = step_time ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - up_t0).count() : 0.0;
+
+  const std::uint32_t H = cfg.hidden_size;
+  auto run = [&](const zethus_op_desc& desc, std::initializer_list<host::BufferRef> rs) -> Status {
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: cancelled inside the device step");
+    std::vector<host::BufferRef> v(rs);
+    return impl.context->op(desc, v);
+  };
+  // y = x @ W^T for one named weight: the kind follows the tensor's blocks; dense small tensors go F32_GEMM.
+  auto gemm = [&](const std::string& name, std::uint64_t xoff, std::uint64_t yoff) -> Status {
+    const GgufTensorInfo* t = W(name);
+    if (t == nullptr || t->rank != 2) return make_error(Errc::Corrupt, "qwen9b: missing matmul weight " + name);
+    const std::int64_t rows = static_cast<std::int64_t>(t->ne()[1]), cols = static_cast<std::int64_t>(t->ne()[0]);
+    zethus_op_desc d = host::make_op_desc();
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.rows = rows;
+    d.cols = cols;
+    // ABI 1.26: single vectors ride the warp-per-row split form; batched ones keep the batch walk
+    const bool split_kind = T == 1 && rows >= 2048;
+    d.heads = split_kind ? 0 : static_cast<std::int64_t>(T);
+    host::BufferRef wref;
+    const bool split = split_kind;
+    if (t->type == GgufType::Q4_K || t->type == GgufType::Q6_K) {
+      d.kind = t->type == GgufType::Q4_K ? (split ? ZETHUS_OP_Q4_K_GEMV_SPLIT : ZETHUS_OP_Q4_K_GEMM)
+                                         : (split ? ZETHUS_OP_Q6_K_GEMV_SPLIT : ZETHUS_OP_Q6_K_GEMM);
+      auto found = impl.device_weights.find(name);
+      if (found == impl.device_weights.end()) {
+        auto bytes = file.tensor_bytes(*t);
+        if (!bytes) return std::move(bytes).take_error();
+        auto b = impl.context->allocate(bytes->size());
+        if (!b) return std::move(b).take_error();
+        if (Status up = impl.context->upload(*b, 0, *bytes); !up.ok()) return up;
+        found = impl.device_weights.emplace(name, std::make_shared<host::Buffer>(std::move(*b))).first;
+      }
+      wref = host::BufferRef(*found->second, 0);
+    } else {
+      d.kind = ZETHUS_OP_F32_GEMM;
+      auto found = impl.device_dense.find(name);
+      if (found == impl.device_dense.end()) return make_error(Errc::Corrupt, "qwen9b: dense weight not prepared: " + name);
+      wref = host::BufferRef(*found->second, 0);
+    }
+    return run(d, {wref, host::BufferRef(*impl.dev->work, xoff), host::BufferRef(*impl.dev->work, yoff)});
+  };
+  auto norm = [&](std::uint64_t wparam, std::uint64_t xoff, std::uint64_t yoff) -> Status {
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = ZETHUS_OP_ROW_NORM;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.aux_dtype = ZETHUS_DTYPE_F32;  // the stored scale vector
+    d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT;
+    d.rows = static_cast<std::int64_t>(T);
+    d.cols = H;
+    d.eps = cfg.eps;
+    return run(d, {host::BufferRef(*impl.dev->work, xoff), host::BufferRef(*impl.dev->work, yoff),
+                   host::BufferRef(*impl.dev->params, fbytes(wparam))});
+  };
+  auto add = [&](std::uint64_t xoff, std::uint64_t aoff) -> Status {  // x += a, in place
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = ZETHUS_OP_ADD;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.rows = static_cast<std::int64_t>(T);
+    d.cols = H;
+    return run(d, {host::BufferRef(*impl.dev->work, xoff), host::BufferRef(*impl.dev->work, aoff),
+                   host::BufferRef(*impl.dev->work, xoff)});
+  };
+
+  std::uint64_t gdn_slot = 0, attn_slot = 0;
+  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) {
+    const std::string p = "blk." + std::to_string(l) + ".";
+    const std::uint64_t pb = static_cast<std::uint64_t>(l) * kDevParamStride;
+    if (Status s = norm(pb + kDevPre, impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
+    if (l % 4 != 3) {  // ---- Gated DeltaNet layer, two fused ops over the whole T ----
+      if (Status s = gemm(p + "attn_qkv.weight", impl.dev->o_xn, impl.dev->o_qkv); !s.ok()) return std::move(s).take_error();
+      if (Status s = gemm(p + "attn_gate.weight", impl.dev->o_xn, impl.dev->o_z); !s.ok()) return std::move(s).take_error();
+      if (Status s = gemm(p + "ssm_alpha.weight", impl.dev->o_xn, impl.dev->o_a); !s.ok()) return std::move(s).take_error();
+      if (Status s = gemm(p + "ssm_beta.weight", impl.dev->o_xn, impl.dev->o_b); !s.ok()) return std::move(s).take_error();
+      {
+        zethus_op_desc d = host::make_op_desc();
+        d.kind = ZETHUS_OP_QWEN_GDN_CONV;
+        d.dtype = ZETHUS_DTYPE_F32;
+        d.rows = static_cast<std::int64_t>(T);
+        d.cols = 8192;
+        d.head_dim = kVDim;
+        d.eps = 1e-6;
+        const std::uint64_t conv_off = impl.dev->o_state_gdn + fbytes(gdn_slot * kDevGdnFloats);
+        const std::uint64_t rec_off = conv_off + fbytes(kDevGdnConvFloats);
+        if (Status s = run(d, {host::BufferRef(*impl.dev->work, impl.dev->o_qkv),
+                               host::BufferRef(*impl.dev->params, fbytes(pb + kDevConv)),
+                               host::BufferRef(*impl.dev->state, conv_off)}); !s.ok()) return std::move(s).take_error();
+        zethus_op_desc h = host::make_op_desc();
+        h.kind = ZETHUS_OP_QWEN_GDN_HEADS;
+        h.dtype = ZETHUS_DTYPE_F32;
+        h.rows = static_cast<std::int64_t>(T);
+        h.heads = kVHeads;
+        h.head_dim = kVDim;
+        h.eps = cfg.eps;
+        if (Status s2 = run(h, {host::BufferRef(*impl.dev->work, impl.dev->o_qkv), host::BufferRef(*impl.dev->work, impl.dev->o_z),
+                                host::BufferRef(*impl.dev->work, impl.dev->o_a), host::BufferRef(*impl.dev->work, impl.dev->o_b),
+                                host::BufferRef(*impl.dev->params, fbytes(pb + kDevSsmA)), host::BufferRef(*impl.dev->params, fbytes(pb + kDevSsn)),
+                                host::BufferRef(*impl.dev->state, rec_off), host::BufferRef(*impl.dev->work, impl.dev->o_gout)}); !s2.ok())
+          return std::move(s2).take_error();
+      }
+      if (Status s = gemm(p + "ssm_out.weight", impl.dev->o_gout, impl.dev->o_tmp); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(impl.dev->o_x, impl.dev->o_tmp); !s.ok()) return std::move(s).take_error();
+      ++gdn_slot;
+    } else {  // ---- full attention: prep (norm+rope+append) then core (causal softmax+gate) ----
+      if (Status s = gemm(p + "attn_q.weight", impl.dev->o_xn, impl.dev->o_qkv); !s.ok()) return std::move(s).take_error();
+      // k rides the z slot, v the gout slot: both are read by PREP (which only touches its own kv
+      // arenas), and the CORE's output overwrites the v slot after that — stream order keeps them clean.
+      if (Status s = gemm(p + "attn_k.weight", impl.dev->o_xn, impl.dev->o_z); !s.ok()) return std::move(s).take_error();
+      if (Status s = gemm(p + "attn_v.weight", impl.dev->o_xn, impl.dev->o_gout); !s.ok()) return std::move(s).take_error();
+      const std::uint64_t kv_base = impl.dev->o_state_kv + fbytes(attn_slot * 2ull * kDevCap * kKeyDim);
+      {
+        zethus_op_desc d = host::make_op_desc();
+        d.kind = ZETHUS_OP_QWEN_ATTN_PREP;
+        d.dtype = ZETHUS_DTYPE_F32;
+        d.rows = static_cast<std::int64_t>(T);
+        d.cols = kDevCap;
+        d.heads = kQHeads;
+        d.head_dim = kHeadDim;
+        d.eps = cfg.eps;
+        d.scalar = static_cast<double>(impl.position);
+        if (Status s = run(d, {host::BufferRef(*impl.dev->work, impl.dev->o_qkv), host::BufferRef(*impl.dev->work, impl.dev->o_z),
+                               host::BufferRef(*impl.dev->work, impl.dev->o_gout), host::BufferRef(*impl.dev->params, fbytes(pb + kDevQn)),
+                               host::BufferRef(*impl.dev->state, kv_base), host::BufferRef(*impl.dev->state, kv_base + fbytes(static_cast<std::uint64_t>(kDevCap) * kKeyDim))}); !s.ok())
+          return std::move(s).take_error();
+        zethus_op_desc c = host::make_op_desc();
+        c.kind = ZETHUS_OP_QWEN_ATTN_CORE;
+        c.dtype = ZETHUS_DTYPE_F32;
+        c.rows = static_cast<std::int64_t>(T);
+        c.cols = kDevCap;
+        c.heads = kQHeads;
+        c.head_dim = kHeadDim;
+        c.scalar = static_cast<double>(impl.position);
+        if (Status s2 = run(c, {host::BufferRef(*impl.dev->work, impl.dev->o_qkv), host::BufferRef(*impl.dev->state, kv_base),
+                                host::BufferRef(*impl.dev->state, kv_base + fbytes(static_cast<std::uint64_t>(kDevCap) * kKeyDim)),
+                                host::BufferRef(*impl.dev->work, impl.dev->o_tmp)}); !s2.ok())
+          return std::move(s2).take_error();
+      }
+      // the projected output lands in the xn slot (the post-norm below rewrites it) — o_a is GDN-sized
+      if (Status s = gemm(p + "attn_output.weight", impl.dev->o_tmp, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
+      ++attn_slot;
+    }
+    if (Status s = norm(pb + kDevPost, impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
+    if (Status s = gemm(p + "ffn_gate.weight", impl.dev->o_xn, impl.dev->o_mlp1); !s.ok()) return std::move(s).take_error();
+    if (Status s = gemm(p + "ffn_up.weight", impl.dev->o_xn, impl.dev->o_mlp2); !s.ok()) return std::move(s).take_error();
+    {
+      zethus_op_desc s_desc = host::make_op_desc();
+      s_desc.kind = ZETHUS_OP_SILU_MUL;
+      s_desc.dtype = ZETHUS_DTYPE_F32;
+      s_desc.rows = static_cast<std::int64_t>(T);
+      s_desc.cols = cfg.intermediate_size;
+      if (Status s = run(s_desc, {host::BufferRef(*impl.dev->work, impl.dev->o_mlp1), host::BufferRef(*impl.dev->work, impl.dev->o_mlp2),
+                                  host::BufferRef(*impl.dev->work, impl.dev->o_mlp1)}); !s.ok()) return std::move(s).take_error();
+    }
+    if (Status s = gemm(p + "ffn_down.weight", impl.dev->o_mlp1, impl.dev->o_tmp); !s.ok()) return std::move(s).take_error();
+    if (Status s = add(impl.dev->o_x, impl.dev->o_tmp); !s.ok()) return std::move(s).take_error();
+  }
+  const std::uint64_t final_base = static_cast<std::uint64_t>(cfg.num_layers) * kDevParamStride;
+  if (Status s = norm(final_base, impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
+  // The head multiplies only the LAST position's hidden row (the engine's sampling decision), T=1.
+  {
+    const GgufTensorInfo* head = W("output.weight");
+    if (head == nullptr) head = W("token_embd.weight");
+    if (head == nullptr) return make_error(Errc::Corrupt, "qwen9b: output.weight / token_embd.weight missing");
+    const std::int64_t rows = static_cast<std::int64_t>(head->ne()[1]), cols = static_cast<std::int64_t>(head->ne()[0]);
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = head->type == GgufType::Q6_K ? ZETHUS_OP_Q6_K_GEMV_SPLIT
+                                          : (head->type == GgufType::Q4_K ? ZETHUS_OP_Q4_K_GEMV_SPLIT : ZETHUS_OP_F32_GEMM);
+    d.heads = 0;
+    d.dtype = ZETHUS_DTYPE_F32;
+    d.rows = rows;
+    d.cols = cols;
+    host::BufferRef wref;
+    if (head->type == GgufType::Q4_K || head->type == GgufType::Q6_K) {
+      auto found = impl.device_weights.find(head->name);
+      if (found == impl.device_weights.end()) {
+        auto bytes = file.tensor_bytes(*head);
+        if (!bytes) return std::move(bytes).take_error();
+        auto b = impl.context->allocate(bytes->size());
+        if (!b) return std::move(b).take_error();
+        if (Status up = impl.context->upload(*b, 0, *bytes); !up.ok()) return std::move(up).take_error();
+        found = impl.device_weights.emplace(head->name, std::make_shared<host::Buffer>(std::move(*b))).first;
+      }
+      wref = host::BufferRef(*found->second, 0);
+    } else {
+      return make_error(Errc::Unsupported, "qwen9b: the head must be a GGUF block quant");
+    }
+    const std::uint64_t last_row = impl.dev->o_xn + fbytes(static_cast<std::uint64_t>(T - 1) * H);
+    if (Status s = run(d, {wref, host::BufferRef(*impl.dev->work, last_row), host::BufferRef(*impl.dev->logits, 0)}); !s.ok())
+      return std::move(s).take_error();
+  }
+  std::vector<float> out(cfg.vocab_size);
+  const bool timed = step_time;
+  if (timed) std::fprintf(stderr, "[q9b step T=%u] upload %.2f ms\n", T, upload_ms);
+  const auto t_sync0 = std::chrono::steady_clock::now();
+  if (Status s = impl.context->synchronize(); !s.ok()) return std::move(s).take_error();
+  if (timed) std::fprintf(stderr, "[q9b step T=%u] sync %.1f ms\n", T,
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_sync0).count());
+  if (Status s = impl.context->download(*impl.dev->logits, 0,
+                                        std::span<std::byte>(reinterpret_cast<std::byte*>(out.data()), cfg.vocab_size * sizeof(float))); !s.ok())
+    return std::move(s).take_error();
+  if (timed) std::fprintf(stderr, "[q9b step T=%u] total %.1f ms\n", T,
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - step_t0).count());
+  impl.position += T;
+  return out;
+}
+
+}  // namespace
 
 // One decoding step: embed `token`, run all 32 hybrid layers, return the next-token logits.
 Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
@@ -1192,13 +1628,43 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   std::vector<float> logits;
 
   // Prefill: every prompt token updates the recurrent state / KV cache. The last prefix token
-  // yields the logits for the first generated token.
+  // yields the logits for the first generated token. Z-845 stage D: when the whole-step device path
+  // is up, the prompt runs as enqueued chunks (one submission series per chunk, no per-op sync) and
+  // the decode likewise, with only the embedding rows up and the sampled logits row down.
+  bool dev_stage = impl_->device_enabled && impl_->device_stage;
+  if (dev_stage) {
+    if (const char* env = std::getenv("ZETHUS_QWEN9B_DEVICE_STAGE"); env != nullptr && std::string_view(env) == "0") dev_stage = false;
+    if (prefill_ids.size() + max_new_tokens + 2 > kDevCap) dev_stage = false;  // the KV arenas are fixed
+    if (dev_stage) {
+      auto init = q9b_dev_init(*impl_, *impl_->gguf_file, config_);
+      if (!init) {
+        std::fprintf(stderr, "[qwen9b] device stage off: %s\n", init.error().message.c_str());
+        dev_stage = false;
+      } else if (Status r = q9b_dev_reset(*impl_, config_); !r.ok()) {
+        std::fprintf(stderr, "[qwen9b] device stage off: reset %s\n", r.error().message.c_str());
+        dev_stage = false;
+      }
+    }
+  }
   if (on_progress) on_progress(0, max_new_tokens, "prefill");
-  for (std::size_t i = 0; i < prefill_ids.size(); ++i) {
-    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
-    auto step = forward_token(*impl_, config_, prefill_ids[i], cancel);
-    if (!step) return std::move(step).take_error();
-    logits = std::move(step).value();
+  if (dev_stage) {
+    for (std::size_t i = 0; i < prefill_ids.size();) {
+      if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+      const std::size_t n = std::min<std::size_t>(kDevTmax, prefill_ids.size() - i);
+      auto rows = q9b_embed_rows(*impl_, {prefill_ids.data() + i, n}, config_.hidden_size);
+      if (!rows) return std::move(rows).take_error();
+      auto step = q9b_dev_step(*impl_, config_, rows.value(), static_cast<std::uint32_t>(n), cancel);
+      if (!step) return std::move(step).take_error();
+      logits = std::move(step).value();
+      i += n;
+    }
+  } else {
+    for (std::size_t i = 0; i < prefill_ids.size(); ++i) {
+      if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+      auto step = forward_token(*impl_, config_, prefill_ids[i], cancel);
+      if (!step) return std::move(step).take_error();
+      logits = std::move(step).value();
+    }
   }
 
   std::vector<std::int64_t> generated;
@@ -1251,9 +1717,19 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
     const auto token = static_cast<std::int64_t>(chosen);
     if (token == eos_text || token == eos_im_end) break;
     generated.push_back(token);
-    auto next = forward_token(*impl_, config_, token, cancel);
-    if (!next) return std::move(next).take_error();
-    logits = std::move(next).value();
+    std::vector<float> next;
+    if (dev_stage) {
+      auto rows = q9b_embed_rows(*impl_, {&token, 1}, config_.hidden_size);
+      if (!rows) return std::move(rows).take_error();
+      auto step = q9b_dev_step(*impl_, config_, rows.value(), 1, cancel);
+      if (!step) return std::move(step).take_error();
+      next = std::move(step).value();
+    } else {
+      auto step = forward_token(*impl_, config_, token, cancel);
+      if (!step) return std::move(step).take_error();
+      next = std::move(step).value();
+    }
+    logits = std::move(next);
   }
 
   const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

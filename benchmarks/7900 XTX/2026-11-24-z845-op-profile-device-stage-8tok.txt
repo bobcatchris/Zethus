@@ -1,0 +1,39 @@
+# ZETHUS_OP_PROFILE: seconds, calls, bytes, what; every call followed by a synchronize
+total 4.508009 s over 37 kinds
+  2.339630 s       311 calls      5126448482 bytes  upload
+  0.333157 s        64 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=12288 cols=4096 heads=82 hd=0
+  0.323422 s        16 calls               0 bytes  op q6_k_gemm dtype=1 aux=0 rows=4096 cols=12288 heads=82 hd=0
+  0.212982 s        56 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=4096 cols=4096 heads=82 hd=0
+  0.203105 s        16 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=4096 cols=12288 heads=82 hd=0
+  0.141511 s        48 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=32 cols=4096 heads=82 hd=0
+  0.124588 s        12 calls               0 bytes  op q6_k_gemm dtype=1 aux=0 rows=8192 cols=4096 heads=82 hd=0
+  0.099199 s       128 calls               0 bytes  op q6_gemv_sp dtype=1 aux=0 rows=4096 cols=12288 heads=0 hd=0
+  0.084891 s       512 calls               0 bytes  op q4_gemv_sp dtype=1 aux=0 rows=12288 cols=4096 heads=0 hd=0
+  0.083585 s        20 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=8192 cols=4096 heads=82 hd=0
+  0.057289 s       520 calls               0 bytes  op row_norm dtype=1 aux=1 rows=1 cols=4096 heads=0 hd=0 flags=0x3
+  0.056072 s       448 calls               0 bytes  op q4_gemv_sp dtype=1 aux=0 rows=4096 cols=4096 heads=0 hd=0
+  0.054083 s       384 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=32 cols=4096 heads=1 hd=0
+  0.051381 s       512 calls               0 bytes  op add dtype=1 aux=0 rows=1 cols=4096 heads=0 hd=0
+  0.042211 s        12 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=1024 cols=4096 heads=82 hd=0
+  0.042168 s         9 calls               0 bytes  op q6_gemv_sp dtype=1 aux=0 rows=248320 cols=4096 heads=0 hd=0
+  0.036614 s        96 calls               0 bytes  op q6_gemv_sp dtype=1 aux=0 rows=8192 cols=4096 heads=0 hd=0
+  0.026074 s       256 calls               0 bytes  op silu_mul dtype=1 aux=0 rows=1 cols=12288 heads=0 hd=0
+  0.025438 s       128 calls               0 bytes  op q4_gemv_sp dtype=1 aux=0 rows=4096 cols=12288 heads=0 hd=0
+  0.022923 s       192 calls               0 bytes  op gdn_heads dtype=1 aux=0 rows=1 cols=0 heads=32 hd=128
+  0.022268 s       160 calls               0 bytes  op q4_gemv_sp dtype=1 aux=0 rows=8192 cols=4096 heads=0 hd=0
+  0.017732 s       192 calls               0 bytes  op gdn_conv dtype=1 aux=0 rows=1 cols=8192 heads=0 hd=128
+  0.014644 s        96 calls               0 bytes  op q4_k_gemm dtype=1 aux=0 rows=1024 cols=4096 heads=1 hd=0
+  0.014319 s        24 calls               0 bytes  op gdn_heads dtype=1 aux=0 rows=82 cols=0 heads=32 hd=128
+  0.012286 s        64 calls               0 bytes  op add dtype=1 aux=0 rows=82 cols=4096 heads=0 hd=0
+  0.010288 s        64 calls               0 bytes  op attn_core dtype=1 aux=0 rows=1 cols=4096 heads=16 hd=256
+  0.009141 s        32 calls               0 bytes  op q6_k_gemm dtype=1 aux=0 rows=1024 cols=4096 heads=1 hd=0
+  0.008859 s        65 calls               0 bytes  op row_norm dtype=1 aux=1 rows=82 cols=4096 heads=0 hd=0 flags=0x3
+  0.008469 s         1 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=1 cols=256 heads=0 hd=0
+  0.007594 s        64 calls               0 bytes  op attn_prep dtype=1 aux=0 rows=1 cols=4096 heads=16 hd=256
+  0.006938 s        24 calls               0 bytes  op gdn_conv dtype=1 aux=0 rows=82 cols=8192 heads=0 hd=128
+  0.005206 s        32 calls               0 bytes  op silu_mul dtype=1 aux=0 rows=82 cols=12288 heads=0 hd=0
+  0.003063 s         4 calls               0 bytes  op q6_k_gemm dtype=1 aux=0 rows=1024 cols=4096 heads=82 hd=0
+  0.002599 s         9 calls         8939520 bytes  download
+  0.002356 s         8 calls               0 bytes  op attn_prep dtype=1 aux=0 rows=82 cols=4096 heads=16 hd=256
+  0.001784 s         8 calls               0 bytes  op attn_core dtype=1 aux=0 rows=82 cols=4096 heads=16 hd=256
+  0.000142 s         1 calls               0 bytes  op q6_k_gemv dtype=1 aux=0 rows=1 cols=256 heads=0 hd=0

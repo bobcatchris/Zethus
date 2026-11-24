@@ -1280,7 +1280,9 @@ enum {
   ZETHUS_OP_QWEN_GDN_HEADS = 44,
   ZETHUS_OP_QWEN_ATTN_PREP = 45,
   ZETHUS_OP_QWEN_ATTN_CORE = 46,
-  ZETHUS_OP_F32_GEMM = 47
+  ZETHUS_OP_F32_GEMM = 47,
+  ZETHUS_OP_Q4_K_GEMV_SPLIT = 48,
+  ZETHUS_OP_Q6_K_GEMV_SPLIT = 49
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

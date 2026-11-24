@@ -588,6 +588,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm) {  // ABI 1.26: the same blocks, a batch of F32 vectors (heads)
     return {};
   }
+  if (p.kind == OpKind::Q4KGemvSplit || p.kind == OpKind::Q6KGemvSplit) {  // ABI 1.26: the matvec, summed per block; out is pre-zeroed by the caller
+    return {};
+  }
   if (p.kind == OpKind::SiluMul) {  // ABI 1.26: three F32 tensors
     return {};
   }
@@ -1527,6 +1530,8 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::QwenAttnPrep: return run_qwen_attn_prep(p, o);
     case OpKind::QwenAttnCore: return run_qwen_attn_core(p, o);
     case OpKind::F32Gemm: return run_f32_gemm(p, o);
+    case OpKind::Q4KGemvSplit: return run_q4_k_gemv(p, o);  // the same value, formed block-first
+    case OpKind::Q6KGemvSplit: return run_q6_k_gemv(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
     case OpKind::DequantW4a8: return run_dequant_w4a8(p, o);
     case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);

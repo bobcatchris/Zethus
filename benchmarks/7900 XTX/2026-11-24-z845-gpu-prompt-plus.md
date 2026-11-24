@@ -22,6 +22,38 @@ the 210-byte Q6_K tensors to `ZETHUS_OP_Q6_K_GEMV` (ABI 1.25) or left them on th
 | 7900 XTX | Q4_K card, Q6_K host | qwen9b Prompt+ | 8 tok | none | host scalar | text | 743.6067 | coherent (`enh_6579777f3`, load 0.364 s) |
 | 7900 XTX | Q4_K + Q6_K card, clean HEAD `41a870772` | qwen9b Prompt+ | 8 tok | none | host scalar | text | 276.3445 | **coherent** (`enh_53740e01e`, load 0.259 s) |
 | 7900 XTX | Q4_K + Q6_K card, clean HEAD `41a870772` | qwen9b Prompt+ | 48 tok | none | host scalar | text | 406.4618 | **coherent, 48 tok** (`enh_995032cff`, load 0.337 s) |
+| 7900 XTX | full-step device, ABI 1.26 fused kinds | qwen9b Prompt+ | 48 tok | none | device (GDN/attention/norms on card) | text | 11.64 | **coherent, same 48-token text** (`z845_dev`, run 1; load 2.20 s) |
+| 7900 XTX | full-step device, ABI 1.26 fused kinds | qwen9b Prompt+ | 48 tok | none | device | text | 11.32 | coherent, second job on the same core - weights stayed resident (run 2; load 2.07 s) |
+
+## The whole-step device forward (stage D, 2026-11-24 late)
+
+ABI 1.26 carries the seven kinds this path submits (`Q4_K_GEMM`, `Q6_K_GEMM`, `SILU_MUL`, `QWEN_GDN_CONV`,
+`QWEN_GDN_HEADS`, `QWEN_ATTN_PREP`, `QWEN_ATTN_CORE`, `Q4_K_GEMV_SPLIT`, `Q6_K_GEMV_SPLIT`); the engine
+(`q9b_dev_step`) allocates four resident arenas - work, per-layer F32 params, GDN conv/rec + KV state,
+one logit row - and enqueues the whole step against them: one submission series per position-batch, no
+per-op download, no per-op synchronize, one `synchronize` + one logits read per token. The decode step
+runs **mean 38.1 ms (n=96, min 30.5 / max 50.0) = 26.2 tok/s**; the 82-position prefill runs as one
+T=82 pass in ~3.9 s (batch GEMMs + the two fused GDN ops + prep/core over the whole prompt). The 48-token
+enhancement lands 11.3-11.6 s end to end against the 406.46 s host-stage baseline (**36x**), and the answer
+is the host baseline's verbatim: `A pristine, snow-laden forest clearing at dawn, where soft, directional
+golden sunlight filters through a canopy of frosted pine branches, casting long, sharp shadows across a
+thick blanket of undisturbed white snow. At the center, a`.
+
+Spill meter during the run: `zethus-core` 5,712 MB dedicated / **11.7-13.5 MB shared** (below the 256 MB
+runtime floor; `VRAM_SHARED_LIMIT_MB = 0.0` respected). Residency across jobs (handoff §4.1): the op
+profile over two consecutive 48-token jobs on the same core shows 311 uploads / 5.13 GB once - the second
+job uploaded embedding rows only.
+
+Where the remaining 38 ms/token goes (`2026-11-24-z845-op-profile-device-stage-8tok.txt`, host wall per
+call, 2 runs x 8+1 tokens): split matvecs `q6 4096x12288` 6.2 ms + `q4 12288x4096` 5.3 ms + `q4 4096x4096`
+3.5 ms + head `q6 248320` 2.6 ms; the launch-rate-limited small ops (row_norm x34 3.7 ms, add x32 3.6 ms,
+silu x16 2.6 ms, the two GDN stages 3.3 ms) are the next cut - the ~500-op step pays ~7-10 us each in
+launch/scheduling the fused megakernel work would remove.
+
+The two kernel regressions caught on the card during this increment and red-light-fixed: a warp-blocked
+batch GEMM that dropped rows past 32 blocks per row (incoherent `for` answers, reverted), and the
+ATTN_CORE gating with `gate*sigmoid(gate)` instead of `sigmoid(gate)` (caught by the one-hot
+probability probe `probe_attn_core_deterministic`).
 
 The last two rows are the same build and prompt at two token budgets. The 48-token answer is the
 8-token one extended verbatim - `A pristine, snow-laden forest clearing at dawn, where soft, directional

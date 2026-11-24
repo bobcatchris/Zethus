@@ -64,6 +64,8 @@ enum class OpKind : std::int32_t {
   QwenAttnPrep = ZETHUS_OP_QWEN_ATTN_PREP,  // ABI 1.26: QK norm, partial RoPE and the KV append
   QwenAttnCore = ZETHUS_OP_QWEN_ATTN_CORE,  // ABI 1.26: causal attention with the output gate
   F32Gemm = ZETHUS_OP_F32_GEMM,             // ABI 1.26: a dense F32 weight times a batch of vectors
+  Q4KGemvSplit = ZETHUS_OP_Q4_K_GEMV_SPLIT,  // ABI 1.26: thread-per-(row, block) matvec, atomics into a zeroed out
+  Q6KGemvSplit = ZETHUS_OP_Q6_K_GEMV_SPLIT,
 };
 
 // The Prompt+ (Qwen3.5 GDN) fused stage kinds of ABI 1.26: model-shaped, all-F32, one submission per

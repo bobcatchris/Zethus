@@ -1,0 +1,57 @@
+[ RUN    ] hip_qwen_stage.gdn_conv_matches_the_host
+    [probe] desc built
+    [probe] host run ok
+    [probe] arena made
+      [0] in 0.9120 host 0.006095 card 0.006095
+      [1] in 0.2180 host 0.003341 card 0.003341
+      [2] in 1.9320 host 0.023197 card 0.023197
+      [3] in -1.9380 host -0.003798 card -0.003798
+      [4] in -1.4240 host -0.002974 card -0.002974
+      [5] in 1.8080 host -0.002937 card -0.002937
+      [6] in 1.9420 host -0.003512 card -0.003512
+      [7] in -1.4520 host 0.001754 card 0.001754
+      [2048] in 1.3900 host -0.050315 card -0.050315
+      [2049] in 0.2500 host 0.025730 card 0.025730
+      [2050] in 1.7340 host -0.051798 card -0.051798
+      [2051] in 1.7860 host 0.158354 card 0.158354
+    [hip_qwen_stage] GDN_CONV T=3: worst relative miss 2.980e-07
+[     OK ] hip_qwen_stage.gdn_conv_matches_the_host
+[ RUN    ] hip_qwen_stage.gdn_heads_matches_the_host
+      h2 kh=1 th=1 g0=0.834511 (host rec=-0.195888 card=-0.195888)
+      worst out idx 4739 (t=1 h=5) host 1.645225 card 1.645218 rel 4.492e-06\n    [hip_qwen_stage] GDN_HEADS T=3 heads=32: worst relative miss 4.492e-06, state miss 4.530e-06
+      out[0] host 0.241592 card 0.241592
+      out[1] host 0.294887 card 0.294887
+      out[2] host 2.490738 card 2.490738
+      out[3] host 0.029546 card 0.029546
+      out[4] host -0.908805 card -0.908805
+      out[5] host -0.022200 card -0.022200
+      rec[0] host 0.249883 card 0.249883
+      rec[1] host 0.156241 card 0.156241
+      rec[2] host -0.123006 card -0.123007
+      rec[3] host 0.228924 card 0.228924
+      heads out of bound (tiled idx): none\n[     OK ] hip_qwen_stage.gdn_heads_matches_the_host
+[ RUN    ] hip_qwen_stage.attn_prep_and_core_match_the_host
+    [hip_qwen_stage] ATTN T=3 p0=5: output miss 4.768e-07, kcache miss 2.953e-07, vcache miss 0.000e+00
+      attn[0] host -0.334543 card -0.334543\n      attn[1] host 0.586437 card 0.586437\n      attn[2] host -0.313331 card -0.313331\n      attn[3] host -0.204032 card -0.204032\n      qg worst abs diff after prep: 4.768e-07\n      core-only from host state: miss 2.980e-07\n[     OK ] hip_qwen_stage.attn_prep_and_core_match_the_host
+[ RUN    ] hip_qwen_stage.the_fused_kinds_refuse_malformed_arena_math
+[     OK ] hip_qwen_stage.the_fused_kinds_refuse_malformed_arena_math
+[ RUN    ] hip_qwen_stage.what_one_layer_costs
+    [hip_qwen_stage] GDN_HEADS T=82 on device: 0.853 ms (the host stage costs ~seconds per position)
+[     OK ] hip_qwen_stage.what_one_layer_costs
+[ RUN    ] hip_qwen_stage.probe_one_value_through_gdn_conv
+    [probe] host[0]=0.007812 host[200]=0.007812 | card[0]=0.007813 card[200]=0.007813 | hist host 1.0000 card 1.0000
+[     OK ] hip_qwen_stage.probe_one_value_through_gdn_conv
+[ RUN    ] hip_qwen_stage.probe_gdn_heads_state_only
+      host-vs-host rec: 0.000e+00\n      analytic g=0.773749 host rec=-1.172312
+      card rec[0]=-1.172312 rec[1]=-1.172312 rec[16384]=-1.172312 worst abs diff 4.768e-07
+      worst rec idx 0 head 0 row 0 col 0 host -1.1723 card -1.1723e+00\n      host h17 r0..7: -1.1723 -1.1723 -1.1723 -1.1723 -1.1723 -1.1723 -1.1723 -1.1723 | card r16: -1.1723\n[     OK ] hip_qwen_stage.probe_gdn_heads_state_only
+[ RUN    ] hip_qwen_stage.probe_attn_core_deterministic
+      core probe (T=3, p0=5, sinusoidal): host 0.053414 card 0.053414
+      p_0: host 0.408234 card 0.408233 | d1 h 0.408234 c 0.408233 | d2 h 0.408234 c 0.408233
+      p_1: host 0.004432 card 0.004432 | d1 h 0.004432 c 0.004432 | d2 h 0.004432 c 0.004432
+      p_2: host 0.002348 card 0.002348 | d1 h 0.002348 c 0.002348 | d2 h 0.002348 c 0.002348
+      p_3: host 0.084986 card 0.084986 | d1 h 0.084986 c 0.084986 | d2 h 0.084986 c 0.084986
+      core probe worst abs 1.490e-07
+
+[     OK ] hip_qwen_stage.probe_attn_core_deterministic
+8 tests run, 0 failed, 0 skipped (0.58 s)

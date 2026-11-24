@@ -141,6 +141,8 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::QwenAttnPrep: return "zethus_qwen_attn_prep_f32";  // ABI 1.26: QK norm, partial RoPE, KV append
     case OpKind::QwenAttnCore: return "zethus_qwen_attn_core_f32";  // ABI 1.26: causal attention with the output gate
     case OpKind::F32Gemm: return "zethus_f32_gemm_f32";             // ABI 1.26: dense F32 weight times a batch of vectors
+    case OpKind::Q4KGemvSplit: return "zethus_q4_k_gemv_split_f32";  // ABI 1.26: block-first matvec, atomics into a zeroed out
+    case OpKind::Q6KGemvSplit: return "zethus_q6_k_gemv_split_f32";
     case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
     case OpKind::DequantW4a8: return "zethus_dequant_w4a8";  // ABI 1.20: bytes and floats in, int8 out: no activation type in the name
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
@@ -199,6 +201,9 @@ class HipOpRunner final : public backend::OpRunner {
     }
     if (p.kind == OpKind::SiluMul && p.dtype != DType::F32) {  // ABI 1.26
       return make_error(Errc::Unsupported, "SILU_MUL's HIP kernel reads and writes F32");
+    }
+    if ((p.kind == OpKind::Q4KGemvSplit || p.kind == OpKind::Q6KGemvSplit) && p.dtype != DType::F32) {  // ABI 1.26: the split matvecs are F32
+      return make_error(Errc::Unsupported, "the split GEMV HIP kernels read and write F32");
     }
     if (backend::op_is_qwen_stage(p.kind) && p.dtype != DType::F32) {  // ABI 1.26: the fused stage kernels are F32
       return make_error(Errc::Unsupported, "the Qwen stage HIP kernels read and write F32");
@@ -388,8 +393,9 @@ class HipOpRunner final : public backend::OpRunner {
                        o.ptr[2], rows, cols);
       case OpKind::Q4KGemm:
       case OpKind::Q6KGemm:
-        // blocks, x, out, rows, cols, batch: one thread per output row, its batch loop keeping the row's blocks cache-hot (ABI 1.26)
-        return enqueue(ctx, function.value(), blocks_for(rows), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
+        // blocks, x, out, rows, cols, batch: one thread per (output row, batch position) (ABI 1.26)
+        return enqueue(ctx, function.value(), blocks_for(static_cast<std::uint64_t>(rows) * static_cast<std::uint64_t>(p.heads)),
+                       static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
                        o.ptr[2], rows, cols, static_cast<uint32_t>(p.heads));
       case OpKind::SiluMul:
         // a, b, out, elements: grid-stride elementwise (ABI 1.26)
@@ -421,6 +427,11 @@ class HipOpRunner final : public backend::OpRunner {
         // w, x, out, rows, cols, batch: one thread per output row (ABI 1.26)
         return enqueue(ctx, function.value(), blocks_for(rows), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
                        o.ptr[2], static_cast<uint32_t>(rows), static_cast<uint32_t>(cols), static_cast<uint32_t>(p.heads));
+      case OpKind::Q4KGemvSplit:
+      case OpKind::Q6KGemvSplit:
+        // blocks, x, out, rows, cols: one warp per weight row, lanes over its blocks (ABI 1.26)
+        return enqueue(ctx, function.value(), blocks_for(static_cast<std::uint64_t>(rows) * 32u), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), o.ptr[2], static_cast<uint32_t>(rows), static_cast<uint32_t>(cols));
       case OpKind::DequantNvfp4:
         // packed, scales, out, and the tensor scale: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
         // kernel's grid-stride loop covers the rest either way)

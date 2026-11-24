@@ -78,12 +78,14 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::Q6KGemv: return false;       // ABI 1.25: the Q6_K blocks carry their own scale
     case OpKind::Q4KGemm:                     // ABI 1.26: the same blocks, a batch of vectors (heads is the batch)
     case OpKind::Q6KGemm: return false;       // ABI 1.26: the same, over the 210-byte Q6_K blocks
+    case OpKind::Q4KGemvSplit:                // ABI 1.26: the split matvecs carry their own scales in the blocks
+    case OpKind::Q6KGemvSplit: return false;
     case OpKind::SiluMul:                     // ABI 1.26: three plain F32 tensors, no tables
     case OpKind::QwenGdnConv:                 // ABI 1.26: the fused stage kinds carry every operand as an F32 buffer
     case OpKind::QwenGdnHeads:
     case OpKind::QwenAttnPrep:
     case OpKind::QwenAttnCore:
-    case OpKind::F32Gemm: return false;
+    case OpKind::F32Gemm:
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
@@ -525,6 +527,8 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
     case OpKind::Q4KGemv: return "Q4_K_GEMV";
     case OpKind::Q6KGemv: return "Q6_K_GEMV";
+    case OpKind::Q4KGemvSplit: return "Q4_K_GEMV_SPLIT";
+    case OpKind::Q6KGemvSplit: return "Q6_K_GEMV_SPLIT";
     case OpKind::Q4KGemm: return "Q4_K_GEMM";
     case OpKind::Q6KGemm: return "Q6_K_GEMM";
     case OpKind::SiluMul: return "SILU_MUL";
@@ -565,9 +569,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since
   // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, 38 Q4_K_GEMV since 1.24, 39 Q6_K_GEMV since 1.25, and
   // 40 Q4_K_GEMM / 41 Q6_K_GEMM / 42 SILU_MUL / 43 QWEN_GDN_CONV / 44 QWEN_GDN_HEADS / 45 QWEN_ATTN_PREP / 46 QWEN_ATTN_CORE /
-  // 47 F32_GEMM since 1.26.
-  // Nothing above 47 is assigned.
-  if (desc->kind > ZETHUS_OP_F32_GEMM) {
+  // 47 F32_GEMM and 48/49 the split matvecs since 1.26.
+  // Nothing above 49 is assigned.
+  if (desc->kind > ZETHUS_OP_Q6_K_GEMV_SPLIT) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -645,6 +649,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // Q4_K_GEMV (ABI 1.24): the vector and the result share the descriptor's dtype (F32 or BF16).
   if (p.kind == OpKind::Q4KGemv && p.dtype != DType::F32 && p.dtype != DType::BF16) {
     return make_error(Errc::Unsupported, strf("op: Q4_K_GEMV reads and writes F32 or BF16; %s is not something its kernels produce",
+                                              dtype_name(p.dtype)));
+  }
+  // The split matvecs (ABI 1.26): F32 only, and cols a whole number of 256-column blocks.
+  if ((p.kind == OpKind::Q4KGemvSplit || p.kind == OpKind::Q6KGemvSplit) && p.dtype != DType::F32) {
+    return make_error(Errc::Unsupported, strf("op: %s reads and writes F32; %s is not something its kernels produce", kind_name,
                                               dtype_name(p.dtype)));
   }
   // Q6_K_GEMV (ABI 1.25): the same fused matvec over the 210-byte Q6_K blocks, and the same two result types.
@@ -824,7 +833,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
 
   // DEQUANT_Q6_K (ABI 1.15) decodes whole 256-weight blocks: a width that is not a whole number of blocks is malformed.
   if ((p.kind == OpKind::DequantQ6K || p.kind == OpKind::Q4KGemv || p.kind == OpKind::Q6KGemv || p.kind == OpKind::Q4KGemm ||
-       p.kind == OpKind::Q6KGemm) && p.cols % 256 != 0) {
+       p.kind == OpKind::Q6KGemm || p.kind == OpKind::Q4KGemvSplit || p.kind == OpKind::Q6KGemvSplit) && p.cols % 256 != 0) {
     return invalid(strf("op: %s decodes whole blocks of 256 columns; cols %lld is not a multiple of 256",
                         op_kind_name(p.kind), static_cast<long long>(p.cols)));
   }
@@ -1214,6 +1223,15 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
     case OpKind::Q4KGemv: {
       // the packed 144-byte blocks, the input vector and the result
       if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 144}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x", p.dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Q4KGemvSplit:
+    case OpKind::Q6KGemvSplit: {
+      // the same three operands as the matvec kinds, with the block width of the quant (ABI 1.26)
+      const std::int64_t bb = p.kind == OpKind::Q4KGemvSplit ? 144 : 210;
+      if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * bb}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("x", p.dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
