@@ -61,10 +61,11 @@ count read off the timings: 48 generated tokens + 82 prompt-prefill positions, o
 27 ms apiece. Everything else follows the same shape - 680 uploads per token, because the engine hands
 the card one weight row at a time and synchronizes after each, and that round-trip traffic is only
 8.90 s of the job. 384 s (94.5%) is host-side math the GEMVs do not touch: the hybrid SSM scan and the
-attention stage in `native/core/src/qwen9b_text.cpp`. So the next lever, in order of measured size, is
-**the host stage** (~3.1 s per prefill position, ~3.25 s per token), then the ~32.6k row round trips
-(<= 8.9 s), then keeping weights resident across jobs. "More weights on the card" is finished and is not
-a lever.
+attention stage in `native/core/src/qwen9b_text.cpp`. **That is why this is not fast yet: the card is idle
+94.5% of the job.** The fix is the whole step on the card - weights resident once at load, one submission
+per step, device kernels for the scan/attention/norms/RoPE - scoped in
+`docs/HANDOFF_2026-11-24_ENHANCER_ALL_ON_GPU.md`. Adding more per-row GEMV dispatch to this scheme is not
+the lever; the per-row + per-synchronize scheme itself is.
 
 The host-head build (743.6 s for the same 8 tokens) says the same thing from the other side: the card
 removed 467.3 s, which is ~5.2 s for each of the 90 lm-head positions that run needs (8 generated + 82

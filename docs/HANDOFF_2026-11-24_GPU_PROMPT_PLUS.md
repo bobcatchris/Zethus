@@ -171,9 +171,14 @@ drifts by ~5e-06 of a row's magnitude. The bound is now scale-aware
 (`bound = 1e-5 * max(1, row range)`) and still catches the failure it was written for — a single mis-read
 scale byte moves an output by ~1.0, three orders above it.
 
-**§0's instruction ("do not claim the GPU path works") is discharged.** `tools/ops/ci_check.py` came back
-**[VERDICT: GREEN]** on every stage (`Temp/ci_z845_revert.log`), including the new
-`probe_enhance_payload_integrity.py`, and its stage 14 ran the native suite: **27 passed, 0 failed**.
+**§0's instruction ("do not claim the GPU path works") is discharged** for the kernel and the device path.
+`tools/ops/ci_check.py` was GREEN end-to-end at 12:32 (`Temp/ci_z845_revert.log`), stage 14 included, and
+the suite ran standalone again on the final tree — but the CI re-run **on final HEAD came back
+[VERDICT: RED]** on one item that had been green 15 minutes earlier (`probe_device_counters.py --mutants`,
+child crash 0xC0000005 x6; `Temp/z845_ci_final.log`). Only docs and benchmark files landed in between, and
+`tools/ops/native_suite.py` standalone was 27 passed / 0 failed on the same native sources
+(`Temp/z845_native_suite.log`). That crash is triaged in **§0 of
+`docs/HANDOFF_2026-11-24_ENHANCER_ALL_ON_GPU.md`** and it blocks landing.
 
 **c) refined — the device is 5.5% of the job; the host stage is the whole remaining cost.** The 48-token
 device-path run profiles at **22.168 s of device work in a 406.462 s job**
@@ -187,14 +192,17 @@ agrees from the other side: 66.47 s of a 743.6 s job
 lm-head positions — the host dequantizer walks 834 MB of Q6_K blocks per position, which is why the head,
 not the body, was the 2.69x.
 
-Next levers, in order of measured size: the **host-side hybrid SSM scan and attention stage** in
-`native/core/src/qwen9b_text.cpp` (~384 s, 94.5% of the run, ~3.1 s per prefill position and ~3.25 s per
-token); then the ~32.6k row round trips (≤ 8.9 s); then keeping weights resident across jobs. Putting more
-weights on the card is finished and is not a lever.
+That host stage is the whole remaining cost, and the fix is **not** "tune the host loop": it is to put the
+step on the card — weights resident in VRAM once at load, one command-buffer submission per step with no
+synchronize between matvecs, and device kernels for the GDN scan, attention, norms, RoPE and the gate/up
+activation. That is scoped in **`docs/HANDOFF_2026-11-24_ENHANCER_ALL_ON_GPU.md`** (target: llama.cpp-class
+~30-60 tok/s on this file, prefill in one pass instead of 82 single-position walks). Adding more per-row
+GEMV dispatch to the current scheme is not a lever — it is the scheme that is wrong.
 
-**§4's QA gate is closed on both halves:** `tools/ops/ci_check.py` GREEN (its stage 14 ran the suite) and
-`tools/ops/native_suite.py` standalone on the final HEAD — **27 passed, 0 failed, build ok, 117.5 s**
-(`Temp/z845_native_suite.log`; the two `NOT IN THIS TREE` names are other lanes' LTX cards, not failures).
+**§4's QA gate, half closed:** `tools/ops/native_suite.py` standalone — **27 passed, 0 failed, build ok,
+117.5 s** (`Temp/z845_native_suite.log`; the two `NOT IN THIS TREE` names are other lanes' LTX cards, not
+failures). `tools/ops/ci_check.py` was GREEN at 12:32 (stage 14 included) but **RED on final HEAD** on
+`probe_device_counters.py --mutants` — see the paragraph above, and §0 of the new handoff.
 The stack is stopped and the GPU lease is released.
 
 **Still open:** Z-845 stays in Ready to Land — only the owner moves a card to Done; nothing is pushed.
