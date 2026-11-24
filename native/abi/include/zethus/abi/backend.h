@@ -171,6 +171,11 @@
  *   1.25 Q6_K_GEMV (kind 39), the same fused device matvec over a GGUF Q6_K weight: the 210-byte blocks
  *        stay packed in device memory. This is the Prompt+ decoder's output head, which is Q6_K in the
  *        checkpoint even though the body is Q4_K. No descriptor layout or function table change.
+ *   1.27 step graph (table entries, below): op_run calls between graph_begin and graph_end record
+ *        instead of execute; graph_play submits the recorded run as one scheduling unit. This is the
+ *        Prompt+ decoder's one-submission-per-step (§4.2). A backend without them answers Unsupported
+ *        from graph_begin and the host runs the sequence directly.
+ *
  *   1.26 Q4_K_GEMM (kind 40), Q6_K_GEMM (kind 41) and SILU_MUL (kind 42): the batch of the Prompt+
  *        decoder's device path. The GEMMs are the 1.24/1.25 matvecs over a batch of T activation
  *        vectors (the batch rides in the descriptor's heads field), so one prefill submits one op per
@@ -191,7 +196,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 26u
+#define ZETHUS_ABI_VERSION_MINOR 27u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -1091,6 +1096,17 @@ typedef struct zethus_gemm_report {
  *                           dense, so the fused GDN stage's gate vectors run here.
  * A backend that predates 1.26 answers Unsupported for these kinds.
  *
+ * ABI 1.27, the step graph. graph_begin starts recording on the context's stream: from then until
+ * graph_end, op_run calls on the context are recorded into the graph instead of executed (a call that
+ * would fail executed fails the recording the same way). graph_end ends the recording and returns the
+ * handle; graph_play submits the whole recorded run as one scheduling unit, ordered on the stream like
+ * any operation; graph_destroy releases it. A replay uses the buffers and descriptor values recorded
+ * - the arena contract: same buffers, same shapes, nothing host-visible needed between begin and end;
+ * context_synchronize during a recording is refused. A context may hold several graphs, and destroying
+ * the context destroys them. A backend without the entries answers Unsupported from graph_begin, which
+ * a host reads as "run the sequence directly". The table appends after context_memory; a host not
+ * asking 1.27 never reads it.
+ *
  * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
  * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
  * reads as "decode the weight on the host": the result is the product below and a rounding to the output type, the same bits on every
@@ -1504,6 +1520,14 @@ typedef struct zethus_backend_api {
   /* ---- ABI 1.16. A host that only needs 1.15 never reads past context_fence_uploads. The rules are in the block above the table. ---- */
 
   zethus_status (*context_memory)(zethus_context* ctx, zethus_context_memory* out, zethus_error* err);
+
+  /* ---- ABI 1.27. The step graph: record a run of operations once, replay it as one submission. A host that
+     only needs 1.26 never reads past context_memory. The rules are in the block below the table. ---- */
+
+  zethus_status (*graph_begin)(zethus_context* ctx, zethus_error* err);
+  zethus_status (*graph_end)(zethus_context* ctx, uint64_t* out_graph, zethus_error* err);
+  zethus_status (*graph_play)(zethus_context* ctx, uint64_t graph, zethus_error* err);
+  zethus_status (*graph_destroy)(zethus_context* ctx, uint64_t graph, zethus_error* err);
 } zethus_backend_api;
 
 /*

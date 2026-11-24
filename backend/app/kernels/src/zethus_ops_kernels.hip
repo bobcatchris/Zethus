@@ -1373,39 +1373,44 @@ ZETHUS_KERNEL void zethus_q6_k_gemm_f32(const void* blocks, const void* x, void*
     result[static_cast<uint64_t>(t) * rows + r] = sum;
   }
 }
-// ABI 1.26, Q4_K_GEMV_SPLIT / Q6_K_GEMV_SPLIT: the matvec formed block-first - one warp per weight
-// row, lanes striding over its 256-column blocks, so the warp streams the row's packed bytes in
-// coalesced order instead of 32 lanes walking 32 scattered rows. The 32 partial dots fold in a
-// shuffle tree and lane 0 stores; no atomics, so the caller needs no pre-zeroed out.
+// ABI 1.26, Q4_K_GEMV_SPLIT / Q6_K_GEMV_SPLIT: the matvec formed block-first. One warp owns one
+// weight row; each wave stages 16 of the row's packed blocks through shared memory with coalesced
+// lane-strided byte copies, and the warp dequantizes and multiplies from LDS. The bus sees full
+// sequential streams instead of 32 lanes pulling 32 scattered rows. One shuffle tree folds the
+// lanes' partial dots; lane 0 stores the row. No atomics, so out needs no pre-zeroing. The byte
+// arithmetic is the matvec kernels' own, unchanged.
 ZETHUS_KERNEL void zethus_q4_k_gemv_split_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols) {
+  __shared__ uint8_t stage[8][16u * 144u];  // one wave of 16 blocks, a buffer per warp
   const uint8_t* source = static_cast<const uint8_t*>(blocks);
   const float* vec = static_cast<const float*>(x);
   float* result = static_cast<float*>(out);
   const uint32_t bpr = cols / 256u;
-  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t lane = threadIdx.x & 31u, warp = threadIdx.x >> 5u;
   const uint32_t warps = (gridDim.x * blockDim.x) / 32u;
   for (uint32_t r = (blockIdx.x * blockDim.x + threadIdx.x) / 32u; r < rows; r += warps) {
     const uint8_t* row = source + static_cast<uint64_t>(r) * bpr * 144u;
     float sum = 0.0f;
-    for (uint32_t b = lane; b < bpr; b += 32u) {
-      const uint8_t* block = row + static_cast<uint64_t>(b) * 144u;
-      const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[0]) | (static_cast<uint16_t>(block[1]) << 8));
-      const float mn = q6k_f16_to_f32(static_cast<uint16_t>(block[2]) | (static_cast<uint16_t>(block[3]) << 8));
-      const uint8_t* scales = block + 4;
-      const float* xv = vec + static_cast<uint64_t>(b) * 256u;
-      for (uint32_t j = 0; j < 4; ++j) {
-        const uint8_t* q = block + 16 + j * 32u;
-        uint32_t sc, m;
-        q4k_get_scale_min(static_cast<int>(2 * j), scales, sc, m);
-        const float d1 = d * static_cast<float>(sc);
-        const float m1 = mn * static_cast<float>(m);
-        q4k_get_scale_min(static_cast<int>(2 * j + 1), scales, sc, m);
-        const float d2 = d * static_cast<float>(sc);
-        const float m2 = mn * static_cast<float>(m);
-        const uint32_t base = j * 64u;
-        for (uint32_t l = 0; l < 32; ++l) {
-          sum += (d1 * static_cast<float>(q[l] & 0x0fu) - m1) * xv[base + l];
-          sum += (d2 * static_cast<float>(q[l] >> 4) - m2) * xv[base + 32u + l];
+    for (uint32_t b0 = 0; b0 < bpr; b0 += 16u) {
+      const uint32_t n = (bpr - b0 < 16u) ? (bpr - b0) : 16u;
+      const uint32_t bytes = n * 144u;
+      uint8_t* sl = stage[warp];
+      for (uint32_t i = lane; i < bytes; i += 32u) sl[i] = row[static_cast<uint64_t>(b0) * 144u + i];
+      __builtin_amdgcn_wave_barrier();
+      for (uint32_t k = 0; k < n; ++k) {
+        const uint8_t* block = sl + k * 144u;
+        const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[0]) | (static_cast<uint16_t>(block[1]) << 8));
+        const float mn = q6k_f16_to_f32(static_cast<uint16_t>(block[2]) | (static_cast<uint16_t>(block[3]) << 8));
+        const uint8_t* scales = block + 4;
+        const float* xv = vec + static_cast<uint64_t>(b0 + k) * 256u;
+        for (uint32_t j = 0; j < 4u; ++j) {
+          const uint8_t* q = block + 16 + j * 32u;
+          uint32_t sc0, m0, sc1, m1;
+          q4k_get_scale_min(static_cast<int>(2 * j), scales, sc0, m0);
+          q4k_get_scale_min(static_cast<int>(2 * j + 1), scales, sc1, m1);
+          const float d1 = d * static_cast<float>(sc0), mm1 = mn * static_cast<float>(m0);
+          const float d2 = d * static_cast<float>(sc1), mm2 = mn * static_cast<float>(m1);
+          sum += (d1 * static_cast<float>(q[lane] & 0x0fu) - mm1) * xv[j * 64u + lane];
+          sum += (d2 * static_cast<float>(q[lane] >> 4) - mm2) * xv[j * 64u + 32u + lane];
         }
       }
     }
@@ -1416,30 +1421,36 @@ ZETHUS_KERNEL void zethus_q4_k_gemv_split_f32(const void* blocks, const void* x,
 }
 
 ZETHUS_KERNEL void zethus_q6_k_gemv_split_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols) {
+  __shared__ uint8_t stage[8][16u * 210u];  // one wave of 16 blocks, a buffer per warp
   const uint8_t* source = static_cast<const uint8_t*>(blocks);
   const float* vec = static_cast<const float*>(x);
   float* result = static_cast<float*>(out);
   const uint32_t bpr = cols / 256u;
-  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t lane = threadIdx.x & 31u, warp = threadIdx.x >> 5u;
   const uint32_t warps = (gridDim.x * blockDim.x) / 32u;
   for (uint32_t r = (blockIdx.x * blockDim.x + threadIdx.x) / 32u; r < rows; r += warps) {
     const uint8_t* row = source + static_cast<uint64_t>(r) * bpr * 210u;
     float sum = 0.0f;
-    for (uint32_t b = lane; b < bpr; b += 32u) {
-      const uint8_t* block = row + static_cast<uint64_t>(b) * 210u;
-      const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[208]) | (static_cast<uint16_t>(block[209]) << 8));
-      const float* xv = vec + static_cast<uint64_t>(b) * 256u;
-      for (uint32_t half = 0; half < 2u; ++half) {
-        for (uint32_t section = 0; section < 4u; ++section) {
-          const uint32_t base = half * 128u + section * 32u;
-          const uint32_t scale_at = 192u + half * 8u + section * 2u;
-          for (uint32_t l = 0; l < 32u; ++l) {
-            const uint8_t ql_byte = block[half * 64u + l + ((section & 1u) != 0u ? 32u : 0u)];
+    for (uint32_t b0 = 0; b0 < bpr; b0 += 16u) {
+      const uint32_t n = (bpr - b0 < 16u) ? (bpr - b0) : 16u;
+      const uint32_t bytes = n * 210u;
+      uint8_t* sl = stage[warp];
+      for (uint32_t i = lane; i < bytes; i += 32u) sl[i] = row[static_cast<uint64_t>(b0) * 210u + i];
+      __builtin_amdgcn_wave_barrier();
+      for (uint32_t k = 0; k < n; ++k) {
+        const uint8_t* block = sl + k * 210u;
+        const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[208]) | (static_cast<uint16_t>(block[209]) << 8));
+        const float* xv = vec + static_cast<uint64_t>(b0 + k) * 256u;
+        for (uint32_t half = 0; half < 2u; ++half) {
+          for (uint32_t section = 0; section < 4u; ++section) {
+            const uint32_t base = half * 128u + section * 32u;
+            const uint32_t scale_at = 192u + half * 8u + section * 2u;
+            const uint8_t ql_byte = block[half * 64u + lane + ((section & 1u) != 0u ? 32u : 0u)];
             const uint32_t nibble = section >= 2u ? (ql_byte >> 4) : (ql_byte & 0x0fu);
-            const uint32_t high = (block[128u + half * 32u + l] >> (section * 2u)) & 0x03u;
+            const uint32_t high = (block[128u + half * 32u + lane] >> (section * 2u)) & 0x03u;
             const int32_t q = static_cast<int32_t>(nibble | (high << 4));
-            const float sc = static_cast<float>(static_cast<int8_t>(block[scale_at + (l >> 4u)]));
-            sum += (d * sc) * static_cast<float>(q - 32) * xv[base + l];
+            const float sc = static_cast<float>(static_cast<int8_t>(block[scale_at + (lane >> 4u)]));
+            sum += (d * sc) * static_cast<float>(q - 32) * xv[base + lane];
           }
         }
       }

@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 26u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 27u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -194,7 +194,7 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 /* ---- 1.16 additions: context_memory is the one entry appended after context_fence_uploads, the description gains one flag bit, and the
    counters travel in a struct of their own; no kind, no descriptor field and no earlier entry moved ---- */
 ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_memory) == 16 + 18 * 8); /* the first entry past context_fence_uploads */
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_memory) + 8 == 16 + 19 * 8); /* the table grew only at its tail, at 1.27 */
 ZT_ABI_ASSERT(ZETHUS_BACKEND_FLAG_DEVICE == 1u && ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS == 2u); /* distinct bits of describe's flags */
 ZT_ABI_ASSERT(ZETHUS_CONTEXT_MEMORY_SIZE_1_16 == 40u && sizeof(zethus_context_memory) == ZETHUS_CONTEXT_MEMORY_SIZE_1_16);
 ZT_ABI_ASSERT(offsetof(zethus_context_memory, reserved) == 4);
@@ -207,7 +207,7 @@ ZT_ABI_ASSERT(sizeof(zethus_backend_description) == 280); /* describe did not gr
 /* ---- 1.18 additions: DEQUANT_NVFP4 takes the kind after DEQUANT_Q6_K and no flag; it reads the 1.1 fields (rows, cols, dtype, scalar), so no
    field, no layout and no table entry moved ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_NVFP4 == 32 && ZETHUS_OP_DEQUANT_NVFP4 == ZETHUS_OP_DEQUANT_Q6_K + 1);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the table did not grow */
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_memory) + 8 == 16 + 19 * 8); /* the table grew only at its tail, at 1.27 */ /* the table did not grow */
 
 /* ---- 1.19 additions: QUANT_NVFP4 and GEMM_NVFP4 take the two kinds after DEQUANT_NVFP4 and no flag; they read the 1.1 fields only (GEMM_NVFP4
    keeps its output width in heads), so no field, no layout and no table entry moved ---- */
@@ -220,7 +220,7 @@ ZT_ABI_ASSERT(ZETHUS_OP_DEQUANT_W4A8 == 35 && ZETHUS_OP_DEQUANT_W4A8 == ZETHUS_O
 
 /* ---- 1.21 additions: ROW_NORM L2_CLAMP is one flag bit; no kind, field, layout or table change ---- */
 ZT_ABI_ASSERT(ZETHUS_ROWNORM_L2_CLAMP == (1u << 6));
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_memory) + 8 == 16 + 19 * 8); /* the table grew only at its tail, at 1.27 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.22 additions: DIV_ROWS and FINITE_ROWS take the two kinds after DEQUANT_W4A8 (renumbered from 32/33, which the NVFP4/W4A8 series
@@ -228,7 +228,7 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 ZT_ABI_ASSERT(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_DIV_ROWS == ZETHUS_OP_DEQUANT_W4A8 + 1);
 ZT_ABI_ASSERT(ZETHUS_OP_FINITE_ROWS == 37 && ZETHUS_OP_FINITE_ROWS == ZETHUS_OP_DIV_ROWS + 1);
 ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_I32 == 9);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
+ZT_ABI_ASSERT(offsetof(zethus_backend_api, context_memory) + 8 == 16 + 19 * 8); /* the table grew only at its tail, at 1.27 */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.24 additions: Q4_K_GEMV is the kind after FINITE_ROWS; a fused device matvec over the 144-byte blocks of a GGUF Q4_K weight,
@@ -239,7 +239,7 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 /* ---- 1.25 additions: Q6_K_GEMV is the kind after Q4_K_GEMV; the same fused device matvec over the 210-byte blocks of a GGUF Q6_K
    weight (the Prompt+ output head). No table append or layout change ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_Q6_K_GEMV == 39 && ZETHUS_OP_Q6_K_GEMV == ZETHUS_OP_Q4_K_GEMV + 1);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the function table did not change */
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 23 * 8); /* ABI 1.27: four graph entries appended */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* ---- 1.26 additions: Q4_K_GEMM / Q6_K_GEMM are the matvec kinds over a batch of vectors (the batch rides in heads, which the
@@ -249,7 +249,7 @@ ZT_ABI_ASSERT(ZETHUS_OP_Q4_K_GEMM == 40 && ZETHUS_OP_Q6_K_GEMM == 41 && ZETHUS_O
 ZT_ABI_ASSERT(ZETHUS_OP_QWEN_GDN_CONV == 43 && ZETHUS_OP_QWEN_GDN_HEADS == 44 && ZETHUS_OP_QWEN_ATTN_PREP == 45 &&
               ZETHUS_OP_QWEN_ATTN_CORE == 46 && ZETHUS_OP_F32_GEMM == 47 && ZETHUS_OP_QWEN_GDN_CONV == ZETHUS_OP_SILU_MUL + 1);
 ZT_ABI_ASSERT(ZETHUS_OP_Q4_K_GEMV_SPLIT == 48 && ZETHUS_OP_Q6_K_GEMV_SPLIT == 49 && ZETHUS_OP_Q4_K_GEMV_SPLIT == ZETHUS_OP_F32_GEMM + 1);
-ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the function table did not change */
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 23 * 8); /* ABI 1.27: four graph entries appended */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* A C translation unit can also drive the error helper. */

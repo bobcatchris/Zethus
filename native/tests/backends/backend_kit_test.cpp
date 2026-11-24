@@ -68,7 +68,10 @@ static_assert(offsetof(zethus_backend_api, buffer_upload_async) == 16 + 16 * 8);
 static_assert(offsetof(zethus_backend_api, context_fence_uploads) == 16 + 17 * 8);
 // ABI 1.16 appended one (the plugin's own device-memory counters); nothing before it moved, and the description kept its 280 bytes.
 static_assert(offsetof(zethus_backend_api, context_memory) == 16 + 18 * 8);
-static_assert(sizeof(zethus_backend_api) == 16 + 19 * 8);
+// ABI 1.27 appended the four step-graph entries; nothing before them moved.
+static_assert(offsetof(zethus_backend_api, graph_begin) == 16 + 19 * 8);
+static_assert(offsetof(zethus_backend_api, graph_destroy) == 16 + 22 * 8);
+static_assert(sizeof(zethus_backend_api) == 16 + 23 * 8);
 static_assert(ZETHUS_CONTEXT_MEMORY_SIZE_1_16 == 40 && sizeof(zethus_context_memory) == ZETHUS_CONTEXT_MEMORY_SIZE_1_16);
 static_assert(offsetof(zethus_context_memory, live_bytes) == 8 && offsetof(zethus_context_memory, frees) == 32);
 static_assert(ZETHUS_BACKEND_FLAG_DEVICE == 1u && ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS == 2u);
