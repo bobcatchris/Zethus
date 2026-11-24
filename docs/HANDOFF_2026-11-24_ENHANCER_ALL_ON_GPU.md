@@ -29,12 +29,21 @@ run started ~15 s after `-Stop` tore down the stack that was holding the lease: 
 it. Logs: `Temp/z845_ci_final.log` (RED), `Temp/ci_z845_revert.log` (GREEN).
 
 **Red-light/green-light, in this order:**
-1. Re-run `python tools/ops/probe_device_counters.py --mutants` alone, on an idle card. If it is 6/6, the
-   CI RED is teardown-sensitive and the fix is the probe's ordering (it must wait for the pipe/lease to be
-   free and re-run the child rather than accept a crash) — fix the fixture, never weaken the gate.
-2. If it reproduces, get the child's stack: run it under the sanitizer target in
-   `native/tests/CMakeLists.txt`, find the faulting access, and write the failing test before touching the
-   fix. Do not add a retry loop to hide an access violation.
+1. ~~Re-run alone on an idle card.~~ **DONE, and it is environment-sensitive:** on the idle card at ~12:58
+   the probe is **[PASS] mutants: 6 of 6 killed** (`stamped-allocated` killed with 6 FAIL lines on the first
+   attempt). Note that even the green run needed one crash re-run for `counters-off-the-event`, so the
+   child's `0xC0000005` is a known flake that `stamped-allocated` happened to hit 6/6 times — because that
+   CI run started ~15 s after `-Stop` tore down the stack that held the lease (card still winding down,
+   stale `Temp/native_core/zethus-sup-*.pid.json` on disk).
+2. So the fixture fix is the child's startup handshake, not the retry count: before launching a core,
+   `probe_device_counters.py` must (a) confirm the pipe base `zethus-core` is free and the lease is
+   acquirable, (b) discard pid files whose process is gone, and (c) settle/wait for the device to report
+   idle rather than crash-re-run blind. A crash on every attempt must read as **"environment refused"**,
+   not as a killed or surviving mutant — those are different verdicts and conflating them hides real
+   faults. Do not weaken the assertion itself, and do not paper over a genuine access violation with more
+   retries: get the child's stack under the sanitizer target in `native/tests/CMakeLists.txt` if the crash
+   ever reproduces on an idle, lease-free card.
+3. Re-run `python tools/ops/ci_check.py` after that fix; Z-845 needs a full GREEN on its own final HEAD.
 
 Nothing else lands while this is red.
 
