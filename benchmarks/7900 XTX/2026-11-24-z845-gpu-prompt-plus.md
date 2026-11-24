@@ -42,6 +42,19 @@ checkpoint's own tensors agree with the host reference to 1.5e-05 absolute (`out
 248320 x 4096), 1.1e-05 (`blk.0.attn_qkv` 8192 x 4096) and 1.9e-05 (`blk.0.ffn_down` 4096 x 12288) with
 identical top-1 and top-5.
 
+## llama.cpp reference on the same card and file (§3 step 0)
+
+| GPU/SKU | Quant | Family | Steps | Lora(s) | Attention | Resolution | Seconds | Elapsed Time |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 7900 XTX | Q4_K_M | qwen35 9B (llama.cpp ROCm) | 48 tok | none | device | tg48 | 0.522 | 91.89 ± 3.39 tok/s, pp82 1393.63 ± 618.09, build `dfdfca2`, `-ngl 99` (`Temp/z845/llama_bench_reference.log`) |
+
+Same 5.37 GiB `Q4_K - Medium` tensor set (llama-bench reads the GGUF's own quant marks; the `-p 82 -n 48`
+shape mirrors the enhance job's 82-position prompt and 48-token budget). This is the target's floor: the
+card sustains ~92 tok/s decode and ~1394 tok/s prefill for this exact file, so 60 tok/s for the native
+engine is a dispatch-and-stage-efficiency question, not a compute one. The Zethus baseline for the same
+work is 3.25 s/token with the card 94.5% idle (table below) - a ~300x gap that lives entirely in how the
+step is submitted, which is what the device kernels (§4.3) close.
+
 ## Where the remaining time goes
 
 The 48-token coherent run on the device path (406.46 s, `2026-11-24-z845-op-profile-device-48tok.txt`):
