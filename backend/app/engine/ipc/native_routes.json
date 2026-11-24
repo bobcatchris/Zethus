@@ -697,7 +697,7 @@
         "image_refs": true
       },
       "qualification": "e2e_verified",
-      "reason": "FastH3 Omni W4A8 all-core proof on windows+gfx1100, Z-845: judge verdict CORE MODELS, GATEWAY STAGED - transformer (VSA), text_encoder, video_vae, audio_vae all native by the raised claims, spill 0.0 MB, Profile 4. Reference pictures (image_refs) are accepted with staged text and staged reference latents (the worker's vision tower and VAE still prepare them); a fully worker-free reference path is gated on pictures.h3 being judged for image_refs jobs"
+      "reason": "FastH3 Omni W4A8 all-core proof on windows+gfx1100, Z-845: judge verdict CORE MODELS, GATEWAY STAGED - transformer (VSA), text_encoder, video_vae, audio_vae all native by the raised claims, spill 0.0 MB, Profile 4. Reference pictures (image_refs) are accepted and made in the core too (IPC 1.9): the gateway stages raw pixels and token ids, and the core encodes the reference latents, shows them to its vision tower and runs the language model - judged on 20261124-002015_z845_pictures_h3_image_refs_pass.json (CORE MODELS, GATEWAY STAGED, spill 0.0 MB, cancel 0.188 s)"
     },
     {
       "family": "ltx23_distilled",
