@@ -1,9 +1,11 @@
 # HANDOFF — get Prompt+ (Qwen3.5 9B enhancer) fully onto the GPU
 
 Written 2026-11-24 by m4-agent on M4. Card: **Z-845** (stays in Ready to Land). Machine:
-`windows+gfx1100`, AMD Radeon RX 7900 XTX 24 GB. Owner directive: the enhancer is to run **on the card**,
-at llama.cpp class speed, on this checkpoint. It does not today: **3.25 s/token with ~250 s fixed**
-(~5.5% of the wall time is the GPU). Do not close this card by making it "a bit faster on the host".
+`windows+gfx1100`, AMD Radeon RX 7900 XTX 24 GB. Owner directive: the enhancer runs **on the card** at
+**~60 tokens/s** (16.7 ms/token — a 48-token enhancement in well under a second of generation, prefill
+included) on this checkpoint. It does not today: **3.25 s/token marginal with ~250 s fixed** and the GPU
+busy **5.5%** of the wall time. Do not close this card on a percentage improvement — the whole step goes to
+the device or the work is unfinished.
 
 ---
 
@@ -116,6 +118,20 @@ Reference to beat, measured on this machine before writing kernel code:
 llama-bench -m ckpts/encoders/Qwen3_5_9B_Abliterated/Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf \
             -ngl 99 -p 82 -n 48        # or llama-cli -t … --mllama off, ROCm build
 ```
+
+**llama.cpp is not installed on M4** (no `llama-bench`, `llama-cli` or `llama-server` on PATH; nothing
+vendored in the repo — the `ggml_*` pages in `graph-vault/` are notes from a removed experiment, and
+`Temp/comfy_llama.py` is an unrelated ComfyUI shim). So §3 step 0 is: clone and build it for gfx1100 under
+`S:\Zethus\Temp\llama-rocm` (never C:, rule 2) with `-DGGML_HIP=ON --offload-amd-dir` or the prebuilt ROCm
+7-zip for `gfx1100`, then run that command and file the numbers as the reference row. The owner's figure is
+the target either way — **~60 tok/s for the enhancer on this checkpoint** — the llama.cpp run only tells us
+how much of the gap is the memory-resident weights plus the one-submission-per-step discipline versus the
+kernels themselves, so the work gets ordered by evidence instead of guesswork.
+
+**~60 tok/s is the target for this card** and the acceptance row in `benchmarks/7900 XTX/` is written in
+those units. `benchmarks/` (lanes `5070 Ti/`, `7900 XTX/`, `9070 XT/`) has no Prompt+ speed row faster than
+the 3.25 s/token above, so the reference run is the first thing to bank — it says how much of the gap is
+resident weights plus one-submission-per-step and how much is our kernels.
 
 If llama.cpp's HIP path is at ~60 tok/s on this file, the architecture below is reachable on this card; the
 job is to match it with our tuned Q4_K/Q6_K kernels, not to argue about it. Record that number in
