@@ -1506,7 +1506,12 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       return;
     }
 
-    auto qwen_res = core::qwen9b::Qwen9bEngine::load(qwen_dir, nullptr, cancel_fn);
+    Result<host::Context> enhance_context = plugin_->create_context(0);
+    if (!enhance_context) {
+      fail("the backend could not create a context for Prompt+: " + enhance_context.error().message);
+      return;
+    }
+    auto qwen_res = core::qwen9b::Qwen9bEngine::load(qwen_dir, &*enhance_context, cancel_fn);
     if (!qwen_res) {
       fail("failed to load Qwen 9B prompt enhancer: " + qwen_res.error().message);
       return;

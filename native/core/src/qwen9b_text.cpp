@@ -151,6 +151,15 @@ struct Qwen9bEngine::Impl {
   bool weight_cache_built{false};
   std::unordered_map<std::string, std::vector<std::uint16_t>> weight_bf16;  // big tensors, bf16 bits
   std::unordered_map<std::string, std::vector<float>> weight_f32;           // small vectors (norms, biases)
+
+  // The device path (Z-845 GPU Prompt+): the Q4_K blocks stay packed in device memory and a
+  // Q4_K_GEMV op forms each token's matvec there. The host cache remains the fallback for a core
+  // without a device context or a backend without the op (and for the Q6_K output head).
+  host::Context* context{nullptr};
+  bool device_enabled{false};
+  std::unordered_map<std::string, std::shared_ptr<host::Buffer>> device_weights;
+  std::shared_ptr<host::Buffer> device_x, device_y;
+  std::uint64_t device_x_bytes{0}, device_y_bytes{0};
 };
 
 namespace {
@@ -279,6 +288,7 @@ Status build_weight_cache(Qwen9bEngine::Impl& impl, const GgufFile& file,
   for (const GgufTensorInfo& t : file.index().tensors) {
     if (t.name == "token_embd.weight" || t.name.rfind("tokenizer.", 0) == 0) continue;
     if (t.element_count > (1u << 20)) {
+      if (impl.device_enabled) continue;  // the device holds the packed blocks; no host copy
       big.push_back(&t);
     } else {
       auto v = gguf_vector(file, t.name);
@@ -330,6 +340,51 @@ Status build_weight_cache(Qwen9bEngine::Impl& impl, const GgufFile& file,
 // A cache-aware matmul/vector pair: the cached copy when it is there, the mmap path otherwise.
 Result<void> q9b_matmul(Qwen9bEngine::Impl& impl, const GgufFile& file, const std::string& name,
                         std::span<const float> x, std::span<float> y) {
+  // ---- the device path: packed Q4_K blocks uploaded once, one fused GEMV per token
+  if (impl.device_enabled && impl.context != nullptr) {
+    const GgufTensorInfo* t = file.index().find(name);
+    const bool device_weight = t != nullptr && t->type == GgufType::Q4_K && t->rank == 2;
+    if (device_weight) {
+      auto bytes = file.tensor_bytes(*t);
+      if (!bytes) return std::move(bytes).take_error();
+      auto found = impl.device_weights.find(name);
+      if (found == impl.device_weights.end()) {
+        auto buffer = impl.context->allocate(bytes->size());
+        if (!buffer) return std::move(buffer).take_error();
+        Status up = impl.context->upload(*buffer, 0, *bytes);
+        if (!up.ok()) return std::move(up).take_error();
+        found = impl.device_weights.emplace(name, std::make_shared<host::Buffer>(std::move(*buffer))).first;
+      }
+      const std::uint64_t cols = x.size(), rows = y.size();
+      if (!impl.device_x || impl.device_x_bytes < cols * sizeof(float)) {
+        auto b = impl.context->allocate(cols * sizeof(float));
+        if (!b) return std::move(b).take_error();
+        impl.device_x = std::make_shared<host::Buffer>(std::move(*b));
+        impl.device_x_bytes = cols * sizeof(float);
+      }
+      if (!impl.device_y || impl.device_y_bytes < rows * sizeof(float)) {
+        auto b = impl.context->allocate(rows * sizeof(float));
+        if (!b) return std::move(b).take_error();
+        impl.device_y = std::make_shared<host::Buffer>(std::move(*b));
+        impl.device_y_bytes = rows * sizeof(float);
+      }
+      Status up = impl.context->upload(*impl.device_x, 0,
+          std::span<const std::byte>(reinterpret_cast<const std::byte*>(x.data()), x.size_bytes()));
+      if (!up.ok()) return std::move(up).take_error();
+      zethus_op_desc desc = host::make_op_desc();
+      desc.kind = ZETHUS_OP_Q4_K_GEMV;
+      desc.dtype = ZETHUS_DTYPE_F32;
+      desc.rows = static_cast<std::int64_t>(rows);
+      desc.cols = static_cast<std::int64_t>(cols);
+      const host::BufferRef refs[3] = {host::BufferRef(*found->second), host::BufferRef(*impl.device_x), host::BufferRef(*impl.device_y)};
+      Status ran = impl.context->op(desc, refs);
+      if (!ran.ok()) return std::move(ran).take_error();
+      Status down = impl.context->download(*impl.device_y, 0,
+          std::span<std::byte>(reinterpret_cast<std::byte*>(y.data()), y.size_bytes()));
+      if (!down.ok()) return std::move(down).take_error();
+      return Status{};
+    }
+  }
   if (auto it = impl.weight_bf16.find(name); it != impl.weight_bf16.end()) {
     bf16_matmul(it->second, x, y);
     return Status{};
@@ -495,6 +550,30 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
     engine->impl_->gguf_file = std::move(gguf_file);
     engine->impl_->from_gguf = true;
     engine->impl_->has_weights = true;
+    engine->impl_->context = context;
+    if (context != nullptr) {
+      // Ask the backend once, with a tiny well-formed op, whether it has the fused Q4_K GEMV.
+      // A core without the context, or a backend that predates ABI 1.24, keeps the host cache.
+      zethus_op_desc probe = host::make_op_desc();
+      probe.kind = ZETHUS_OP_Q4_K_GEMV;
+      probe.dtype = ZETHUS_DTYPE_F32;
+      probe.rows = 1;
+      probe.cols = 256;
+      auto b = context->allocate(256 * sizeof(float));
+      auto blocks = context->allocate(144);
+      auto out = context->allocate(sizeof(float));
+      if (b && blocks && out) {
+        const std::vector<float> zeros(256, 0.0f);
+        const std::vector<std::byte> packed(144, std::byte{0});
+        Status up = context->upload(*b, 0, std::span<const std::byte>(reinterpret_cast<const std::byte*>(zeros.data()), zeros.size() * sizeof(float)));
+        Status ub = context->upload(*blocks, 0, packed);
+        if (up.ok() && ub.ok()) {
+          const host::BufferRef refs[3] = {host::BufferRef(*blocks), host::BufferRef(*b), host::BufferRef(*out)};
+          engine->impl_->device_enabled = context->op(probe, refs).ok();
+        }
+      }
+      (void)context->synchronize();
+    }
     return engine;
   }
 

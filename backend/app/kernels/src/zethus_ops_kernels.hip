@@ -1213,6 +1213,55 @@ ZETHUS_DEQUANT_INT8(BF16, bf16)
 ZETHUS_DEQUANT_Q6_K(F32, f32)
 ZETHUS_DEQUANT_Q6_K(BF16, bf16)
 
+// ABI 1.24, Q4_K_GEMV: a 144-byte block holds fp16 d/dmin, 12 packed (scale, min) bytes and 128
+// nibbles. Four 64-weight super-blocks use two scale/min pairs each; w = d*sc*nibble - dmin*mn in
+// float32, with no intermediate rounding. One thread owns one output row and accumulates in float32.
+__device__ __forceinline__ void q4k_get_scale_min(int j, const uint8_t* s, uint32_t& d, uint32_t& m) {
+  if (j < 4) {
+    d = s[j] & 63u;
+    m = s[j + 4] & 63u;
+  } else {
+    d = (s[j + 4] & 0x0fu) | ((s[j - 4] >> 6) << 4);
+    m = (s[j + 4] >> 4) | ((s[j] >> 6) << 4);
+  }
+}
+
+ZETHUS_KERNEL void zethus_q4_k_gemv_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols) {
+  const uint8_t* source = static_cast<const uint8_t*>(blocks);
+  const float* vec = static_cast<const float*>(x);
+  float* result = static_cast<float*>(out);
+  const uint32_t blocks_per_row = cols / 256u;
+  const uint64_t row_bytes = static_cast<uint64_t>(blocks_per_row) * 144u;
+  for (uint32_t r = blockIdx.x * blockDim.x + threadIdx.x; r < rows; r += gridDim.x * blockDim.x) {
+    const uint8_t* row = source + static_cast<uint64_t>(r) * row_bytes;
+    const float* xv = vec;
+    float sum = 0.0f;
+    for (uint32_t b = 0; b < blocks_per_row; ++b) {
+      const uint8_t* block = row + static_cast<uint64_t>(b) * 144u;
+      const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[0]) | (static_cast<uint16_t>(block[1]) << 8));
+      const float mn = q6k_f16_to_f32(static_cast<uint16_t>(block[2]) | (static_cast<uint16_t>(block[3]) << 8));
+      const uint8_t* scales = block + 4;
+      const uint8_t* q = block + 16;
+      for (uint32_t j = 0; j < 4; ++j) {
+        uint32_t sc, m;
+        q4k_get_scale_min(static_cast<int>(2 * j), scales, sc, m);
+        const float d1 = d * static_cast<float>(sc);
+        const float m1 = mn * static_cast<float>(m);
+        q4k_get_scale_min(static_cast<int>(2 * j + 1), scales, sc, m);
+        const float d2 = d * static_cast<float>(sc);
+        const float m2 = mn * static_cast<float>(m);
+        const uint32_t base = b * 256u + j * 64u;
+        for (uint32_t l = 0; l < 32; ++l) {
+          sum += (d1 * static_cast<float>(q[l] & 0x0fu) - m1) * xv[base + l];
+          sum += (d2 * static_cast<float>(q[l] >> 4) - m2) * xv[base + 32u + l];
+        }
+      }
+      q += 128;
+    }
+    result[r] = sum;
+  }
+}
+
 // ABI 1.17 / Z-278: DEQUANT_W4 entry points (float32 scales, result F32 or BF16)
 #define ZETHUS_DEQUANT_W4(A, an)                                                                                    \
   ZETHUS_KERNEL void zethus_dequant_w4_##an##_f32(const void* q4, const void* scales, void* out,                    \

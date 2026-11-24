@@ -252,6 +252,7 @@ class CudaOpRunner final : public backend::OpRunner {
   Status supports(const OpProblem& p) const override {
     auto planned = plan(p);
     if (!planned) return std::move(planned).take_error();
+    if (p.kind == OpKind::Q4KGemv) return make_error(Errc::Unsupported, "the CUDA backend has no Q4_K_GEMV kernel");
     return {};
   }
 

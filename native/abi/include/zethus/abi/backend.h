@@ -1,5 +1,5 @@
 /*
- * Zethus backend plugin ABI, version 1.23.
+ * Zethus backend plugin ABI, version 1.24.
  *
  * A backend plugin is a shared library (zethus_backend_<name>.dll or libzethus_backend_<name>.so)
  * that exports exactly one symbol, zethus_backend_get_api. The host calls it with the ABI revision it
@@ -164,6 +164,10 @@
  *   1.23 CONV REFLECT_AXIS0/1/2, the mirror-at-the-edge padding a VAE encoder's reflect pad asks for; refused
  *        together with the REPLICATE bit of the same axis. No descriptor layout or function table change.
  *        (Numbered 1.19 on the AMD line; renumbered in the merge, flag bits unchanged.)
+ *   1.24 Q4_K_GEMV (kind 38), a fused device matvec over a GGUF Q4_K weight: the 144-byte blocks stay
+ *        packed in device memory and are dequantized on the fly inside the dot product. This is the
+ *        Prompt+ decoder's device path; a backend that predates 1.24 answers Unsupported and the host
+ *        falls back to its scalar loop. No descriptor layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -176,7 +180,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 23u
+#define ZETHUS_ABI_VERSION_MINOR 24u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -953,6 +957,20 @@ typedef struct zethus_gemm_report {
  *                exactly the rows a call over all of them gives. For a scale that is not finite the bits of the result
  *                are the backend's. out may overlap no other buffer; blocks is not written.
  *
+ * ABI 1.24. Q4_K_GEMV uses rows, cols and dtype of the 1.1 layout; dtype is the type of the
+ * vector and the result (F32 or BF16), aux_dtype, heads, head_dim, eps, scalar and flags are 0,
+ * and so is every earlier field. Buffers: blocks, x, out.
+ *   blocks U8 [rows, (cols / 256) * 144]: the Q4_K blocks of a GGUF weight, one 144-byte block per
+ *          256 consecutive input columns of one output row, as the file stores them.
+ *   x      dtype [cols], the input vector.
+ *   out    dtype [rows], y[r] = sum_c dequant_q4_k(blocks[r, c]) * x[c], accumulated in float32
+ *          and rounded once to dtype.
+ * The Q4_K dequantization is the ggml product the host's dequantize_q4_k forms: for each of four
+ * 64-weight super-blocks, d and dmin are fp16, each group of 32 weights takes a packed (scale, min)
+ * pair, and w = d * sc * nibble - dmin * mn in float32 with no intermediate rounding. The bit-exact
+ * requirement of DEQUANT_Q6_K does not apply: the accumulation order is the device's, and the host
+ * fallback uses the same per-block dequantization. A backend that predates 1.24 answers Unsupported.
+ *
  * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
  * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
  * reads as "decode the weight on the host": the result is the product below and a rounding to the output type, the same bits on every
@@ -1129,7 +1147,9 @@ enum {
   ZETHUS_OP_DEQUANT_W4A8 = 35,
   /* ABI 1.22 (renumbered from 1.18: kinds 32/33 went to the NVFP4/W4A8 series) */
   ZETHUS_OP_DIV_ROWS = 36,
-  ZETHUS_OP_FINITE_ROWS = 37
+  ZETHUS_OP_FINITE_ROWS = 37,
+  /* ABI 1.24 */
+  ZETHUS_OP_Q4_K_GEMV = 38
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

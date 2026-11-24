@@ -74,6 +74,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::DequantAcc: return true;   // ABI 1.9: the row and column scales it reads (F32)
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
     case OpKind::DequantQ6K: return false;  // ABI 1.15: the Q6_K blocks carry their own scales, so no tensor is an aux one
+    case OpKind::Q4KGemv: return false;      // ABI 1.24: the Q4_K blocks carry their own scales
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
@@ -513,6 +514,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::VsaSelect: return "VSA_SELECT";
     case OpKind::ConvertRows: return "CONVERT_ROWS";
     case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
+    case OpKind::Q4KGemv: return "Q4_K_GEMV";
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
     case OpKind::QuantNvfp4: return "QUANT_NVFP4";
     case OpKind::GemmNvfp4: return "GEMM_NVFP4";
@@ -618,6 +620,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
       return make_error(Errc::Unsupported, strf("op: DEQUANT_Q6_K writes F32, BF16 or F16; %s is not something its kernels produce",
                                                 dtype_name(p.dtype)));
     }
+  }
+  // Q4_K_GEMV (ABI 1.24): the vector and the result share the descriptor's dtype (F32 or BF16).
+  if (p.kind == OpKind::Q4KGemv && p.dtype != DType::F32 && p.dtype != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("op: Q4_K_GEMV reads and writes F32 or BF16; %s is not something its kernels produce",
+                                              dtype_name(p.dtype)));
   }
   // DEQUANT_NVFP4 (ABI 1.18): the block scales are bytes in the tiles the header gives, and a result in F32, BF16 or F16. A well formed
   // descriptor with another type is Unsupported, not malformed.
@@ -765,9 +772,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
 
   // DEQUANT_Q6_K (ABI 1.15) decodes whole 256-weight blocks: a width that is not a whole number of blocks is malformed.
-  if (p.kind == OpKind::DequantQ6K && p.cols % 256 != 0) {
-    return invalid(strf("op: DEQUANT_Q6_K decodes whole blocks of 256 columns; cols %lld is not a multiple of 256",
-                        static_cast<long long>(p.cols)));
+  if ((p.kind == OpKind::DequantQ6K || p.kind == OpKind::Q4KGemv) && p.cols % 256 != 0) {
+    return invalid(strf("op: %s decodes whole blocks of 256 columns; cols %lld is not a multiple of 256",
+                        op_kind_name(p.kind), static_cast<long long>(p.cols)));
   }
 
   // DEQUANT_NVFP4 (ABI 1.18) decodes whole groups of 16 values: a width that is not a whole number of groups is malformed.
@@ -1132,6 +1139,13 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       // place: the result is not the operand's size
       if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 210}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows, cols}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Q4KGemv: {
+      // the packed 144-byte blocks, the input vector and the result
+      if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 144}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x", p.dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::DequantNvfp4: {

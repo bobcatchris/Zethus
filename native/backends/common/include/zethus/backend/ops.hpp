@@ -54,6 +54,7 @@ enum class OpKind : std::int32_t {
   QuantNvfp4 = ZETHUS_OP_QUANT_NVFP4,
   GemmNvfp4 = ZETHUS_OP_GEMM_NVFP4,
   DequantW4a8 = ZETHUS_OP_DEQUANT_W4A8,
+  Q4KGemv = ZETHUS_OP_Q4_K_GEMV,
 };
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence), and SCATTER_GATED

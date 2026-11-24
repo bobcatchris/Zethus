@@ -127,6 +127,7 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Log: return strf("zethus_log_%s_f32", activation);
     case OpKind::DequantInt8: return strf("zethus_dequant_int8_%s_f32", activation);  // the scales are F32, the result `activation`
     case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
+    case OpKind::Q4KGemv: return "zethus_q4_k_gemv_f32";  // ABI 1.24: packed Q4_K blocks, F32 vector and result
     case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
     case OpKind::DequantW4a8: return "zethus_dequant_w4a8";  // ABI 1.20: bytes and floats in, int8 out: no activation type in the name
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
@@ -174,6 +175,9 @@ class HipOpRunner final : public backend::OpRunner {
   Status supports(const OpProblem& p) const override {
     auto planned = plan(p);
     if (!planned) return std::move(planned).take_error();
+    if (p.kind == OpKind::Q4KGemv && p.dtype != DType::F32) {
+      return make_error(Errc::Unsupported, "Q4_K_GEMV's HIP kernel reads and writes F32");
+    }
     return {};
   }
 
@@ -349,6 +353,10 @@ class HipOpRunner final : public backend::OpRunner {
         // kernel's grid-stride loop covers the rest either way)
         return enqueue(ctx, function.value(), blocks_for(ceil_div(elements, 4)), static_cast<const void*>(o.ptr[0]), o.ptr[1], rows,
                        cols);
+      case OpKind::Q4KGemv:
+        // blocks, x, out: one thread per output row; its grid-stride loop covers more rows than one launch holds
+        return enqueue(ctx, function.value(), blocks_for(rows), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
+                       o.ptr[2], rows, cols);
       case OpKind::DequantNvfp4:
         // packed, scales, out, and the tensor scale: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
         // kernel's grid-stride loop covers the rest either way)
