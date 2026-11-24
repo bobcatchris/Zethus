@@ -1,0 +1,11 @@
+# ZETHUS_OP_PROFILE: seconds, calls, bytes, what; every call followed by a synchronize
+total 66.470487 s over 9 kinds
+ 22.847783 s     19658 calls      3568436368 bytes  upload
+ 20.198317 s     19440 calls       453242880 bytes  download
+  7.166619 s      5760 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=12288 cols=4096 heads=0 hd=0
+  5.931737 s      5040 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=4096 cols=4096 heads=0 hd=0
+  4.776527 s      4320 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=32 cols=4096 heads=0 hd=0
+  2.246773 s      1800 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=8192 cols=4096 heads=0 hd=0
+  2.064859 s      1440 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=4096 cols=12288 heads=0 hd=0
+  1.228188 s      1080 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=1024 cols=4096 heads=0 hd=0
+  0.009685 s         1 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=1 cols=256 heads=0 hd=0
