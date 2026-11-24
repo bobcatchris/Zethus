@@ -787,7 +787,7 @@ class EngineWorker:
                     res = client.run_enhance_prompt(job, emit=self.emit, cancel_flag=flag)
                 finally:
                     client.close()
-                return {
+                out = {
                     "text": res["text"],
                     "seconds": res.get("seconds", 0.0),
                     "tokens": res.get("tokens_generated", 0),
@@ -795,6 +795,10 @@ class EngineWorker:
                     "execution_mode": res.get("execution_mode", "native"),
                     "engine": res.get("engine", "zethus-core"),
                 }
+                # Z-845: reading + uploading the enhancer's weights, which the core reloads for every job
+                if res.get("load_seconds") is not None:
+                    out["load_seconds"] = res["load_seconds"]
+                return out
             client.close()
 
         import io

@@ -17,6 +17,7 @@
 #include <system_error>
 
 #include "zethus/core/ipc/adapters.hpp"
+#include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pictures.hpp"
 #include "zethus/core/h3_torch_rng.hpp"
 #include "zethus/core/ipc/trace.hpp"
@@ -1511,12 +1512,17 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       fail("the backend could not create a context for Prompt+: " + enhance_context.error().message);
       return;
     }
+    const auto load_begun = Clock::now();
+    host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the enhancer's own upload + matvec table
     auto qwen_res = core::qwen9b::Qwen9bEngine::load(qwen_dir, &*enhance_context, cancel_fn);
     if (!qwen_res) {
+      host::op_profile_flush();
       fail("failed to load Qwen 9B prompt enhancer: " + qwen_res.error().message);
       return;
     }
     auto qwen = std::move(qwen_res).value();
+    const double load_s = rounded(seconds_of(Clock::now() - load_begun), 1000.0);
+    host::op_profile_flush();  // the load alone, before generation adds its rows
 
     auto on_progress = [this, job](std::uint32_t step, std::uint32_t total, std::string_view stage) {
       Event p;
@@ -1534,6 +1540,7 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
     };
 
     auto enhance_res = qwen->enhance_prompt(spec.prompt, spec.mode, spec.family, spec.generation_kind, spec.seed, on_progress, cancel_fn);
+    host::op_profile_flush();  // the whole job now: load + every token's host<->device round trips
     if (!enhance_res) {
       if (cancel_fn()) {
         finish_cancelled(job->cancel_at);
@@ -1551,6 +1558,10 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
     result_w.key("result").begin_object();
     result_w.key("text").value(enhance_res->text);
     result_w.key("seconds").raw(json_number(enhance_res->duration_seconds));
+    // Z-845: the weights are re-read and re-uploaded for every enhance (Qwen9bEngine::load runs per job), so
+    // the wall time of an enhanced prompt is load plus generation. The caller must see the split or it will
+    // read the upload as per-token cost.
+    result_w.key("load_seconds").raw(json_number(load_s));
     result_w.key("tokens_generated").value(enhance_res->tokens_generated);
     result_w.key("execution_mode").value("native");
     result_w.key("engine").value("zethus-core");
