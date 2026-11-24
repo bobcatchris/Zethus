@@ -137,3 +137,45 @@ of a token by almost nothing: 4.45 s/token on the host core, ~4.5 s/step on the 
 is not a weight-dequant problem.** Moving the matvecs was necessary but is not the lever; the next card
 should profile the host stage of one step before optimizing anything.
 
+
+## 7. The GPU path works — §0's guardrail is retired (2026-11-24, later same day)
+
+`commit 41a870772` re-admits the Q6_K tensors to the card and `commit 6fa134ce6` files the receipts.
+The two open items in §6 close as follows.
+
+**b) closed — the device path was never emitting noise from the kernel.** Both §6 b) rows (303.06 s and
+1302.39 s of noise) ran against a HIP plugin older than the kernel source: the leased receipt that
+"proved" `zethus_q6_k_gemv_f32` wrong, `outputs/receipts/native_gpu_gemm_check_20261124-050300.json`,
+carries `native_plugin_older_than_sources: true`. It tested a stale code object and is void. Three pieces
+of evidence replace it:
+
+- `hip_q6_k_gemv_test` built from HEAD passes **7/7** under lease (`...-123500.json`).
+- The same suite against the **checkpoint's real bytes** passes: `output.weight` (248320 x 4096),
+  `blk.0.attn_qkv` (8192 x 4096) and `blk.0.ffn_down` (4096 x 12288) agree with the host reference to
+  1.5e-05, 1.1e-05, 1.9e-05 absolute with identical top-1 and top-5 (`...-123227.json`).
+- A live enhance on that build, `zethus_job_enh_53740e01e`, returns the identical sentence the host-head
+  build returns — `A pristine, snow-laden forest clearing` — in **276.3445 s for 8 tokens** (load 0.259 s)
+  with `Temp/q9b_device_probe.txt` = `Q4_K_GEMV + Q6_K_GEMV device path ON`. Same 8 tokens on the
+  host-head build: 743.6067 s (`enh_6579777f3`). **2.69x faster and bit-coherent.**
+
+One fixture was corrected on the way, per the owner's standing rule (fix the fixture, never weaken the
+gate): `the_whole_head_matches_the_host_reference` compared against an absolute bound while the synthetic
+210-byte blocks are random bytes whose logits range from a cancelled 0.15 to 1305. `gguf_matmul`
+(`qwen9b_text.cpp:171-203`) accumulates in **double**, so the card's float32 accumulator legitimately
+drifts by ~5e-06 of a row's magnitude. The bound is now scale-aware (9. `bound = 1e-5 * max(1, row range)`)
+and still catches the failure it was written for — a single mis-read scale byte moves an output by ~1.0,
+three orders above it.
+
+**§0's instruction ("do not claim the GPU path works") is discharged.** `tools/ops/ci_check.py` is
+**[VERDICT: GREEN]** on HEAD, all 15 stages, including the new `probe_enhance_payload_integrity.py`.
+
+**c) refined — 66.47 s of a 743.6 s job is device work, and 43.05 s of that is round-trip overhead.**
+`ZETHUS_OP_PROFILE` for the host-head run is filed verbatim in
+`benchmarks/7900 XTX/2026-11-24-z845-op-profile-host-head.txt`: 19,658 uploads and 19,440 downloads — the
+engine hands the card one weight row at a time and synchronizes after each. The head matvec is not the cost
+(20.9 ms isolated); the remaining ~677 s is the host-side hybrid SSM scan and attention stage, which no
+GEMV touches. Next levers, in order of measured size: batch the ~20k row round trips, then the per-step
+host stage, then keep weights resident across jobs. Not "more weights on the card".
+
+**Still open:** `tools/ops/native_suite.py` has not been run since `54ad77129`; Z-845 stays in Ready to
+Land — only the owner moves a card to Done; nothing is pushed.
