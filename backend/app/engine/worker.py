@@ -771,26 +771,31 @@ class EngineWorker:
 
     def _enhance_prompt_body(self, job: dict, flag: threading.Event, beat: "_ProgressHeartbeat") -> dict:
         prompt = job.get("prompt", "")
+        from .ipc import ZethusCoreClient
+        client = None
         try:
-            from .ipc import ZethusCoreClient
             client = ZethusCoreClient.connect(timeout_s=0.5)
+        except Exception:
+            client = None                   # no core reachable: the Python enhancer below answers
+        if client is not None:
             commands = client.capabilities.get("commands", "").split(",")
             if "enhance_prompt" in commands:
+                # Z-845: with a core that advertises the enhancer its answer is the answer. A failure
+                # here is the job's outcome, not a cue to run the legacy torch path and pretend the
+                # caller's own prompt was the enhancement.
                 try:
                     res = client.run_enhance_prompt(job, emit=self.emit, cancel_flag=flag)
-                    return {
-                        "text": res.get("text", prompt),
-                        "seconds": res.get("seconds", 0.0),
-                        "tokens": res.get("tokens_generated", 0),
-                        # the core's own proof fields, so a job record is a receipt by itself
-                        "execution_mode": res.get("execution_mode", "native"),
-                        "engine": res.get("engine", "zethus-core"),
-                    }
                 finally:
                     client.close()
+                return {
+                    "text": res["text"],
+                    "seconds": res.get("seconds", 0.0),
+                    "tokens": res.get("tokens_generated", 0),
+                    # the core's own proof fields, so a job record is a receipt by itself
+                    "execution_mode": res.get("execution_mode", "native"),
+                    "engine": res.get("engine", "zethus-core"),
+                }
             client.close()
-        except Exception:
-            pass
 
         import io
         import base64

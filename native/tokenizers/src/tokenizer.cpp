@@ -136,6 +136,19 @@ Result<std::vector<NormStep>> parse_normalizer(const j::Value& nz) {
   return out;
 }
 
+// Byte-level BPE keeps one UTF-8 byte per token, so an answer cut by its token budget can end inside a
+// multi-byte character. decode hands back the whole characters and drops the unfinished one: the tail
+// bytes are not valid UTF-8, and the caller writes them into a JSON IPC payload the gateway must decode.
+void drop_incomplete_tail(std::string& text) {
+  for (std::size_t back = 1; back <= 4 && back <= text.size(); ++back) {
+    const auto c = static_cast<unsigned char>(text[text.size() - back]);
+    if ((c & 0xC0u) == 0x80u) continue;  // a continuation byte: the sequence started earlier
+    const std::size_t width = c < 0x80u ? 1u : (c < 0xC0u ? 0u : (c < 0xE0u ? 2u : (c < 0xF0u ? 3u : 4u)));
+    if (width > 0 && back < width) text.resize(text.size() - back);
+    return;
+  }
+}
+
 }  // namespace
 
 struct Tokenizer::Impl {
@@ -554,6 +567,7 @@ Result<std::string> Tokenizer::decode(std::span<const std::int64_t> ids) const {
     }
   }
   flush();
+  drop_incomplete_tail(out);
   return out;
 }
 

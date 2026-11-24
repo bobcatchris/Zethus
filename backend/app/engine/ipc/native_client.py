@@ -429,7 +429,13 @@ class ZethusCoreClient:
                            "error": "core released the job without a terminal event"}
         kind = last.get("event")
         if kind == "job_completed":
-            return dict(last.get("result") or {})
+            payload = dict(last.get("result") or {})
+            # Z-845: a completion the core sent without its text is a lost answer (an undecodable
+            # result_json arrives this way). Returning it as an empty success made the gateway echo
+            # the caller's own prompt back as the enhancement, with seconds 0 and tokens 0.
+            if "text" not in payload:
+                raise JobFailed(job_id, "core completed enhance_prompt without a text payload")
+            return payload
         if kind == "job_cancelled":
             raise JobCancelled(job_id, last.get("cancel_latency_ms"))
         if kind == "job_rejected":

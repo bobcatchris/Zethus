@@ -1154,6 +1154,7 @@ GATEWAY_PINS_BUDGET_S = 650  # probe_failure_modes.py with 16 mutants takes ~555
 SHARED_ACCOUNTING_TIMEOUT_S = 120  # Z-508: probe_shared_accounting.py is CPU only and takes about a second; 120 s is a hang
 CORE_FRESHNESS_TIMEOUT_S = 120  # Z-531: probe_core_freshness.py is CPU only and takes about 13 s (fast mocks, no real git hang); 120 s is a hang
 VENV_HARD_DEPS_TIMEOUT_S = 60  # Z-540: probe_venv_hard_deps.py imports nothing and takes about a second; 60 s is a hang
+ENHANCE_PAYLOAD_TIMEOUT_S = 60  # Z-845: probe_enhance_payload_integrity.py drives two seams with no server; 60 s is a hang
 VENV_ISOLATION_TIMEOUT_S = 240  # Z-264: probe_venv_isolation.py drives -ResolveOnly three times and imports the gateway; 240 s is a hang
 # Z-821: probe_venv_hard_deps.py asks the interpreter that runs it for the engine's and the gateway's hard
 # dependencies. Run under a foreign interpreter (miniconda on PATH, a bare system Python) it read RED on
@@ -1372,7 +1373,9 @@ def check_gateway_pins():
     """Z-463: gateway failure modes and enhance stage visibility pins.
 
     Runs probe_failure_modes.py and probe_enhance_stage_visibility.py with their pins and mutants
-    (the strict probe takes ~555 s with its 16 mutants on this host; states its 650 s budget).
+    (the strict probe takes ~555 s with its 16 mutants on this host; states its 650 s budget), and
+    probe_enhance_payload_integrity.py (Z-845) before them: an enhance job whose answer never arrived
+    must fail with a named cause, never complete with the caller's prompt echoed back.
     """
     print(f"\n--- [15/16] Gateway Failure and Stage Visibility Pins (Z-463) (budget {GATEWAY_PINS_BUDGET_S} s) ---")
     p1 = ROOT / "tools" / "ops" / "probe_failure_modes.py"
@@ -1382,7 +1385,8 @@ def check_gateway_pins():
     p4 = ROOT / "tools" / "ops" / "probe_venv_hard_deps.py"
     p5 = ROOT / "tools" / "ops" / "probe_ci_venv_interpreter.py"     # Z-821: the stage's own venv rule, so it cannot rot ungated
     p6 = ROOT / "tools" / "ops" / "probe_device_counters.py"        # Z-497: the Z-444 hold instrumentation and its six mutants
-    for p in (p0, p1, p2, p3, p4, p5, p6):
+    p7 = ROOT / "tools" / "ops" / "probe_enhance_payload_integrity.py"  # Z-845: a Prompt+ answer that never arrived is a failed job, not an echo
+    for p in (p0, p1, p2, p3, p4, p5, p6, p7):
         if not p.is_file():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
@@ -1463,6 +1467,22 @@ def check_gateway_pins():
             print(f"       {line}")
         return False
     log(f"probe_ci_venv_interpreter.py: {tail5[-1] if tail5 else 'exit 0'}")
+
+    # 0c3. probe_enhance_payload_integrity.py (Z-845): a Prompt+ completion whose payload never arrived
+    # fails the job with a named cause instead of returning the caller's own prompt as the enhancement.
+    try:
+        res6 = subprocess.run([sys.executable, str(p7)], cwd=str(ROOT),
+                              capture_output=True, text=True, timeout=ENHANCE_PAYLOAD_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        log(f"probe_enhance_payload_integrity.py: exceeded {ENHANCE_PAYLOAD_TIMEOUT_S} s and was killed", ok=False)
+        return False
+    tail6 = [line for line in ((res6.stdout or "") + (res6.stderr or "")).splitlines() if line.strip()]
+    if res6.returncode != 0:
+        log(f"probe_enhance_payload_integrity.py: exit {res6.returncode}", ok=False)
+        for line in tail6[-12:]:
+            print(f"       {line}")
+        return False
+    log(f"probe_enhance_payload_integrity.py: {tail6[-1] if tail6 else 'exit 0'}")
 
     # 0d. probe_bank_desktop_cold_encode.py (Z-546, Z-555): the bank plan's desktop reading after a cold text encode; CPU only (fake child, fake counter, mock core).
     if not _check_bank_cold_encode_probe():

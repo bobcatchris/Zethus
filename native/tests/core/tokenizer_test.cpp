@@ -51,6 +51,16 @@ void write_text(const fs::path& path, const std::string& text) {
   out << text;
 }
 
+// A JSON string literal (with its quotes) for a vocab piece written straight into a fixture.
+std::string json_string(std::string_view s) {
+  std::string out = "\"";
+  for (const char ch : s) {
+    if (ch == '"' || ch == '\\') out.push_back('\\');
+    out.push_back(ch);
+  }
+  return out + "\"";
+}
+
 std::int64_t num_i64(const j::Number& n) {
   if (n.fits_u64) return static_cast<std::int64_t>(n.u64);
   return static_cast<std::int64_t>(n.f64);
@@ -822,4 +832,42 @@ ZT_TEST(tokenizer, chat_template_parity) {
   }
   if (ran_specs == 0) ZT_SKIP("no chat spec present under " + root.string());
   std::printf("[chat_parity] %d specs, %d cases rendered + encoded bit-for-bit\n", ran_specs, total_cases);
+}
+
+ZT_TEST(tokenizer, qwen_decode_never_returns_truncated_utf8) {
+  // Byte-level BPE puts single UTF-8 bytes in tokens, so an answer cut by its token budget can end in
+  // the middle of a character. Handing that tail on is what lost a Prompt+ result (Z-845): the core
+  // wrote the bytes straight into the event's result_json, the gateway could not decode the frame, and
+  // the job reported the user's own prompt as the enhancement with seconds 0 and tokens 0.
+  const std::u32string dash = tk::to_byte_level(U"\u2014");  // em dash = E2 80 94, three byte tokens
+  ZT_REQUIRE(dash.size() == 3);
+  const std::string b1 = tk::unicode::encode_utf8(std::u32string_view(dash).substr(0, 1));
+  const std::string b2 = tk::unicode::encode_utf8(std::u32string_view(dash).substr(1, 1));
+  const std::string b3 = tk::unicode::encode_utf8(std::u32string_view(dash).substr(2, 1));
+  const fs::path p = zt::scratch_dir() / "tiny_qwen_byte_level.json";
+  write_text(p,
+             std::string(R"JSON({"normalizer":{"type":"NFC"},"pre_tokenizer":{"type":"Sequence","pretokenizers":[)JSON") +
+             R"JSON({"type":"Split","pattern":{"Regex":"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"},"behavior":"Isolated","invert":false},)JSON" +
+             R"JSON({"type":"ByteLevel","add_prefix_space":false,"use_regex":false}]},"decoder":{"type":"ByteLevel","add_prefix_space":false,"use_regex":false},)JSON" +
+             R"JSON("model":{"type":"BPE","dropout":null,"unk_token":null,"continuing_subword_prefix":null,"end_of_word_suffix":null,"fuse_unk":false,"byte_fallback":false,"vocab":{)JSON" +
+             "\"x\":0," + json_string(b1) + ":1," + json_string(b2) + ":2," + json_string(b3) + ":3" +
+             R"JSON(},"merges":[]}})JSON");
+  auto loaded = tk::Tokenizer::from_file(p);
+  ZT_REQUIRE_OK(loaded);
+  auto dec = [&](std::initializer_list<std::int64_t> ids) {
+    const std::vector<std::int64_t> v(ids);
+    auto out = loaded->decode(v);
+    ZT_REQUIRE_OK(out);
+    return *out;
+  };
+  // Valid UTF-8 round-trips through the replacement decoder unchanged; a truncated tail does not.
+  auto valid = [](const std::string& s) { return tk::unicode::encode_utf8(tk::unicode::decode_utf8(s)) == s; };
+
+  const std::string em_dash = std::string("\xe2\x80\x94");
+  ZT_CHECK_EQ(dec({1, 2, 3}), em_dash);            // a whole character decodes intact
+  ZT_CHECK_EQ(dec({0, 1, 2, 3, 0}), "x" + em_dash + "x");
+  const std::string cut = dec({0, 1, 2});          // the budget ran out mid-character
+  ZT_CHECK(valid(cut));
+  ZT_CHECK_EQ(cut, std::string("x"));              // the unfinished character is dropped, not shipped
+  std::printf("[qwen_decode] byte-level cut returns valid UTF-8\n");
 }
