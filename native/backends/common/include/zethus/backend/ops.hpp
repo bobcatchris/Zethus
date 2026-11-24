@@ -59,7 +59,17 @@ enum class OpKind : std::int32_t {
   Q4KGemm = ZETHUS_OP_Q4_K_GEMM,  // ABI 1.26: the matvec over a batch of vectors (heads is the batch)
   Q6KGemm = ZETHUS_OP_Q6_K_GEMM,
   SiluMul = ZETHUS_OP_SILU_MUL,  // ABI 1.26: (a * sigmoid(a)) * b, F32 elementwise
+  QwenGdnConv = ZETHUS_OP_QWEN_GDN_CONV,    // ABI 1.26: the GDN layer's conv+silu+l2norm over T positions
+  QwenGdnHeads = ZETHUS_OP_QWEN_GDN_HEADS,  // ABI 1.26: the recurrent scan, gated norm and tiled write
+  QwenAttnPrep = ZETHUS_OP_QWEN_ATTN_PREP,  // ABI 1.26: QK norm, partial RoPE and the KV append
+  QwenAttnCore = ZETHUS_OP_QWEN_ATTN_CORE,  // ABI 1.26: causal attention with the output gate
 };
+
+// The Prompt+ (Qwen3.5 GDN) fused stage kinds of ABI 1.26: model-shaped, all-F32, one submission per
+// layer per forward of T positions.
+constexpr bool op_is_qwen_stage(OpKind kind) noexcept {
+  return kind == OpKind::QwenGdnConv || kind == OpKind::QwenGdnHeads || kind == OpKind::QwenAttnPrep || kind == OpKind::QwenAttnCore;
+}
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence), and SCATTER_GATED
 // (ABI 1.8), which returns VSA's tiles to the packed rows with its gated coarse branch added: it reads the same descriptor fields.

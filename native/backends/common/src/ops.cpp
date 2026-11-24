@@ -78,7 +78,11 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::Q6KGemv: return false;       // ABI 1.25: the Q6_K blocks carry their own scale
     case OpKind::Q4KGemm:                     // ABI 1.26: the same blocks, a batch of vectors (heads is the batch)
     case OpKind::Q6KGemm: return false;       // ABI 1.26: the same, over the 210-byte Q6_K blocks
-    case OpKind::SiluMul: return false;       // ABI 1.26: three plain F32 tensors, no tables
+    case OpKind::SiluMul:                     // ABI 1.26: three plain F32 tensors, no tables
+    case OpKind::QwenGdnConv:                 // ABI 1.26: the fused stage kinds carry every operand as an F32 buffer
+    case OpKind::QwenGdnHeads:
+    case OpKind::QwenAttnPrep:
+    case OpKind::QwenAttnCore: return false;
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
@@ -523,6 +527,10 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::Q4KGemm: return "Q4_K_GEMM";
     case OpKind::Q6KGemm: return "Q6_K_GEMM";
     case OpKind::SiluMul: return "SILU_MUL";
+    case OpKind::QwenGdnConv: return "QWEN_GDN_CONV";
+    case OpKind::QwenGdnHeads: return "QWEN_GDN_HEADS";
+    case OpKind::QwenAttnPrep: return "QWEN_ATTN_PREP";
+    case OpKind::QwenAttnCore: return "QWEN_ATTN_CORE";
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
     case OpKind::QuantNvfp4: return "QUANT_NVFP4";
     case OpKind::GemmNvfp4: return "GEMM_NVFP4";
@@ -554,9 +562,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
   // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since
   // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, 38 Q4_K_GEMV since 1.24, 39 Q6_K_GEMV since 1.25, and
-  // 40 Q4_K_GEMM / 41 Q6_K_GEMM / 42 SILU_MUL since 1.26.
-  // Nothing above 42 is assigned.
-  if (desc->kind > ZETHUS_OP_SILU_MUL) {
+  // 40 Q4_K_GEMM / 41 Q6_K_GEMM / 42 SILU_MUL / 43 QWEN_GDN_CONV / 44 QWEN_GDN_HEADS / 45 QWEN_ATTN_PREP / 46 QWEN_ATTN_CORE since 1.26.
+  // Nothing above 46 is assigned.
+  if (desc->kind > ZETHUS_OP_QWEN_ATTN_CORE) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -649,6 +657,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // SILU_MUL (ABI 1.26): three F32 tensors; the host reference holds the products to the bit.
   if (p.kind == OpKind::SiluMul && p.dtype != DType::F32) {
     return make_error(Errc::Unsupported, strf("op: SILU_MUL reads and writes F32; %s is not something its kernels produce",
+                                              dtype_name(p.dtype)));
+  }
+  // The Prompt+ fused stage kinds (ABI 1.26) are written for F32 activations only.
+  if (op_is_qwen_stage(p.kind) && p.dtype != DType::F32) {
+    return make_error(Errc::Unsupported, strf("op: %s runs F32 stages; %s is not something its kernels produce", kind_name,
                                               dtype_name(p.dtype)));
   }
   // DEQUANT_NVFP4 (ABI 1.18): the block scales are bytes in the tiles the header gives, and a result in F32, BF16 or F16. A well formed
@@ -762,15 +775,18 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   const bool vsa_select = p.kind == OpKind::VsaSelect;  // heads, cols (the tiles) and veda_video_tiles: no rows, no head width
   // Q4_K_GEMM / Q6_K_GEMM (ABI 1.26) keep the batch of vectors in heads, as GEMM_NVFP4 keeps N there.
   const bool batch_gemv = p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm;
+  // The Prompt+ fused stage kinds (ABI 1.26) use rows (T), head_dim, and per kind heads, cols or scalar.
+  const bool qwen_stage = op_is_qwen_stage(p.kind);
+  const bool qwen_heads = qwen_stage && p.kind != OpKind::QwenGdnConv;   // HEADS: value heads; PREP/CORE: query heads
   const bool rows_used = !geometry_op && p.kind != OpKind::TripPool && !tile_scores && !vsa_select;
   const struct {
     const char* name;
     std::int64_t value;
     bool used;
   } extents[] = {{"rows", desc->rows, rows_used},
-                 {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores || head_rope || vsa_select},
-                 {"heads", desc->heads, heads_op || p.kind == OpKind::GemmNvfp4 || batch_gemv},  // GEMM_NVFP4 keeps N in heads (ABI 1.19), the batch GEMMs the batch (ABI 1.26)
-                 {"head_dim", desc->head_dim, heads_op && !vsa_select}};
+                 {"cols", desc->cols, (!heads_op && !geometry_op && p.kind != OpKind::QwenGdnHeads) || tile_scores || head_rope || vsa_select},
+                 {"heads", desc->heads, heads_op || p.kind == OpKind::GemmNvfp4 || batch_gemv || qwen_heads},  // GEMM_NVFP4 keeps N in heads (ABI 1.19), the batch GEMMs the batch (ABI 1.26)
+                 {"head_dim", desc->head_dim, (heads_op && !vsa_select) || qwen_stage}};
   for (const auto& e : extents) {
     if (e.used && e.value < 1) {
       return invalid(strf("op: %s needs %s of at least 1 (got %lld); a zero-sized operation is rejected", kind_name, e.name,
@@ -842,11 +858,12 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   const bool clamp = p.kind == OpKind::Clamp;
   const bool l2_clamp = p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_L2_CLAMP);
   const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || l2_clamp ||
-                         (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp;
+                         (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp ||
+                         p.kind == OpKind::QwenGdnConv || p.kind == OpKind::QwenGdnHeads || p.kind == OpKind::QwenAttnPrep;
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
   const bool nvfp4 = p.kind == OpKind::DequantNvfp4 || p.kind == OpKind::QuantNvfp4;  // scalar is the tensor scale
   const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
-                            rotate_quant || nvfp4;
+                            rotate_quant || nvfp4 || p.kind == OpKind::QwenAttnPrep || p.kind == OpKind::QwenAttnCore;
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
     if (l2_clamp && p.has(ZETHUS_ROWNORM_RMS)) return invalid("op: ROW_NORM L2_CLAMP and RMS are mutually exclusive");
@@ -876,6 +893,23 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   if (clamp && p.eps > p.scalar) {
     return invalid(strf("op: CLAMP needs eps (its lower bound, %g) at most scalar (its upper bound, %g)", desc->eps, desc->scalar));
+  }
+  // The fused Prompt+ stages (ABI 1.26) take their geometry from the descriptor: value heads pair into key
+  // heads two to one (GDN) and query heads group four to one (attention), every attention head width is even
+  // for the RoPE pairs, scalar is the first position, and the appended rows must lie inside the arenas.
+  if (p.kind == OpKind::QwenGdnHeads && p.heads % 2 != 0) {
+    return invalid(strf("op: QWEN_GDN_HEADS pairs two value heads to a key head; heads %lld is not a pair", static_cast<long long>(p.heads)));
+  }
+  if ((p.kind == OpKind::QwenAttnPrep || p.kind == OpKind::QwenAttnCore) && (p.heads % 4 != 0 || p.head_dim % 2 != 0)) {
+    return invalid(strf("op: %s groups four query heads to a key head and rotates pairs of a head_dim; heads %lld head_dim %lld does not fit",
+                        kind_name, static_cast<long long>(p.heads), static_cast<long long>(p.head_dim)));
+  }
+  if (p.kind == OpKind::QwenAttnPrep || p.kind == OpKind::QwenAttnCore) {
+    // the appended rows of this call must lie inside the arenas
+    const double last = static_cast<double>(p.scalar) + static_cast<double>(p.rows) - 1.0;
+    if (last >= static_cast<double>(p.cols)) {
+      return invalid(strf("op: %s fills position %.0f into arenas of %lld rows", kind_name, last, static_cast<long long>(p.cols)));
+    }
   }
   // TILE_SCORES: scalar is the rotation group. 64 is the ConvRot group of the checkpoints (convrot_group_size(384)), 0 leaves the
   // features unrotated (a bundle whose predictor is not rotated); any other group is a well formed request nothing computes.
@@ -1202,6 +1236,45 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("a", DType::F32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("b", DType::F32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", DType::F32, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::QwenGdnConv: {
+      // the qkv projection (rewritten in place), the depthwise conv weights and the three-position history (ABI 1.26)
+      if (Status s = add(buffer("qkv", DType::F32, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("conv_w", DType::F32, {cols * 4}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("conv_state", DType::F32, {cols * 3}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::QwenGdnHeads: {
+      // the conv'd qkv, the gate projection, the alpha/beta rows, the SSM params, the gated-norm weight,
+      // the recurrent state arena (read once, written once) and the tiled output (ABI 1.26)
+      if (Status s = add(buffer("qkv", DType::F32, {rows, heads * d * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("z", DType::F32, {rows, heads * d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("ab", DType::F32, {rows, heads * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("ssm_params", DType::F32, {heads * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("ssn_w", DType::F32, {d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("rec", DType::F32, {heads * d * d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", DType::F32, {rows, heads * d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::QwenAttnPrep: {
+      // the [q|gate] projection and the k rows (both rewritten in place), the v rows, the combined QK-norm
+      // weight, and the two KV arenas the appended rows land in (ABI 1.26)
+      if (Status s = add(buffer("qg", DType::F32, {rows, heads * d * 2}, true, 0)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("k", DType::F32, {rows, (heads / 4) * d}, true, 1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("v", DType::F32, {rows, (heads / 4) * d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("qk_w", DType::F32, {d * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("kcache", DType::F32, {cols, heads / 4, d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("vcache", DType::F32, {cols, heads / 4, d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::QwenAttnCore: {
+      // the normed and roped [q|gate] projection, the KV arenas through the first position, and the gated
+      // attention output (ABI 1.26)
+      if (Status s = add(buffer("qg", DType::F32, {rows, heads * d * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("kcache", DType::F32, {cols, heads / 4, d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("vcache", DType::F32, {cols, heads / 4, d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("attn_out", DType::F32, {rows, heads * d}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::DequantNvfp4: {

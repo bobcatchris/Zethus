@@ -174,8 +174,11 @@
  *   1.26 Q4_K_GEMM (kind 40), Q6_K_GEMM (kind 41) and SILU_MUL (kind 42): the batch of the Prompt+
  *        decoder's device path. The GEMMs are the 1.24/1.25 matvecs over a batch of T activation
  *        vectors (the batch rides in the descriptor's heads field), so one prefill submits one op per
- *        projection instead of one per position; SILU_MUL is the MLP's elementwise gate. F32 only, no
- *        descriptor layout or function table change.
+ *        projection instead of one per position; SILU_MUL is the MLP's elementwise gate. Kinds
+ *        43-46 are the Prompt+ (Qwen3.5 GDN) decoder's fused stage kernels: GDN_CONV and GDN_HEADS
+ *        run the recurrent layer's conv/norm/scan/norm-gate over T positions, ATTN_PREP and
+ *        ATTN_CORE its QK-norm/RoPE/KV-append and causal attention. All F32 only, no descriptor
+ *        layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -1014,8 +1017,70 @@ typedef struct zethus_gemm_report {
  *                              reciprocal, both products, and the add are separate IEEE float32 rounds
  *                              (nothing fused), the bits of expf are the backend's own
  * This is the elementwise end of a SwiGLU MLP: the gate projection through silu times the up
- * projection, which the Prompt+ decoder's MLP stage needs after its two GEMMs. A backend that
- * predates 1.26 answers Unsupported.
+ * projection, which the Prompt+ MLP stage needs after its two GEMMs. A backend that predates 1.26
+ * answers Unsupported.
+ *
+ * ABI 1.26. The four fused kinds below are the Prompt+ decoder's (Qwen3.5 GDN geometry: 32 value
+ * heads of head_dim 128, 16 key-query heads sharing 4 key heads of dim 128 in the recurrent layer,
+ * 8192 qkv channels) per-layer stage math, run over T positions in one submission. Every operand is
+ * F32 (any other dtype is Unsupported); the value heads are stored in the checkpoint's tiled order
+ * [v0,v16,v1,v17,...], the grouped index h standing at tiled index th = (h % 2) * 16 + h / 2. The
+ * arithmetic is the host stage's, held to float32 accumulation: the order is the device's.
+ *
+ * QWEN_GDN_CONV rows = T (positions), cols = 8192 (the qkv channels: q [0,2048), k [2048,4096), v
+ *                [4096,8192)), head_dim = 128 (the l2 group), eps = the l2 epsilon; heads and scalar
+ *                0. Buffers: qkv, conv_w, conv_state.
+ *                  qkv        F32 [T, cols]   the raw attn_qkv projection, rewritten in place
+ *                  conv_w     F32 [cols * 4]  the depthwise causal conv (kernel 4), channel-major
+ *                  conv_state F32 [cols * 3]  the three previous inputs per channel, read and rewritten
+ *                For channel c ascending over t: acc = sum_k conv_w[c*4+k] * x(t-3+k) with x(<0) the
+ *                saved history, qkv[t][c] = silu(acc) = acc / (1 + expf(-acc)); the conv_state ends
+ *                holding [x(T-3), x(T-2), x(T-1)]. After the conv, over the q and k regions only
+ *                (c < 4096), each head_dim-wide row is divided by sqrt(sum of squares + eps), and the
+ *                q rows are additionally scaled by 1 / sqrt(head_dim). v is conv+silu only.
+ *
+ * QWEN_GDN_HEADS rows = T, heads = 32 (value heads), head_dim = 128, eps = the gated-norm epsilon;
+ *                cols and scalar 0. Buffers: qkv, z, ab, ssm_params, ssn_w, rec, out.
+ *                  qkv   F32 [T, 8192]  the conv'd qkv of GDN_CONV: q at kh*head_dim, k at 2048 + kh*head_dim,
+ *                        v at 4096 + th*head_dim (v keeps the checkpoint's tiled head order)
+ *                  z     F32 [T, heads * head_dim]   the raw attn_gate projection (tiled value heads)
+ *                  ab    F32 [T, 64]                 columns [0,32) the ssm_alpha rows, [32,64) the ssm_beta rows
+ *                  ssm_params F32 [2 * heads]        ssm_a at [0,32), ssm_dt.bias at [32,64), both tiled
+ *                  ssn_w F32 [head_dim]              the gated-RMSNorm weight (final scales, NOT 1 + w)
+ *                  rec   F32 [heads * head_dim * head_dim]  the state S[h][v][k], read and rewritten ONCE per call
+ *                  out   F32 [T, heads * head_dim]   the gated result, written in TILED head order
+ *                For head h (kh = h / 2), with g = expf(ssm_a[th] * softplus(ab[t][th] + ssm_dt[th]))
+ *                and beta = sigmoid(ab[t][32 + th]): over t ascending, S[h] *= g; mem_i = dot(S[h][i], k);
+ *                S[h][i] += outer(k, beta * (v_i - mem_i))[i]; o_i = dot(S[h][i], q). Then the head row
+ *                o is gated-normalized as x * rsqrt(mean(x^2) + eps) * ssn_w and multiplied elementwise
+ *                by silu(z at tiled head th), and written at out[t][th * head_dim].
+ *
+ * QWEN_ATTN_PREP rows = T, heads = 16 (query heads), head_dim = 256, cols = the KV cache capacity
+ *                (positions), eps = the QK-norm epsilon, scalar = the position of the FIRST row.
+ *                Buffers: qg, k, v, qk_w, kcache, vcache.
+ *                  qg      F32 [T, 8192]  attn_q's output: per query head h, the head vector at h*512 and its
+ *                                         gate at h*512+256; the head halves are rewritten in place
+ *                  k       F32 [T, 4 * head_dim]  attn_k's output, rewritten in place
+ *                  v       F32 [T, 4 * head_dim]  attn_v's output, read only
+ *                  qk_w    F32 [2 * head_dim]     q_norm weight at [0,256), k_norm weight at [256,512)
+ *                  kcache  F32 [cols, 4, head_dim]  the KV arena, rows [p0, p0+T) written
+ *                  vcache  F32 [cols, 4, head_dim]  the same
+ *                For row t with pos = scalar + t: each query head's 256-wide q half and each kv head's k row
+ *                get RMSNorm x * rsqrt(mean(x^2) + eps) * (1 + w) (the Qwen3_5RMSNorm weights are
+ *                zero-init deltas, unlike GDN's gated norm), then partial RoPE over the first 64 dims:
+ *                for i < 32, freq = pos / 1e7^(2i/64) (float64 pow, float32 sin/cos), (a, b) = (x[i], x[i+32])
+ *                -> (a*cos - b*sin, b*cos + a*sin). The gate half never moves. The normed-roped k row and the v
+ *                row are appended to the arenas at row pos of key head h (query head h uses key head h / 4).
+ *
+ * QWEN_ATTN_CORE rows, heads, head_dim, cols, eps (unused, 0) and scalar (the first position) as for
+ *                ATTN_PREP. Buffers: qg, kcache, vcache, attn_out.
+ *                  attn_out F32 [T, heads * head_dim]  written
+ *                For (t, query head h), kh = h / 4, pos = scalar + t: score(t') = dot(q, kcache[t'][kh]) /
+ *                sqrt(head_dim) for t' in [0, pos], softmax over those rows (exp of the difference from
+ *                the maximum), o = sum prob(t') * vcache[t'][kh], and attn_out[t][h * head_dim + i] =
+ *                o_i * sigmoid(qg[t][h * 512 + 256 + i]) (the output gate, never normed or roped).
+ *                A position beyond the arena's cols is malformed.
+ * A backend that predates 1.26 answers Unsupported for these kinds.
  *
  * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
  * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
@@ -1201,7 +1266,11 @@ enum {
   /* ABI 1.26 */
   ZETHUS_OP_Q4_K_GEMM = 40,
   ZETHUS_OP_Q6_K_GEMM = 41,
-  ZETHUS_OP_SILU_MUL = 42
+  ZETHUS_OP_SILU_MUL = 42,
+  ZETHUS_OP_QWEN_GDN_CONV = 43,
+  ZETHUS_OP_QWEN_GDN_HEADS = 44,
+  ZETHUS_OP_QWEN_ATTN_PREP = 45,
+  ZETHUS_OP_QWEN_ATTN_CORE = 46
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

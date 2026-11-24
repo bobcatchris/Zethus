@@ -1386,6 +1386,227 @@ ZETHUS_KERNEL void zethus_silu_mul_f32(const void* a, const void* b, void* out, 
   }
 }
 
+// ABI 1.26, the Prompt+ (Qwen3.5 GDN) fused stage kernels. blockDim is 256 for all four.
+
+// One block sums over a pair of head rows (lane = row element), then broadcasts the full-row value.
+static __device__ __forceinline__ float qwen_block_sum(float v, float* scratch, int threads) {
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  float s = v;
+  #pragma unroll
+  for (int off = 16; off > 0; off >>= 1) s += __shfl_down(s, off);
+  if (lane == 0) scratch[warp] = s;
+  __syncthreads();
+  float total = 0.0f;
+  for (int w = 0; w * 32 < threads; ++w) total += scratch[w];
+  return total;
+}
+
+// QWEN_GDN_CONV: depthwise causal conv1d (kernel 4) + silu over T positions for two head-rows of
+// channels per block, then the l2 normalization (q rows scaled) of the q and k regions.
+ZETHUS_KERNEL void zethus_qwen_gdn_conv_f32(void* qkv, const void* conv_w, void* conv_state, uint32_t t_rows,
+                                            uint32_t channels, uint32_t dim, float eps) {
+  __shared__ float lane_vals[256];
+  float* m = static_cast<float*>(qkv);
+  const float* cw = static_cast<const float*>(conv_w);
+  float* hist_all = static_cast<float*>(conv_state);
+  const uint32_t groups = channels / dim;               // 64 head-rows of channels (16 q, 16 k, 32 v)
+  const uint32_t half = threadIdx.x >> 7;               // two groups per block, 128 lanes each
+  const uint32_t lane = threadIdx.x & 127u;             // element within the head-row (dim == 128)
+  const uint32_t g = blockIdx.x * 2u + half;            // the grid is exactly groups/2 blocks (groups is even)
+  const uint32_t c = g * dim + lane;                    // the channel this thread owns
+  const bool is_q = g < groups / 4u;                    // q region [0, 2048)
+  const bool is_k = g >= groups / 4u && g < groups / 2u;
+  const float* w = cw + static_cast<uint64_t>(c) * 4u;
+  float* hist = hist_all + static_cast<uint64_t>(c) * 3u;
+  float h0 = hist[0], h1 = hist[1], h2 = hist[2];
+  for (uint32_t t = 0; t < t_rows; ++t) {
+    float* x = m + static_cast<uint64_t>(t) * channels + c;
+    const float xt = *x;
+    const float acc = w[0] * h0 + w[1] * h1 + w[2] * h2 + w[3] * xt;
+    h0 = h1; h1 = h2; h2 = xt;
+    *x = acc / (1.0f + expf(-acc));
+  }
+  hist[0] = h0; hist[1] = h1; hist[2] = h2;
+  if (!is_q && !is_k) return;
+  const float scale = is_q ? rsqrtf(static_cast<float>(dim)) : 1.0f;
+  for (uint32_t t = 0; t < t_rows; ++t) {
+    float* row = m + static_cast<uint64_t>(t) * channels + g * dim;
+    const float v = row[lane];
+    // each group of the block reduces over its own half of the shared array
+    lane_vals[threadIdx.x] = v * v;
+    __syncthreads();
+    float ss = 0.0f;
+    #pragma unroll
+    for (int i = 0; i < 128; ++i) ss += lane_vals[half * 128u + i];
+    const float inv = 1.0f / sqrtf(ss + eps) * scale;
+    row[lane] *= inv;
+    __syncthreads();
+  }
+}
+
+// QWEN_GDN_HEADS: one block per value head. Each thread holds half a state row (dim/2 = 64 floats) in
+// registers across the whole T scan: the row's mem and read are a two-thread shuffle, so the recurrent
+// state crosses the bus exactly once per call.
+ZETHUS_KERNEL void zethus_qwen_gdn_heads_f32(const void* qkv, const void* z, const void* ab, const void* ssm,
+                                             const void* ssn, void* rec, void* out, uint32_t t_rows, uint32_t heads,
+                                             uint32_t dim, float eps) {
+  __shared__ float s_q[128], s_k[128], s_v[128], s_o[128];
+  __shared__ float s_g, s_beta;
+  const uint32_t h = blockIdx.x;
+  if (h >= heads) return;
+  const uint32_t kh = h / 2u, th = (h % 2u) * 16u + h / 2u;
+  const uint32_t i = threadIdx.x >> 1;          // the state row (value index) this thread pair owns
+  const uint32_t part = threadIdx.x & 1u;       // which half of the row (part*64..)
+  const uint32_t qk = (heads / 2u) * dim;       // 2048: the width of the q (and k) region
+  const uint32_t row_stride = qk * 2u + heads * dim;
+  float* S = static_cast<float*>(rec) + static_cast<uint64_t>(h) * dim * dim;
+  float srow[64];
+  const uint32_t base = part * (dim / 2u);
+  #pragma unroll 4
+  for (uint32_t jj = 0; jj < dim / 2u; ++jj) srow[jj] = S[static_cast<uint64_t>(i) * dim + base + jj];
+  for (uint32_t t = 0; t < t_rows; ++t) {
+    const float* qkv_t = static_cast<const float*>(qkv) + static_cast<uint64_t>(t) * row_stride;
+    if (threadIdx.x < dim) {
+      s_q[threadIdx.x] = qkv_t[kh * dim + threadIdx.x];
+      s_k[threadIdx.x] = qkv_t[qk + kh * dim + threadIdx.x];
+      s_v[threadIdx.x] = qkv_t[qk * 2u + th * dim + threadIdx.x];
+    }
+    if (threadIdx.x == 0) {
+      const float* ab_t = static_cast<const float*>(ab) + static_cast<uint64_t>(t) * heads * 2u;
+      const float* ssm_f = static_cast<const float*>(ssm);
+      const float a = ab_t[th], b = ab_t[heads + th];
+      const float sp = a + ssm_f[heads + th];
+      const float soft = sp > 20.0f ? sp : log1pf(expf(sp));
+      s_g = expf(ssm_f[th] * soft);
+      s_beta = 1.0f / (1.0f + expf(-b));
+    }
+    __syncthreads();
+    const float g = s_g, beta = s_beta;
+    float mem = 0.0f;
+    #pragma unroll 4
+    for (uint32_t jj = 0; jj < dim / 2u; ++jj) {
+      srow[jj] *= g;
+      mem += srow[jj] * s_k[base + jj];
+    }
+    mem += __shfl_xor(mem, 1u);
+    const float delta = beta * (s_v[i] - mem);
+    float read = 0.0f;
+    #pragma unroll 4
+    for (uint32_t jj = 0; jj < dim / 2u; ++jj) {
+      srow[jj] += s_k[base + jj] * delta;
+      read += srow[jj] * s_q[base + jj];
+    }
+    read += __shfl_xor(read, 1u);
+    if (part == 0u) s_o[i] = read;
+    __syncthreads();
+    // gated RMSNorm over the head's row of reads, times silu(z at the tiled head), written tiled
+    float ss = 0.0f;
+    #pragma unroll
+    for (int j2 = 0; j2 < 128; ++j2) ss += s_o[j2] * s_o[j2];
+    const float inv = 1.0f / sqrtf(ss / static_cast<float>(dim) + eps);
+    if (part == 0u) {
+      const float* z_t = static_cast<const float*>(z) + static_cast<uint64_t>(t) * heads * dim;
+      const float zv = z_t[th * dim + i];
+      static_cast<float*>(out)[(static_cast<uint64_t>(t) * heads + th) * dim + i] =
+          s_o[i] * inv * static_cast<const float*>(ssn)[i] * (zv / (1.0f + expf(-zv)));
+    }
+    __syncthreads();
+  }
+  #pragma unroll 4
+  for (uint32_t jj = 0; jj < dim / 2u; ++jj) S[static_cast<uint64_t>(i) * dim + base + jj] = srow[jj];
+}
+
+// QWEN_ATTN_PREP: one block per (position, head-row): the 16 query heads' q halves and the 4 key heads,
+// each normalized (weights are the 1 + w deltas), partially rotated (first 64 dims, theta 1e7, pairs
+// (i, i+32)); the k row and the v row then append to the arenas at the position's row.
+ZETHUS_KERNEL void zethus_qwen_attn_prep_f32(void* qg, void* k, const void* v, const void* qk_w, void* kcache,
+                                             void* vcache, uint32_t t_rows, uint32_t heads, uint32_t dim,
+                                             uint32_t capacity, float eps, int32_t p0) {
+  __shared__ float scratch[8];
+  const uint32_t kv = heads / 4u;
+  const uint32_t unit = blockIdx.x;                 // t * (heads + kv) + r
+  const uint32_t per = heads + kv;
+  const uint32_t t = unit / per, r = unit % per;
+  if (t >= t_rows) return;
+  const bool is_q = r < heads;
+  const uint32_t tid = threadIdx.x;                 // dim == 256 == blockDim
+  const float* w_all = static_cast<const float*>(qk_w);
+  float* row;
+  const float* w;
+  if (is_q) {
+    row = static_cast<float*>(qg) + (static_cast<uint64_t>(t) * heads + r) * dim * 2u;
+    w = w_all;
+  } else {
+    row = static_cast<float*>(k) + (static_cast<uint64_t>(t) * kv + (r - heads)) * dim;
+    w = w_all + dim;
+  }
+  const float x = row[tid];
+  const float ss = qwen_block_sum(x * x, scratch, 256);
+  __syncthreads();
+  const float normed = x * (1.0f / sqrtf(ss / static_cast<float>(dim) + eps)) * (1.0f + w[tid]);
+  row[tid] = normed;
+  __syncthreads();
+  // partial RoPE over the first 64 dims; only lanes under 32 on each side of a pair move, and the pair
+  // lives in one thread (i and i+32 of the same head), so read the partner from shared after the store.
+  if (tid < 32u) {
+    const double pos = static_cast<double>(p0) + static_cast<double>(t);
+    const double freq = pos / pow(1.0e7, static_cast<double>(2 * tid) / 64.0);
+    const float c = static_cast<float>(cos(freq)), sn = static_cast<float>(sin(freq));
+    const float a = row[tid], b = row[tid + 32u];
+    row[tid] = a * c - b * sn;
+    row[tid + 32u] = b * c + a * sn;
+  }
+  __syncthreads();
+  if (!is_q) {
+    const uint32_t kh = r - heads;
+    const int64_t pos = static_cast<int64_t>(p0) + static_cast<int64_t>(t);
+    float* dst = static_cast<float*>(kcache) + (static_cast<uint64_t>(pos) * kv + kh) * dim;
+    dst[tid] = row[tid];
+    const float* vrow = static_cast<const float*>(v) + (static_cast<uint64_t>(t) * kv + kh) * dim;
+    static_cast<float*>(vcache)[(static_cast<uint64_t>(pos) * kv + kh) * dim + tid] = vrow[tid];
+  }
+  (void)capacity;
+}
+
+// QWEN_ATTN_CORE: one block per (position, query head): causal scores against the arena rows through
+// the head's own position, softmax, the value mix, and the sigmoid gate from the head's second half.
+// thread 0 forms the (short) score vector serially against L2-hot arena rows; every thread then owns
+// one output dimension of the value mix, so the only block-wide traffic is reading the shared scores.
+ZETHUS_KERNEL void zethus_qwen_attn_core_f32(const void* qg, const void* kcache, const void* vcache, void* attn,
+                                             uint32_t t_rows, uint32_t heads, uint32_t dim, int32_t p0) {
+  __shared__ float s_q[256], s_score[2048], scratch[8];
+  const uint32_t kv = heads / 4u;
+  const uint32_t unit = blockIdx.x;
+  const uint32_t t = unit / heads, h = unit % heads;
+  if (t >= t_rows) return;
+  const uint32_t tid = threadIdx.x;                 // dim == 256 == blockDim
+  const uint32_t kh = h / 4u;
+  const float* qg_t = static_cast<const float*>(qg) + (static_cast<uint64_t>(t) * heads + h) * dim * 2u;
+  s_q[tid] = qg_t[tid];
+  __syncthreads();
+  const int32_t last = p0 + static_cast<int32_t>(t);
+  const float scale = rsqrtf(static_cast<float>(dim));
+  // scores: one row per arena step, a block-wide dot exactly as PREP's reductions run them
+  for (int32_t tp = 0; tp <= last; ++tp) {
+    const float* kt = static_cast<const float*>(kcache) + (static_cast<uint64_t>(tp) * kv + kh) * dim;
+    float d = qwen_block_sum(s_q[tid] * kt[tid], scratch, 256);
+    __syncthreads();
+    if (tid == 0) s_score[tp] = d * scale;
+    __syncthreads();
+  }
+  float mx = s_score[0];
+  for (int32_t tp = 1; tp <= last; ++tp) mx = fmaxf(mx, s_score[tp]);
+  float denom = 0.0f, acc = 0.0f;
+  for (int32_t tp = 0; tp <= last; ++tp) denom += expf(s_score[tp] - mx);  // uniform across the block
+  for (int32_t tp = 0; tp <= last; ++tp) {
+    const float* vt = static_cast<const float*>(vcache) + (static_cast<uint64_t>(tp) * kv + kh) * dim;
+    acc += expf(s_score[tp] - mx) * vt[tid];
+  }
+  const float gate = qg_t[dim + tid];
+  static_cast<float*>(attn)[(static_cast<uint64_t>(t) * heads + h) * dim + tid] =
+      (acc / denom) * (1.0f / (1.0f + expf(-gate)));  // plain sigmoid: the engine gates with sigmoid_f, not silu
+}
+
 // ABI 1.17 / Z-278: DEQUANT_W4 entry points (float32 scales, result F32 or BF16)
 #define ZETHUS_DEQUANT_W4(A, an)                                                                                    \
   ZETHUS_KERNEL void zethus_dequant_w4_##an##_f32(const void* q4, const void* scales, void* out,                    \

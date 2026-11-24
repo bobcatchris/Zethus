@@ -72,6 +72,8 @@ static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u <<
               "zethus_ops_kernels.hip mirrors these flag values");
 static_assert(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_FINITE_ROWS == 37, "ABI 1.22 sampler operation codes (renumbered in the merge: 32-35 went to the NVFP4/W4A8 series)");
 static_assert(ZETHUS_OP_Q4_K_GEMM == 40 && ZETHUS_OP_Q6_K_GEMM == 41 && ZETHUS_OP_SILU_MUL == 42, "ABI 1.26 Prompt+ batch codes (zethus_ops_kernels.hip names these kernels)");
+static_assert(ZETHUS_OP_QWEN_GDN_CONV == 43 && ZETHUS_OP_QWEN_GDN_HEADS == 44 && ZETHUS_OP_QWEN_ATTN_PREP == 45 && ZETHUS_OP_QWEN_ATTN_CORE == 46,
+              "ABI 1.26 Prompt+ fused stage codes (zethus_ops_kernels.hip names these kernels)");
 
 // ... and VSA_SELECT's limits (kSelectMaxRegions and kSelectMaxTiles there: the regions of its table and the tiles whose keys fit its LDS).
 static_assert(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u, "zethus_ops_kernels.hip mirrors these limits");
@@ -133,6 +135,10 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::Q4KGemm: return "zethus_q4_k_gemm_f32";  // ABI 1.26: the matvec body over a batch of F32 rows (heads)
     case OpKind::Q6KGemm: return "zethus_q6_k_gemm_f32";  // ABI 1.26: the same over the 210-byte Q6_K blocks
     case OpKind::SiluMul: return "zethus_silu_mul_f32";   // ABI 1.26: (a * sigmoid(a)) * b, F32 elementwise
+    case OpKind::QwenGdnConv: return "zethus_qwen_gdn_conv_f32";    // ABI 1.26: the Prompt+ GDN stage
+    case OpKind::QwenGdnHeads: return "zethus_qwen_gdn_heads_f32";  // ABI 1.26: the recurrent scan, one block a head
+    case OpKind::QwenAttnPrep: return "zethus_qwen_attn_prep_f32";  // ABI 1.26: QK norm, partial RoPE, KV append
+    case OpKind::QwenAttnCore: return "zethus_qwen_attn_core_f32";  // ABI 1.26: causal attention with the output gate
     case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
     case OpKind::DequantW4a8: return "zethus_dequant_w4a8";  // ABI 1.20: bytes and floats in, int8 out: no activation type in the name
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
@@ -191,6 +197,9 @@ class HipOpRunner final : public backend::OpRunner {
     }
     if (p.kind == OpKind::SiluMul && p.dtype != DType::F32) {  // ABI 1.26
       return make_error(Errc::Unsupported, "SILU_MUL's HIP kernel reads and writes F32");
+    }
+    if (backend::op_is_qwen_stage(p.kind) && p.dtype != DType::F32) {  // ABI 1.26: the fused stage kernels are F32
+      return make_error(Errc::Unsupported, "the Qwen stage HIP kernels read and write F32");
     }
     return {};
   }
@@ -384,6 +393,28 @@ class HipOpRunner final : public backend::OpRunner {
         // a, b, out, elements: grid-stride elementwise (ABI 1.26)
         return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
                        o.ptr[2], elements);
+      case OpKind::QwenGdnConv:
+        // qkv (in place), conv_w, conv_state: one block per two head-rows of channels (ABI 1.26)
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(cols) / static_cast<std::uint64_t>(p.head_dim) / 2, kMaxBlocks)),
+                       o.ptr[0], static_cast<const void*>(o.ptr[1]), o.ptr[2], static_cast<uint32_t>(rows), static_cast<uint32_t>(cols),
+                       static_cast<uint32_t>(p.head_dim), p.eps);
+      case OpKind::QwenGdnHeads:
+        // qkv, z, ab, ssm, ssn, rec (in place), out: one block per value head (ABI 1.26)
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(p.heads), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), static_cast<const void*>(o.ptr[3]),
+                       static_cast<const void*>(o.ptr[4]), o.ptr[5], o.ptr[6], static_cast<uint32_t>(rows),
+                       static_cast<uint32_t>(p.heads), static_cast<uint32_t>(p.head_dim), p.eps);
+      case OpKind::QwenAttnPrep:
+        // qg, k (both in place), v, qk_w, kcache, vcache: one block per (position, head-row) (ABI 1.26)
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(rows) * (static_cast<std::uint64_t>(p.heads) + p.heads / 4), kMaxBlocks)),
+                       o.ptr[0], o.ptr[1], static_cast<const void*>(o.ptr[2]), static_cast<const void*>(o.ptr[3]), o.ptr[4], o.ptr[5],
+                       static_cast<uint32_t>(rows), static_cast<uint32_t>(p.heads), static_cast<uint32_t>(p.head_dim),
+                       static_cast<uint32_t>(cols), p.eps, static_cast<int32_t>(p.scalar));
+      case OpKind::QwenAttnCore:
+        // qg, kcache, vcache, attn_out: one block per (position, query head) (ABI 1.26)
+        return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(rows) * p.heads, kMaxBlocks)), static_cast<const void*>(o.ptr[0]),
+                       static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3], static_cast<uint32_t>(rows),
+                       static_cast<uint32_t>(p.heads), static_cast<uint32_t>(p.head_dim), static_cast<int32_t>(p.scalar));
       case OpKind::DequantNvfp4:
         // packed, scales, out, and the tensor scale: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
         // kernel's grid-stride loop covers the rest either way)

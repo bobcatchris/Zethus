@@ -591,6 +591,10 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::SiluMul) {  // ABI 1.26: three F32 tensors
     return {};
   }
+  if (p.kind == OpKind::QwenGdnConv || p.kind == OpKind::QwenGdnHeads || p.kind == OpKind::QwenAttnPrep ||
+      p.kind == OpKind::QwenAttnCore) {  // ABI 1.26: the Prompt+ fused stage references, all F32
+    return {};
+  }
   if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
@@ -883,6 +887,193 @@ Status run_silu_mul(const OpProblem& p, const OpOperands& o) {
     const float g = a[i];
     const float s = 1.0f / (1.0f + std::exp(-g));
     out[i] = (g * s) * b[i];
+  }
+  return {};
+}
+
+namespace {
+inline float host_sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
+inline float host_softplus(float x) { return x > 20.0f ? x : static_cast<float>(std::log1p(std::exp(x))); }
+}  // namespace
+
+// QWEN_GDN_CONV (ABI 1.26): the Prompt+ recurrent layer's depthwise causal conv1d (kernel 4) with silu
+// over T positions, then the l2 normalization of the q and k head rows (q also scaled by 1/sqrt(dim)).
+// This is the host reference the fused device kernel is held to.
+Status run_qwen_gdn_conv(const OpProblem& p, const OpOperands& o) {
+  const std::int64_t T = p.rows, channels = p.cols, dim = p.head_dim;
+  const float eps = p.eps;
+  const auto* cw = static_cast<const float*>(o.ptr[1]);
+  auto* qkv = static_cast<float*>(o.ptr[0]);
+  auto* hist = static_cast<float*>(o.ptr[2]);  // [channels][3] as x(t-3), x(t-2), x(t-1)
+  for (std::int64_t c = 0; c < channels; ++c) {
+    float h0 = hist[c * 3 + 0], h1 = hist[c * 3 + 1], h2 = hist[c * 3 + 2];
+    const float *w0 = cw + c * 4, w1 = w0[1], w2 = w0[2], w3 = w0[3];
+    for (std::int64_t t = 0; t < T; ++t) {
+      float* x = qkv + t * channels + c;
+      const float acc = w0[0] * h0 + w1 * h1 + w2 * h2 + w3 * (*x);
+      h0 = h1; h1 = h2; h2 = *x;
+      *x = acc * host_sigmoid(acc);
+    }
+    hist[c * 3 + 0] = h0; hist[c * 3 + 1] = h1; hist[c * 3 + 2] = h2;
+  }
+  const float scale = 1.0f / std::sqrt(static_cast<float>(dim));
+  for (std::int64_t t = 0; t < T; ++t) {
+    float* row_q = qkv + t * channels;                       // the q region: rows [0, channels/4)
+    float* row_k = row_q + channels / 4;                     // the k region: rows [channels/4, channels/2)
+    const std::int64_t groups = channels / 4 / dim;          // the key heads of q (k the same)
+    for (std::int64_t g = 0; g < groups; ++g) {
+      for (int half = 0; half < 2; ++half) {
+        float* row = (half == 0 ? row_q : row_k) + g * dim;
+        double ss = 0.0;
+        for (std::int64_t i = 0; i < dim; ++i) ss += static_cast<double>(row[i]) * row[i];
+        const float inv = static_cast<float>(1.0 / std::sqrt(ss + eps));
+        for (std::int64_t i = 0; i < dim; ++i) row[i] *= (half == 0 ? inv * scale : inv);
+      }
+    }
+  }
+  return {};
+}
+
+// QWEN_GDN_HEADS (ABI 1.26): the gated-delta recurrence per value head over T positions, the gated
+// RMSNorm with the silu(z) gate, and the write in the checkpoint's tiled head order. The state arena is
+// read once and written once, exactly as the device kernel does.
+Status run_qwen_gdn_heads(const OpProblem& p, const OpOperands& o) {
+  const std::int64_t T = p.rows, heads = p.heads, dim = p.head_dim;
+  const float eps = p.eps;
+  const auto* qkv = static_cast<const float*>(o.ptr[0]);
+  const auto* z = static_cast<const float*>(o.ptr[1]);
+  const auto* ab = static_cast<const float*>(o.ptr[2]);
+  const auto* ssm = static_cast<const float*>(o.ptr[3]);
+  const auto* ssn = static_cast<const float*>(o.ptr[4]);
+  float* rec = static_cast<float*>(o.ptr[5]);
+  float* out = static_cast<float*>(o.ptr[6]);
+  const std::int64_t key_dim = (heads / 2) * dim;                 // the q region's width (2048)
+  std::vector<float> row_o(static_cast<std::size_t>(dim));
+  for (std::int64_t h = 0; h < heads; ++h) {
+    const std::int64_t kh = h / 2, th = (h % 2) * 16 + h / 2;
+    float* S = rec + static_cast<std::size_t>(h) * dim * dim;
+    for (std::int64_t t = 0; t < T; ++t) {
+      const float* base = qkv + t * (2 * key_dim + heads * dim);
+      const float* q = base + kh * dim;
+      const float* k = base + key_dim + kh * dim;
+      const float* v = base + key_dim * 2 + th * dim;  // the v region is keyed by the tiled head alone
+      const float g = std::exp(ssm[th] * host_softplus(ab[t * heads * 2 + th] + ssm[heads + th]));
+      const float beta = host_sigmoid(ab[t * heads * 2 + heads + th]);
+      for (std::int64_t i = 0; i < dim; ++i) {
+        float* Srow = S + static_cast<std::size_t>(i) * dim;
+        double mem = 0.0;
+        for (std::int64_t j = 0; j < dim; ++j) {
+          Srow[j] *= g;
+          mem += static_cast<double>(Srow[j]) * k[j];
+        }
+        const float delta = beta * (v[i] - static_cast<float>(mem));
+        double acc = 0.0;
+        for (std::int64_t j = 0; j < dim; ++j) {
+          Srow[j] += k[j] * delta;
+          acc += static_cast<double>(Srow[j]) * q[j];
+        }
+        row_o[static_cast<std::size_t>(i)] = static_cast<float>(acc);
+      }
+      double ss = 0.0;
+      for (std::int64_t i = 0; i < dim; ++i) ss += static_cast<double>(row_o[i]) * row_o[i];
+      const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(dim) + eps));
+      const float* zrow = z + t * heads * dim + th * dim;
+      float* orow = out + t * heads * dim + th * dim;
+      for (std::int64_t i = 0; i < dim; ++i)
+        orow[i] = (row_o[i] * inv * ssn[i]) * (zrow[i] * host_sigmoid(zrow[i]));
+    }
+  }
+  return {};
+}
+
+// QWEN_ATTN_PREP (ABI 1.26): the QK RMSNorms (weights are the 1 + w deltas), the partial RoPE over the
+// first 64 dims (pairs (i, i+32), theta 1e7) of every query head's q half and every key head, and the
+// append of the normed-roped k row and the raw v row to the KV arenas at the row's position.
+Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
+  const std::int64_t T = p.rows, heads = p.heads, dim = p.head_dim, capacity = p.cols;
+  const std::int64_t kv_heads = heads / 4;
+  const float eps = p.eps;
+  const float p0 = p.scalar;
+  auto* qg = static_cast<float*>(o.ptr[0]);
+  auto* k = static_cast<float*>(o.ptr[1]);
+  const float* v = static_cast<const float*>(o.ptr[2]);
+  const float* qn_w = static_cast<const float*>(o.ptr[3]);
+  const float* kn_w = qn_w + dim;
+  float* kcache = static_cast<float*>(o.ptr[4]);
+  float* vcache = static_cast<float*>(o.ptr[5]);
+  const auto rms_norm = [&](float* row, const float* w) {
+    double ss = 0.0;
+    for (std::int64_t i = 0; i < dim; ++i) ss += static_cast<double>(row[i]) * row[i];
+    const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(dim) + eps));
+    for (std::int64_t i = 0; i < dim; ++i) row[i] = row[i] * inv * (1.0f + w[i]);
+  };
+  const auto rope = [&](float* vec, double pos) {
+    for (std::int64_t i = 0; i < 32; ++i) {
+      const double freq = pos / std::pow(1.0e7, static_cast<double>(2 * i) / 64.0);
+      const float c = static_cast<float>(std::cos(freq)), s = static_cast<float>(std::sin(freq));
+      const float a = vec[i], b = vec[i + 32];
+      vec[i] = a * c - b * s;
+      vec[i + 32] = b * c + a * s;
+    }
+  };
+  for (std::int64_t t = 0; t < T; ++t) {
+    const double pos = static_cast<double>(p0) + static_cast<double>(t);
+    for (std::int64_t h = 0; h < heads; ++h) {
+      float* qh = qg + t * heads * dim * 2 + h * dim * 2;
+      rms_norm(qh, qn_w);
+      rope(qh, pos);
+    }
+    for (std::int64_t h = 0; h < kv_heads; ++h) {
+      float* kh = k + t * kv_heads * dim + h * dim;
+      rms_norm(kh, kn_w);
+      rope(kh, pos);
+      const std::size_t at = (static_cast<std::size_t>(p0 + t) * kv_heads + h) * dim;
+      std::memcpy(kcache + at, kh, dim * sizeof(float));
+      std::memcpy(vcache + at, v + t * kv_heads * dim + h * dim, dim * sizeof(float));
+    }
+  }
+  (void)capacity;
+  return {};
+}
+
+// QWEN_ATTN_CORE (ABI 1.26): the causal attention of every query head over the arena rows up to its own
+// position, with the sigmoid output gate read from the head's untouched second half.
+Status run_qwen_attn_core(const OpProblem& p, const OpOperands& o) {
+  const std::int64_t T = p.rows, heads = p.heads, dim = p.head_dim;
+  const std::int64_t kv_heads = heads / 4;
+  const float p0 = p.scalar;
+  const float* qg = static_cast<const float*>(o.ptr[0]);
+  const float* kcache = static_cast<const float*>(o.ptr[1]);
+  const float* vcache = static_cast<const float*>(o.ptr[2]);
+  float* attn = static_cast<float*>(o.ptr[3]);
+  const float scale = 1.0f / std::sqrt(static_cast<float>(dim));
+  std::vector<float> scores;
+  for (std::int64_t t = 0; t < T; ++t) {
+    const std::int64_t last = static_cast<std::int64_t>(p0) + t;
+    for (std::int64_t h = 0; h < heads; ++h) {
+      const std::int64_t kh = h / 4;
+      const float* qh = qg + t * heads * dim * 2 + h * dim * 2;
+      scores.assign(static_cast<std::size_t>(last + 1), 0.0f);
+      for (std::int64_t tp = 0; tp <= last; ++tp) {
+        const float* kt = kcache + (static_cast<std::size_t>(tp) * kv_heads + kh) * dim;
+        double s = 0.0;
+        for (std::int64_t i = 0; i < dim; ++i) s += static_cast<double>(qh[i]) * kt[i];
+        scores[static_cast<std::size_t>(tp)] = static_cast<float>(s * scale);
+      }
+      float mx = scores[0];
+      for (float s : scores) mx = std::max(mx, s);
+      double denom = 0.0;
+      for (float& s : scores) { s = std::exp(s - mx); denom += s; }
+      float* out_h = attn + t * heads * dim + h * dim;
+      std::fill(out_h, out_h + dim, 0.0f);
+      for (std::int64_t tp = 0; tp <= last; ++tp) {
+        const float* vt = vcache + (static_cast<std::size_t>(tp) * kv_heads + kh) * dim;
+        const float prob = scores[static_cast<std::size_t>(tp)] / static_cast<float>(denom);
+        for (std::int64_t i = 0; i < dim; ++i) out_h[i] += prob * vt[i];
+      }
+      const float* gate = qh + dim;
+      for (std::int64_t i = 0; i < dim; ++i) out_h[i] *= host_sigmoid(gate[i]);
+    }
   }
   return {};
 }
@@ -1310,6 +1501,10 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::Q4KGemm: return run_q4_k_gemm(p, o);
     case OpKind::Q6KGemm: return run_q6_k_gemm(p, o);
     case OpKind::SiluMul: return run_silu_mul(p, o);
+    case OpKind::QwenGdnConv: return run_qwen_gdn_conv(p, o);
+    case OpKind::QwenGdnHeads: return run_qwen_gdn_heads(p, o);
+    case OpKind::QwenAttnPrep: return run_qwen_attn_prep(p, o);
+    case OpKind::QwenAttnCore: return run_qwen_attn_core(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
     case OpKind::DequantW4a8: return run_dequant_w4a8(p, o);
     case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);

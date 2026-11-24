@@ -246,6 +246,8 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
    1.1 layout already carries) and SILU_MUL is the MLP gate. No table append or layout change ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_Q4_K_GEMM == 40 && ZETHUS_OP_Q6_K_GEMM == 41 && ZETHUS_OP_SILU_MUL == 42 &&
               ZETHUS_OP_Q4_K_GEMM == ZETHUS_OP_Q6_K_GEMV + 1);
+ZT_ABI_ASSERT(ZETHUS_OP_QWEN_GDN_CONV == 43 && ZETHUS_OP_QWEN_GDN_HEADS == 44 && ZETHUS_OP_QWEN_ATTN_PREP == 45 &&
+              ZETHUS_OP_QWEN_ATTN_CORE == 46 && ZETHUS_OP_QWEN_GDN_CONV == ZETHUS_OP_SILU_MUL + 1);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the function table did not change */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
