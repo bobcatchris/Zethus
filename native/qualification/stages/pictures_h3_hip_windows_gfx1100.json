@@ -1,0 +1,13 @@
+{
+  "schema": "zethus.qualification/1",
+  "family": "pictures.h3",
+  "state": "e2e_verified",
+  "backend": "hip",
+  "cell": "windows+gfx1100",
+  "receipts": [
+    "outputs/receipts/20261124-002015_z845_pictures_h3_image_refs_pass.json",
+    "outputs/receipts/20261124-001504_z845_pictures_h3_refs_pass.json",
+    "outputs/receipts/20261124-001938_z845_pictures_h3_refs_cancel_pass.json"
+  ],
+  "note": "The core's own H3 picture stage on windows+gfx1100 (RX 7900 XTX), Z-845 IPC 1.9: from raw 8-bit RGB pixels sent by the gateway, the core draws the seeded noise tape (the conditioning draw leads, including each FastH3 reference), encodes each picture with its native video VAE encoder, shows each through the Qwen3-VL vision tower with one placeholder per picture, and runs the language model - no worker encoder or VAE. The stage was already measured on 2026-11-08 for first/last pictures (FL2VA W4A8, FastH3 Omni W4A8, Eros); this claim is judged on an image_refs job: 22 frames at 480x832 with one reference picture, all five component_routes native, hybrid_components [], judge verdict CORE MODELS, GATEWAY STAGED with zero reasons, spill 0.0 MB under the 20,876 MB cap, cancel 0.188 s from request to terminal event (250 ms budget). Gemini-level parity with the worker's resize was not measured pixel by pixel; the raw pixels and their 32-snapped size are the engine's own. Up to nine references and first/last pictures are pinned by the native test; one reference was run on hardware."
+}

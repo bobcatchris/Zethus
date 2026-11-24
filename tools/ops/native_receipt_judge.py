@@ -128,6 +128,11 @@ ALLOWED_GATEWAY_STAGING_KEYS = frozenset({
     "encoder_checkpoint",
     "decode_stage",
     "noise_tape",
+    # Z-845 IPC 1.6/1.9: the core's own picture stage writes which pictures it made and what
+    # they were (first/end frames and FastH3 references, their file names, sizes and digests).
+    # They are gateway envelope facts about RAW PIXELS, not a worker model execution.
+    "picture_stage",
+    "pictures",
 })
 
 

@@ -1,0 +1,501 @@
+{
+  "receipt": "zethus.generation-proof/v1",
+  "created": "2026-11-24T00:19:38",
+  "base": "http://127.0.0.1:31100",
+  "gpu": "AMD Radeon RX 7900 XTX",
+  "torch": "2.12.0a0+rocm7.13.0a20260313",
+  "rocm_hip": "7.2.0",
+  "request": {
+    "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed",
+    "prompt": "a red bicycle leaning against a wall in the rain",
+    "negative_prompt": "",
+    "steps": 8,
+    "resolution": "480x832",
+    "seed": 4242,
+    "format": "h264",
+    "frames": 22,
+    "camera_motion": "static",
+    "image_refs": "<1 picture(s): z845_reference.png .. z845_reference.png, 1754 bytes, sha256 first 7e2c46b36131 last 7e2c46b36131>",
+    "image_refs_relative_size": 100
+  },
+  "job_id": "zethus_job_3628347ec5b",
+  "conditioning_inputs": {
+    "image_refs": {
+      "count": 1,
+      "bytes": 1754,
+      "names": [
+        "z845_reference.png"
+      ],
+      "sha256_first": "7e2c46b36131d47dde8e67e4a23f79f1cccfe72212658a2195089dfc01b69bb8",
+      "sha256_last": "7e2c46b36131d47dde8e67e4a23f79f1cccfe72212658a2195089dfc01b69bb8",
+      "sha256_of_hashes": "01ef5885bc82fe7e0c79d9f617e0d623143d0e5fbcb46e6e4bb5585ffd3a6772",
+      "sent_as": "image_refs",
+      "relative_size": 100
+    }
+  },
+  "outcome": "job_cancelled",
+  "error": null,
+  "timing": {
+    "end_to_end_s": 26.32,
+    "dispatch_to_started_s": 1.6,
+    "first_step_after_dispatch_s": 1.89,
+    "denoise_span_s": 23.61,
+    "step_times_s": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "raw_step_times_ms": [],
+    "steady_step_ms": null,
+    "first_step_ms": null,
+    "first_denoise_step_after_dispatch_s": 25.5,
+    "denoise_steps_span_s": null,
+    "denoise_step_times_s": [
+      null
+    ],
+    "raw_denoise_step_times_ms": [],
+    "denoise_steady_step_ms": null,
+    "denoise_steps": 1,
+    "step_progress_events": 5,
+    "step_progress_phases": [
+      "cold_load",
+      "denoise",
+      "noise_tape",
+      "text_encode"
+    ],
+    "worker_wall_s": 24.274
+  },
+  "memory_manager": {
+    "loaded": true,
+    "module_file": "backend\\engine\\mmgp\\offload.py",
+    "version": "4.4.1",
+    "async_transfers": null,
+    "allocator_active": null,
+    "budgets_by_model": {},
+    "auto_preload_effective": false
+  },
+  "vram": {
+    "cap_mb": 20876.0,
+    "shared_limit_mb": 0.0,
+    "shared_accounting": "pinned",
+    "shared_floor_mb": 256.0,
+    "shared_allowance_mb": 1024.0,
+    "samples": 27,
+    "peak_dedicated_mb": 1060.1,
+    "peak_shared_allowance_mb": 256.0,
+    "peak_shared_spill_mb": 0.0,
+    "worker_peak_shared_spill_mb": 0.0,
+    "spill_event": {
+      "t_s": 1.0,
+      "vram_shared_mb": 0.0,
+      "vram_shared_process_mb": 5.9,
+      "vram_pinned_registered_mb": 0.0,
+      "vram_pinned_allocator_mb": 0.0,
+      "vram_shared_allowance_mb": 256.0
+    },
+    "child_peak_single_judged_mb": null,
+    "child_breach": null,
+    "peak_shared_process_mb": 5.9,
+    "peak_shared_system_mb": 6405.8,
+    "peak_pinned_held_mb": 0.0,
+    "peak_shared_unaccounted_mb": 5.9,
+    "shared_timeline": [
+      [
+        1.0,
+        148.7,
+        0.0,
+        5.9,
+        0.0,
+        5.9
+      ]
+    ],
+    "phases": [
+      [
+        0.3,
+        "text_encode",
+        "text_encode"
+      ],
+      [
+        21.5,
+        "noise_tape",
+        "noise_tape"
+      ],
+      [
+        21.5,
+        "cold_load",
+        "cold_load"
+      ],
+      [
+        23.0,
+        "text_encode",
+        "text_encode"
+      ],
+      [
+        23.9,
+        "denoise",
+        "denoise"
+      ]
+    ],
+    "vram_device_allocated_mb": 0.0,
+    "vram_device_reserved_mb": 0.0,
+    "adapter_before": {
+      "dedicated_mb": 12581.6,
+      "shared_mb": 5865.2
+    },
+    "adapter_after": {
+      "dedicated_mb": 11792.1,
+      "shared_mb": 6678.2
+    },
+    "desktop_mb": 12581.6,
+    "note": "peak_shared_spill_mb = engine-process shared GPU memory beyond the pinned host memory it holds and the floor (the 0.0 MB law; shared_allowance_mb is only the fixed fallback / override); peak_shared_process_mb = the raw process figure; peak_shared_system_mb / adapter_* include every other process on the card"
+  },
+  "event_counts": {
+    "snapshot": 1,
+    "job_started": 1,
+    "route_selected": 1,
+    "settings_queued": 1,
+    "step_progress": 5,
+    "vram": 28,
+    "cancel_ack": 2,
+    "job_cancelled": 1,
+    "job_released": 1
+  },
+  "core_vram": {
+    "pid": 25120,
+    "samples": 4,
+    "peak_dedicated_mb": 1358.3,
+    "peak_shared_mb": 51.3,
+    "timeline": [
+      {
+        "t": 8.1,
+        "dedicated_mb": 1358.3,
+        "shared_mb": 51.3
+      },
+      {
+        "t": 13.2,
+        "dedicated_mb": 1358.3,
+        "shared_mb": 51.3
+      },
+      {
+        "t": 18.2,
+        "dedicated_mb": 1358.3,
+        "shared_mb": 51.3
+      },
+      {
+        "t": 23.3,
+        "dedicated_mb": 1358.3,
+        "shared_mb": 51.3
+      }
+    ],
+    "note": "the zethus-core.exe process's own OS WDDM counters, sampled every 5 s beside the job (Z-143); empty on legacy runs, where no core is live"
+  },
+  "conditions": {
+    "cpu_load": {
+      "schema": "zethus.cpu_load/1",
+      "source": "GetSystemTimes",
+      "logical_cpus": 16,
+      "interval_s": 1.0,
+      "seconds": 32.9,
+      "samples": 32,
+      "windows": {
+        "before_dispatch": {
+          "n": 3,
+          "seconds": 3.11,
+          "mean_pct": 25.0,
+          "max_pct": 26.5,
+          "min_pct": 23.4
+        },
+        "during_job": {
+          "n": 27,
+          "seconds": 26.59,
+          "mean_pct": 40.7,
+          "max_pct": 65.1,
+          "min_pct": 24.5
+        },
+        "after_job": {
+          "n": 2,
+          "seconds": 3.22,
+          "mean_pct": 37.6,
+          "max_pct": 41.8,
+          "min_pct": 33.4
+        }
+      },
+      "processes": {
+        "basis": "CPU seconds psutil reports at a window's two ends, in percent of one core (all cores = 100 x logical_cpus); a process that exited inside the window is not seen",
+        "windows": {
+          "before_dispatch": {
+            "seconds": 3.11,
+            "seen": 348,
+            "top": [
+              {
+                "pid": 26040,
+                "name": "victory.exe",
+                "cpu_pct": 303.5
+              },
+              {
+                "pid": 24792,
+                "name": "python.exe",
+                "cpu_pct": 20.1
+              },
+              {
+                "pid": 9700,
+                "name": "Antigravity.exe",
+                "cpu_pct": 17.6
+              },
+              {
+                "pid": 20544,
+                "name": "sandbox-center.exe",
+                "cpu_pct": 9.0
+              },
+              {
+                "pid": 25724,
+                "name": "pwsh.exe",
+                "cpu_pct": 9.0
+              }
+            ]
+          },
+          "during_job": {
+            "seconds": 26.59,
+            "seen": 356,
+            "top": [
+              {
+                "pid": 26040,
+                "name": "victory.exe",
+                "cpu_pct": 270.6
+              },
+              {
+                "pid": 25120,
+                "name": "zethus-core.exe",
+                "cpu_pct": 128.6
+              },
+              {
+                "pid": 9700,
+                "name": "Antigravity.exe",
+                "cpu_pct": 24.6
+              },
+              {
+                "pid": 4,
+                "name": "System",
+                "cpu_pct": 17.2
+              },
+              {
+                "pid": 3640,
+                "name": "RadeonSoftware.exe",
+                "cpu_pct": 13.6
+              }
+            ]
+          },
+          "after_job": {
+            "seconds": 3.22,
+            "seen": 356,
+            "top": [
+              {
+                "pid": 26040,
+                "name": "victory.exe",
+                "cpu_pct": 247.1
+              },
+              {
+                "pid": 3640,
+                "name": "RadeonSoftware.exe",
+                "cpu_pct": 70.4
+              },
+              {
+                "pid": 9700,
+                "name": "Antigravity.exe",
+                "cpu_pct": 32.0
+              },
+              {
+                "pid": 5816,
+                "name": "MsMpEng.exe",
+                "cpu_pct": 23.8
+              },
+              {
+                "pid": 4,
+                "name": "System",
+                "cpu_pct": 9.2
+              }
+            ]
+          }
+        }
+      }
+    },
+    "host_ram": {
+      "before_dispatch": {
+        "total_mb": 65181.4,
+        "available_mb": 28894.8,
+        "used_pct": 55,
+        "source": "GlobalMemoryStatusEx (available includes the standby file cache)"
+      },
+      "after_job": {
+        "total_mb": 65181.4,
+        "available_mb": 28359.1,
+        "used_pct": 56,
+        "source": "GlobalMemoryStatusEx (available includes the standby file cache)"
+      }
+    }
+  },
+  "timeline": [
+    {
+      "event": "job_started",
+      "first_s": 1.6,
+      "last_s": 1.6,
+      "n": 1,
+      "dispatch_ms": 79.3,
+      "attention_resolved": "flash",
+      "attention_source": "studio",
+      "memory_profile": 4
+    },
+    {
+      "event": "route_selected",
+      "first_s": 1.603,
+      "last_s": 1.603,
+      "n": 1
+    },
+    {
+      "event": "step_progress",
+      "status": "text_encode",
+      "phase": "text_encode",
+      "first_s": 1.886,
+      "last_s": 24.626,
+      "n": 2
+    },
+    {
+      "event": "vram",
+      "first_s": 2.609,
+      "last_s": 25.776,
+      "n": 27
+    },
+    {
+      "event": "step_progress",
+      "status": "noise_tape",
+      "phase": "noise_tape",
+      "first_s": 23.066,
+      "last_s": 23.066,
+      "n": 1
+    },
+    {
+      "event": "step_progress",
+      "status": "cold_load",
+      "phase": "cold_load",
+      "first_s": 23.069,
+      "last_s": 23.069,
+      "n": 1
+    },
+    {
+      "event": "step_progress",
+      "status": "denoise",
+      "phase": "denoise",
+      "first_s": 25.501,
+      "last_s": 25.501,
+      "n": 1
+    },
+    {
+      "event": "cancel_ack",
+      "first_s": 25.809,
+      "last_s": 25.809,
+      "n": 2
+    },
+    {
+      "event": "job_cancelled",
+      "first_s": 25.994,
+      "last_s": 25.994,
+      "n": 1
+    },
+    {
+      "event": "job_released",
+      "first_s": 25.995,
+      "last_s": 25.995,
+      "n": 1
+    }
+  ],
+  "core_guard": {
+    "ticks": 24,
+    "states": {
+      "awaiting": 2,
+      "clean": 22
+    },
+    "max_judged_excess_mb": 0.0,
+    "max_over_readings": 0,
+    "max_reading_age_s": 3.5
+  },
+  "cancel": {
+    "requested": "denoise:0",
+    "trigger": {
+      "status": "denoise",
+      "step": 0,
+      "total_steps": 8,
+      "phase": "denoise"
+    },
+    "http": 200,
+    "response": "{\"status\":\"cancelled\",\"job_id\":\"zethus_job_3628347ec5b\",\"latency_ms\":0.5,\"flag_set_ms\":0.02}",
+    "seconds_to_terminal_event": 0.188,
+    "lag_source": "ws_event",
+    "terminal_events_seen": 1,
+    "quiet_window_s": 5.0,
+    "poll_ticks_held_back": 0,
+    "delay_ms": 0.0
+  },
+  "result": {},
+  "vram_shared_mb": 0.0,
+  "cancel_latency_ms": 188.0,
+  "checks": [
+    {
+      "name": "cancel fired on the requested progress event",
+      "ok": true,
+      "detail": "wanted denoise:0 | fired on {'status': 'denoise', 'step': 0, 'total_steps': 8, 'phase': 'denoise'}"
+    },
+    {
+      "name": "job ended as cancelled",
+      "ok": true,
+      "detail": "job_cancelled"
+    },
+    {
+      "name": "cancel landed within 30 s",
+      "ok": true,
+      "detail": "0.188 s from the request to the terminal event"
+    },
+    {
+      "name": "no clip was produced",
+      "ok": true,
+      "detail": "None"
+    },
+    {
+      "name": "vram sampled during the job",
+      "ok": true,
+      "detail": "27 samples"
+    },
+    {
+      "name": "peak dedicated VRAM <= 20876 MB",
+      "ok": true,
+      "detail": "peak 1060.1 MB"
+    },
+    {
+      "name": "shared GPU memory spill == 0.0 MB",
+      "ok": true,
+      "detail": "the peak is no source named (0.0 MB, worker's own peak 0.0 MB, at t+1.0 s); the worker's raw is 5.9 MB, pinned held 0.0 MB, guard allowed up to 256.0 MB; accounting pinned, floor 256.0 MB); the core's judged figure is 0.0 MB (core shared 51.3 MB - 80 - 256); the desktop held None MB of the card at this job's start"
+    },
+    {
+      "name": "core peak dedicated <= 20876 MB",
+      "ok": true,
+      "detail": "core peak 1358.3 MB"
+    },
+    {
+      "name": "no vram_violation event",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "engine expectation given: native",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "the cancelled run ran on the core (core_vram: live pid, a sample, peak dedicated >= 1024 MB)",
+      "ok": true,
+      "detail": "pid 25120, 4 sample(s), peak dedicated 1358.3 MB"
+    }
+  ],
+  "verdict": "PASS"
+}

@@ -344,8 +344,8 @@ ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_famil
   const std::filesystem::path dir = root / "native" / "qualification" / "stages";
   std::error_code ec;
   if (!std::filesystem::is_directory(dir, ec)) return;  // a tree with no stage claim has nothing to hold here
-  const std::array<std::string_view, 10> stages = {
-      "text.gemma4", "text.qwen3vl", "decode.h3", "tape.h3", "prompt.enhancer",
+  const std::array<std::string_view, 11> stages = {
+      "text.gemma4", "text.qwen3vl", "decode.h3", "tape.h3", "prompt.enhancer", "pictures.h3",
       "audio_vae.h3", "video_vae.h3",
       "ltx.first_frame", "ltx.last_frame", "ltx.picture_encode"};
   const Result<std::vector<Qualification>> claims = load_qualifications(dir);

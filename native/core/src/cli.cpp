@@ -1519,13 +1519,14 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         // the route qualification still governs what runs, so the start is not refused over it.
         const bool pre_registered = q.state == "build_verified" && q.receipts.empty();
         if (!pre_registered && q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName &&
-            q.family != ipc::kH3TapeStageName && q.family != ipc::kPromptEnhancerStageName && q.family != ipc::kFirstFrameStageName &&
-            q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {
+            q.family != ipc::kH3TapeStageName && q.family != ipc::kPromptEnhancerStageName && q.family != ipc::kH3PicturesStageName &&
+            q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {
           return fail(err, make_error(Errc::InvalidArgument, "the stage claim '" + q.family + "' in '" + path_to_utf8(stages_dir) +
                                                                  "' names a stage this core does not have (it has '" + std::string(ipc::kTextStageName) + "', '" +
                                                                  std::string(ipc::kH3TextStageName) + "', '" + std::string(ipc::kH3DecodeStageName) + "', '" +
                                                                  std::string(ipc::kH3TapeStageName) + "', '" +
                                                                  std::string(ipc::kPromptEnhancerStageName) + "', '" +
+                                                                 std::string(ipc::kH3PicturesStageName) + "', '" +
                                                                  std::string(ipc::kFirstFrameStageName) + "', '" + std::string(ipc::kLastFrameStageName) + "' and '" +
                                                                  std::string(ipc::kPictureStageName) + "')"));
         }
