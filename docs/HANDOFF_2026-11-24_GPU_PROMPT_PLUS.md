@@ -86,3 +86,54 @@ Fire one enhance (`POST /api/v1/prompt/enhance`, `prompt: "a fox in the snow"`, 
 Angry and waiting for a working GPU enhancer; do not spend time on launcher auto-restart tricks —
 the owner can launch the server personally. Keep changes local until he asks to push. Z-845 stays in
 Ready to Land; the owner moves cards to Done.
+
+## 6. What actually happened on 2026-11-24 (supersedes §0 and §2)
+
+Both presets were rebuilt, `zethus-core.exe` + `zethus_backend_mock.dll` (windows-msvc-release) and
+`zethus_backend_hip.dll` (windows-msvc-hip-release) were copied to `Temp\cores\hip-main\`, and the
+launcher started against the HIP backend. `Temp\q9b_device_probe.txt` now reads
+`Q4_K_GEMV + Q6_K_GEMV device path ON`. §2's stale-plugin block is gone. **The GPU enhancer still does
+not work**, for two separate reasons, both measured:
+
+**a) The answer could vanish (fixed).** A 320-token enhance (`zethus_job_enh_384386d26`, 04:21) came back
+`completed` with `seconds 0.0` and the caller's own prompt echoed as the enhancement, after 1254 s of
+wall time. Root cause: byte-level BPE keeps one UTF-8 byte per token, so an answer cut by the token
+budget can end inside a multi-byte character. `Tokenizer::decode` handed those raw bytes back, the core
+wrote them into the `result_json` payload, the gateway could not decode it, and
+`messages._outcome_dict` swallowed the `UnicodeDecodeError`, so the completion arrived with no `result`.
+Fixed red-light/green-light (`d226e328f`): `drop_incomplete_tail` in `native/tokenizers/src/tokenizer.cpp`
+(the new `qwen_decode_never_returns_truncated_utf8` case in `native/tests/core/tokenizer_test.cpp` is the
+red light), and the gateway now fails the job instead of answering with the prompt
+(`native_client.run_enhance_prompt`, `worker._enhance_prompt_body`;
+`tools/ops/probe_enhance_payload_integrity.py`, wired as stage 15 `0c3` of `ci_check.py`, pins both).
+
+**b) The device path emits noise (open).** The same 8-token prompt produced
+`A pristine, snow-laden forest clearing` on the 03:24 core (Q4_K on the card, lm head still on the host)
+and `Gewinner Chơiかつouce éves chốn閱狸` on the 04:54 core, whose only difference is that the Q6_K output
+head moved to the card (`f1c213be4`). A 320-token run on that core (`zethus_job_enh_45802d771`, 1302.39 s)
+is the same noise. So the Q6_K head is the bisect point, and `hip_q6_k_gemv_test` never saw it: its
+accuracy shapes stopped at 1024 x 2048 while the head is 248320 x 4096, and the whole-head case that did
+run measured only time. `the_whole_head_matches_the_host_reference` now holds the real shape against the
+host reference. Until that passes, do not tell the owner the GPU path works.
+
+**c) Where the time actually goes (measured, and it is not the matvecs).** `ff2cc0ec2` puts
+`load_seconds` beside `seconds` in the enhance result and resets/flushes `ZETHUS_OP_PROFILE` around the
+enhancer. The 8-token profile (warm file cache) breaks a 303.06 s job down as **21.29 s of device work**:
+
+```
+9.607 s   22662 calls  5,503,305,058 bytes  upload
+2.492 s      90 calls                        op rows=248320 cols=4096   (the Q6_K head)
+2.278 s    2880 calls                        op rows=4096  cols=12288
+2.112 s   22410 calls    603,095,040 bytes   download
+1.615 s    5760 calls                        op rows=12288 cols=4096
+```
+
+Two things follow. `load_seconds` is 0.405 s because `Qwen9bEngine::load` only reads metadata and probes
+the two op kinds — the 5.5 GB of packed blocks is uploaded lazily inside the first forward, so §4's "upload
+is one-time, report it as load time" is true of the bytes but they are billed to generation, not to load.
+And ~282 s of the job is host-side math that the Q4_K/Q6_K GEMVs do not touch (the hybrid SSM scan and the
+attention stage in `qwen9b_text.cpp`), which is why putting the weights on the card changed the wall time
+of a token by almost nothing: 4.45 s/token on the host core, ~4.5 s/step on the card. **Prompt+ being slow
+is not a weight-dequant problem.** Moving the matvecs was necessary but is not the lever; the next card
+should profile the host stage of one step before optimizing anything.
+
