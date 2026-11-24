@@ -571,10 +571,13 @@ Result<std::shared_ptr<Qwen9bEngine>> Qwen9bEngine::load(const std::filesystem::
           const host::BufferRef refs[3] = {host::BufferRef(*blocks), host::BufferRef(*b), host::BufferRef(*out)};
           Status probed = context->op(probe, refs);
           engine->impl_->device_enabled = probed.ok();
-          if (!engine->impl_->device_enabled) {
-            std::fprintf(stderr, "[qwen9b] Q4_K_GEMV unavailable, host cache: %s\n", probed.error().message.c_str());
-          } else {
-            std::fprintf(stderr, "[qwen9b] Q4_K_GEMV device path ON\n");
+          {
+            const std::string line = probed.ok() ? "Q4_K_GEMV device path ON" : "Q4_K_GEMV unavailable: " + probed.error().message;
+            std::fprintf(stderr, "[qwen9b] %s\n", line.c_str());
+            if (std::FILE* f = std::fopen("Temp/q9b_device_probe.txt", "w")) {
+              std::fprintf(f, "%s\n", line.c_str());
+              std::fclose(f);
+            }
           }
         } else {
           std::fprintf(stderr, "[qwen9b] Q4_K_GEMV probe upload failed, host cache: %s | %s\n",
