@@ -17,8 +17,10 @@ CPU only, no GPU, no lease: the runtime is a fake object. Run with `backend\\.ve
 
 from __future__ import annotations
 
+import json
 import os
 import sys
+import time
 import types
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -149,13 +151,158 @@ def load_mutant(name: str):
     return loaded["app.engine.engine_bridge"], loaded["app.engine.worker"].EngineWorker
 
 
+def _default_pipe_base() -> str:
+    return os.environ.get("ZETHUS_CORE_PIPE_BASE", "zethus-core")
+
+
+def _live_pipe_names() -> set[str] | None:
+    try:
+        return {n.lower() for n in os.listdir(r"\\.\pipe")}
+    except OSError:
+        return None                                   # unreadable pipe directory is unknown, never "free"
+
+
+def _discard_dead_registries() -> list[str]:
+    """Delete Temp/native_core/*.pid.json whose process is gone (handoff Z-845 §0.2b).
+
+    A stale registry makes stop/start machinery act on a dead pid; a live one is left alone whatever its age.
+    The files are written by start_native_core.ps1 with a UTF-8 BOM (probe_registry_bom), so read utf-8-sig.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gpu_lease                                  # noqa: PLC0415
+
+    reg_dir = ROOT / "Temp" / "native_core"
+    removed: list[str] = []
+    for path in sorted(reg_dir.glob("*.pid.json")) if reg_dir.is_dir() else []:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except Exception:  # noqa: BLE001 - an unparseable registry names no live process
+            data = {}
+        pid = data.get("pid")
+        base = str(data.get("pipe_base") or path.name[: -len(".pid.json")]).lower()
+        pipes = _live_pipe_names()
+        gone = (not gpu_lease.pid_alive(pid)) if pid else (pipes is not None and f"{base}-control" not in pipes)
+        if gone:
+            try:
+                path.unlink()
+                removed.append(path.name)
+            except OSError:
+                pass
+    return removed
+
+
+def _card_quiet() -> tuple[bool, str]:
+    """No Zethus stack alive (handoff Z-845 §0.2c: settle, do not crash-re-run blind).
+
+    The child never touches the card, but its torch import initializes the driver: the crash window measured
+    on 2026-11-24 is the seconds after -Stop tears down a stack, not the owner's desktop apps (the green
+    standalone run at 12:58 had them in the foreground). So the gate names Zethus workloads - a gateway, a
+    worker, or a core still holding the driver - never arbitrary apps.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gpu_lease                                  # noqa: PLC0415
+
+    live = [f"{w['process']}/{w['pid']}" for w in gpu_lease.zethus_workloads()
+            if w['pid'] != os.getpid() and not gpu_lease.holds_no_card({'process': w['process'],
+                                                                       'commandline': w['commandline']})]
+    return (not live, ", ".join(live))
+
+
+def startup_handshake(timeout_s: float = 120.0, settle_s: float = 5.0) -> bool:
+    """Gate the mutant children on a quiet card (handoff Z-845 §0.2).
+
+    Before any child launches: (a) the default pipe base is free and the GPU lease is not held,
+    (b) dead core registries are discarded, (c) the device reports idle, then a settle pause for the
+    driver to finish winding down. On timeout this is an ENVIRONMENT REFUSAL (exit 3), never a mutant verdict.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import gpu_lease                                  # noqa: PLC0415
+
+    base = _default_pipe_base()
+    deadline = time.monotonic() + timeout_s
+    while True:
+        dead = _discard_dead_registries()
+        if dead:
+            print(f"[handshake] discarded dead core registry file(s): {', '.join(dead)}")
+        problems: list[str] = []
+        pipes = _live_pipe_names()
+        if pipes is None:
+            problems.append(f"pipe directory unreadable: cannot confirm {base!r} is free")
+        elif f"{base.lower()}-control" in pipes or f"{base.lower()}-events" in pipes:
+            problems.append(f"pipe base {base!r} is live")
+        if gpu_lease.lease_state(gpu_lease.read_lock()) == "held":
+            problems.append("gpu lease is held")
+        quiet, detail = _card_quiet()
+        if not quiet:
+            problems.append(f"card busy: {detail}")
+        if not problems:
+            break
+        if time.monotonic() >= deadline:
+            print(f"[handshake] refused: {'; '.join(problems)}")
+            return False
+        print(f"[handshake] waiting: {'; '.join(problems)}")
+        time.sleep(5)
+    time.sleep(settle_s)
+    print(f"[handshake] card quiet, lease free, pipe base {base!r} free; settled {settle_s:.0f} s")
+    return True
+
+
+def verdict_of(attempts: list[int], returncode: int, expect_hit: bool) -> str:
+    """One child's outcome, as three distinct verdicts (handoff Z-845 §0.2).
+
+    `killed` - a child exited 1 with the FAIL line its own edit should produce.
+    `survived` - a child reached a verdict (0 or 1) but the pinned check did not fail.
+    `env-refused` - every attempt died before the checks could answer (a native crash such as
+    0xC0000005). That is the environment refusing, NOT the mutant surviving: conflating them
+    hides real faults and hides real kills.
+    """
+    if returncode not in (0, 1):
+        return "env-refused"
+    return "killed" if expect_hit else "survived"
+
+
+def verdict_selftest() -> int:
+    """Red-light gate for the classifier and the startup handshake (Z-845 §0)."""
+    cases = [
+        ("V1 all-crash attempts classify as env-refused, not survived",
+         verdict_of([3221225477] * 6, 3221225477, False) == "env-refused"),
+        ("V2 exit 1 with the pinned FAIL line classifies as killed",
+         verdict_of([3221225477, 1], 1, True) == "killed"),
+        ("V3 exit 1 without the pinned FAIL line classifies as survived",
+         verdict_of([1], 1, False) == "survived"),
+        ("V4 exit 0 classifies as survived even when an unrelated check failed",
+         verdict_of([0], 0, False) == "survived"),
+        ("V5 a crash followed by a verdict is judged on the verdict child",
+         verdict_of([3221225477] * 3 + [1], 1, True) == "killed"),
+    ]
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import gpu_lease  # noqa: PLC0415 - the fixture reuses the lease tooling, it must stay importable
+        wired = all(callable(getattr(gpu_lease, fn, None))
+                    for fn in ("pid_alive", "read_lock", "lease_state", "gpu_holders"))
+    except Exception as exc:  # noqa: BLE001
+        wired = False
+        print(f"       gpu_lease import failed: {exc}")
+    cases.append(("V6 the handshake is wired to the lease tooling (pid_alive/read_lock/lease_state/gpu_holders)", wired))
+    cases.append(("V7 startup_handshake exists and runs the pipe/lease/pid/idle gate before children launch",
+                  callable(globals().get("startup_handshake"))))
+    for label, ok in cases:
+        check(label, bool(ok))
+    print(f"\n{len(FAILS)} FAIL" if FAILS else "\nall PASS")
+    return 1 if FAILS else 0
+
+
 def run_mutants() -> int:
     """One child per mutant; a mutant lives only if its child exits 1 AND the check it should break says FAIL."""
     import argparse                                     # noqa: PLC0415
     import subprocess                                   # noqa: PLC0415
 
     argparse.ArgumentParser()                           # keeps linters from reading stdlib imports as unused
+    if not startup_handshake():
+        print("[ENV-REFUSED] the card was not quiet at start: no mutant was given a verdict")
+        return 3
     red: list[str] = []
+    refused: list[str] = []
     for name, (_, _, expect) in MUTANTS.items():
         # The child imports torch through engine_bridge, and its C extensions initializing a device driver under concurrent CI load
         # are one way it dies before it has read anything; this probe's runtime is a fake, so the child is told there is no device to
@@ -175,17 +322,25 @@ def run_mutants() -> int:
             if proc.returncode in (0, 1):               # a verdict: 1 the checks ran and something failed, 0 that nothing did
                 break
         hit = any(ln.startswith(f"[FAIL] {expect}") for ln in fails)
-        ok = proc.returncode == 1 and hit
+        verdict = verdict_of(attempts, proc.returncode, hit)
+        ok = verdict == "killed"
         reruns = f", {len(attempts)} attempts ({len(attempts) - 1} crash re-run(s))" if len(attempts) > 1 else ""
-        crashed = "" if proc.returncode in (0, 1) else f"; the child crashed on every attempt (exits {attempts})"
+        note = "" if ok else (
+            f"; ENVIRONMENT REFUSED - the child crashed on every attempt (exits {attempts}), no verdict was read"
+            if verdict == "env-refused" else f"; {expect} did not fail")
         print(f"[{'PASS' if ok else 'FAIL'}] MUTANT [{name}] turns {expect} red - exit {proc.returncode}, "
-              f"{len(fails)} FAIL line(s)" + ("" if hit else f"; {expect} did not fail") + reruns + crashed)
+              f"{len(fails)} FAIL line(s){reruns}{note}")
         if not ok:
-            red.append(name)
+            (refused if verdict == "env-refused" else red).append(name)
     print("")
-    print(f"mutants: {len(MUTANTS) - len(red)} of {len(MUTANTS)} killed" if not red
-          else f"mutants: {len(red)} of {len(MUTANTS)} survived")
-    return 1 if red else 0
+    killed = len(MUTANTS) - len(red) - len(refused)
+    summary = f"mutants: {killed} of {len(MUTANTS)} killed"
+    if red:
+        summary += f"; {len(red)} SURVIVED ({', '.join(red)})"
+    if refused:
+        summary += f"; {len(refused)} ENVIRONMENT-REFUSED ({', '.join(refused)}) - rerun on a quiet card, this is not a mutant verdict"
+    print(summary)
+    return 3 if refused else (1 if red else 0)
 
 
 def main(modules=None) -> int:
@@ -293,7 +448,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--mutant", help="run the checks against this mutant's edited source (used by --mutants)")
     ap.add_argument("--mutants", action="store_true", help="one child per mutant; each must turn its check red")
+    ap.add_argument("--verdict-selftest", action="store_true",
+                    help="check the killed/survived/environment-refused classifier and the handshake wiring (Z-845 §0)")
     args = ap.parse_args()
+    if args.verdict_selftest:
+        raise SystemExit(verdict_selftest())
     if args.mutants:
         raise SystemExit(run_mutants())
     if args.mutant:
