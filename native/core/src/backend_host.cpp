@@ -238,7 +238,8 @@ std::string op_label(const zethus_op_desc& d) {
                                       "sqrt",           "log",              "flash_attn",     "veda_sparse",   "scatter_gated",
                                       "gather_tiles",   "scatter_tiles",    "trip_pool",      "tile_scores",   "dequant_int8",
                                       "rotate_quant",   "dequant_acc",      "head_rope",      "swiglu_acc",    "vsa_select",
-                                      "convert_rows"};
+                                      "convert_rows",    "dequant_q6_k",    "dequant_nvfp4",  "quant_nvfp4",   "gemm_nvfp4",
+                                      "dequant_w4a8",   "div_rows",        "finite_rows",    "q4_k_gemv",     "q6_k_gemv"};
   const std::size_t kind = static_cast<std::size_t>(d.kind);
   const char* name = kind < sizeof names / sizeof *names ? names[kind] : "op?";
   std::string label = strf("op %s dtype=%d aux=%d rows=%lld cols=%lld heads=%lld hd=%lld", name, static_cast<int>(d.dtype),
