@@ -231,6 +231,25 @@ ZT_TEST(hip_q6_k_gemv, the_card_matches_the_host_reference) {
   }
 }
 
+ZT_TEST(hip_q6_k_gemv, the_whole_head_matches_the_host_reference) {
+  // Prompt+ runs the head at its real 248320 x 4096 (834 MB of blocks, 993 KB of logits), a shape none of
+  // the accuracy cases above reaches. A kernel that is right at 64 rows and wrong once the row index, the
+  // buffer offset, or the launch grid passes a boundary is exactly what the enhance would ship as noise:
+  // the logits for most of the vocabulary would come from the wrong bytes, and every sampled token would
+  // be a coin flip. The host reference is the same dequantizer the GGUF reader uses, so this is the
+  // coherence the enhance depends on, not a restatement of the kernel by itself.
+  const std::int64_t rows = 248320, cols = 4096;
+  const std::vector<std::byte> blocks = make_blocks(rows, cols, 20261124u);
+  const std::vector<float> x = make_vector(cols, 4711u);
+  const std::vector<float> want = host_result(blocks, x, rows, cols);
+  const std::vector<float> got = run_card(rows, cols, blocks, x);
+  std::size_t first_bad = 0;
+  const double worst = worst_relative_miss(got, want, rows, first_bad);
+  std::printf("    [hip_q6_k_gemv] whole head %lld x %lld: worst relative miss %.3e at row %zu (card %.4f, host %.4f)\n",
+              static_cast<long long>(rows), static_cast<long long>(cols), worst, first_bad, got[first_bad], want[first_bad]);
+  ZT_CHECK(worst < 5.0e-4);
+}
+
 ZT_TEST(hip_q6_k_gemv, a_unit_vector_selects_the_column) {
   // x = e_c makes the row's single output the weight of column c, so a wrong nibble-or-high-bit-to-column
   // mapping shows up as the column it landed in rather than as a small numeric drift. Q6_K spreads one
