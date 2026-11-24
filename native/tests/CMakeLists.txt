@@ -729,6 +729,14 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # Q6_K_GEMV (ABI 1.25), the Prompt+ output head's device matvec, held to the same kind of host reference (Z-845).
+  zethus_add_test(hip_q6_k_gemv_test
+      SOURCES backends/hip_q6_k_gemv_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # DEQUANT_NVFP4 (ABI 1.18) and DEQUANT_W4A8 (ABI 1.20) on the card, held to the host references to the bit (the CUDA files' cases, against the HIP plugin).
   # Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_dequant_nvfp4_test

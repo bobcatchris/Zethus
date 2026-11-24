@@ -75,6 +75,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::TileScores: return false;  // the weights are bf16 by definition, and there are no tables
     case OpKind::DequantQ6K: return false;  // ABI 1.15: the Q6_K blocks carry their own scales, so no tensor is an aux one
     case OpKind::Q4KGemv: return false;      // ABI 1.24: the Q4_K blocks carry their own scales
+    case OpKind::Q6KGemv: return false;       // ABI 1.25: the Q6_K blocks carry their own scale
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
@@ -515,6 +516,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::ConvertRows: return "CONVERT_ROWS";
     case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
     case OpKind::Q4KGemv: return "Q4_K_GEMV";
+    case OpKind::Q6KGemv: return "Q6_K_GEMV";
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
     case OpKind::QuantNvfp4: return "QUANT_NVFP4";
     case OpKind::GemmNvfp4: return "GEMM_NVFP4";
@@ -545,8 +547,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
   // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since
-  // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, and 38 Q4_K_GEMV since 1.24. Nothing above 38 is assigned.
-  if (desc->kind > ZETHUS_OP_Q4_K_GEMV) {
+  // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, 38 Q4_K_GEMV since 1.24, and 39 Q6_K_GEMV since 1.25.
+  // Nothing above 39 is assigned.
+  if (desc->kind > ZETHUS_OP_Q6_K_GEMV) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -624,6 +627,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // Q4_K_GEMV (ABI 1.24): the vector and the result share the descriptor's dtype (F32 or BF16).
   if (p.kind == OpKind::Q4KGemv && p.dtype != DType::F32 && p.dtype != DType::BF16) {
     return make_error(Errc::Unsupported, strf("op: Q4_K_GEMV reads and writes F32 or BF16; %s is not something its kernels produce",
+                                              dtype_name(p.dtype)));
+  }
+  // Q6_K_GEMV (ABI 1.25): the same fused matvec over the 210-byte Q6_K blocks, and the same two result types.
+  if (p.kind == OpKind::Q6KGemv && p.dtype != DType::F32 && p.dtype != DType::BF16) {
+    return make_error(Errc::Unsupported, strf("op: Q6_K_GEMV reads and writes F32 or BF16; %s is not something its kernels produce",
                                               dtype_name(p.dtype)));
   }
   // DEQUANT_NVFP4 (ABI 1.18): the block scales are bytes in the tiles the header gives, and a result in F32, BF16 or F16. A well formed
@@ -772,7 +780,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
 
   // DEQUANT_Q6_K (ABI 1.15) decodes whole 256-weight blocks: a width that is not a whole number of blocks is malformed.
-  if ((p.kind == OpKind::DequantQ6K || p.kind == OpKind::Q4KGemv) && p.cols % 256 != 0) {
+  if ((p.kind == OpKind::DequantQ6K || p.kind == OpKind::Q4KGemv || p.kind == OpKind::Q6KGemv) && p.cols % 256 != 0) {
     return invalid(strf("op: %s decodes whole blocks of 256 columns; cols %lld is not a multiple of 256",
                         op_kind_name(p.kind), static_cast<long long>(p.cols)));
   }
@@ -1144,6 +1152,13 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
     case OpKind::Q4KGemv: {
       // the packed 144-byte blocks, the input vector and the result
       if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 144}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x", p.dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", p.dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Q6KGemv: {
+      // the packed 210-byte blocks, the input vector and the result (ABI 1.25)
+      if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 210}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("x", p.dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;

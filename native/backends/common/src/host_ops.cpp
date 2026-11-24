@@ -582,6 +582,9 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::Q4KGemv) {  // Q4_K blocks, the F32/BF16 vector and one result per row
     return {};
   }
+  if (p.kind == OpKind::Q6KGemv) {  // Q6_K blocks, the F32/BF16 vector and one result per row
+    return {};
+  }
   if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
@@ -786,6 +789,30 @@ Status run_q4_k_gemv(const OpProblem& p, const OpOperands& o) {
   };
   for (std::uint32_t r = 0; r < rows; ++r) {
     Status st = dequantize_q4_k(std::span<const std::byte>(blocks + static_cast<std::size_t>(r) * row_bytes, row_bytes), w);
+    if (!st.ok()) return st;
+    double sum = 0.0;
+    for (std::uint32_t c = 0; c < cols; ++c) sum += static_cast<double>(w[c]) * x[c];
+    store(r, static_cast<float>(sum));
+  }
+  return {};
+}
+
+// Q6_K_GEMV (ABI 1.25): the host reference for the Prompt+ output head - the Q6_K blocks are decoded with the
+// GGUF reader's own dequantizer and dotted with x, accumulating in float32 and rounding once to the result's type.
+// The device kernel must agree within an accumulation order, not bit for bit, exactly as for Q4_K_GEMV.
+Status run_q6_k_gemv(const OpProblem& p, const OpOperands& o) {
+  const std::uint32_t rows = static_cast<std::uint32_t>(p.rows), cols = static_cast<std::uint32_t>(p.cols);
+  const std::size_t row_bytes = static_cast<std::size_t>(cols / kQ6KBlockElements) * kQ6KBlockBytes;
+  const auto* blocks = static_cast<const std::byte*>(o.ptr[0]);
+  std::vector<float> x(cols);
+  load_row(p.dtype, o.ptr[1], 0, cols, x.data());
+  std::vector<float> w(cols);
+  const auto store = [&](std::uint32_t r, float sum) {
+    if (p.dtype == DType::F32) static_cast<float*>(o.ptr[2])[r] = sum;
+    else static_cast<std::uint16_t*>(o.ptr[2])[r] = f32_to_bf16(sum);
+  };
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    Status st = dequantize_q6_k(std::span<const std::byte>(blocks + static_cast<std::size_t>(r) * row_bytes, row_bytes), w);
     if (!st.ok()) return st;
     double sum = 0.0;
     for (std::uint32_t c = 0; c < cols; ++c) sum += static_cast<double>(w[c]) * x[c];
@@ -1213,6 +1240,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::DequantInt8: return run_dequant_int8(p, o);
     case OpKind::DequantQ6K: return run_dequant_q6_k(p, o);
     case OpKind::Q4KGemv: return run_q4_k_gemv(p, o);
+    case OpKind::Q6KGemv: return run_q6_k_gemv(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
     case OpKind::DequantW4a8: return run_dequant_w4a8(p, o);
     case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);

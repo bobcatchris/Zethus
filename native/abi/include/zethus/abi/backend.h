@@ -168,6 +168,9 @@
  *        packed in device memory and are dequantized on the fly inside the dot product. This is the
  *        Prompt+ decoder's device path; a backend that predates 1.24 answers Unsupported and the host
  *        falls back to its scalar loop. No descriptor layout or function table change.
+ *   1.25 Q6_K_GEMV (kind 39), the same fused device matvec over a GGUF Q6_K weight: the 210-byte blocks
+ *        stay packed in device memory. This is the Prompt+ decoder's output head, which is Q6_K in the
+ *        checkpoint even though the body is Q4_K. No descriptor layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -180,7 +183,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 24u
+#define ZETHUS_ABI_VERSION_MINOR 25u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -971,6 +974,19 @@ typedef struct zethus_gemm_report {
  * requirement of DEQUANT_Q6_K does not apply: the accumulation order is the device's, and the host
  * fallback uses the same per-block dequantization. A backend that predates 1.24 answers Unsupported.
  *
+ * ABI 1.25. Q6_K_GEMV is Q4_K_GEMV over the other GGUF block shape: rows, cols and dtype of the 1.1
+ * layout, dtype the type of the vector and the result (F32 or BF16), every other field 0.
+ * Buffers: blocks, x, out.
+ *   blocks U8 [rows, (cols / 256) * 210]: the Q6_K blocks of a GGUF weight, one 210-byte block per
+ *          256 consecutive input columns of one output row, as the file stores them.
+ *   x      dtype [cols], the input vector.
+ *   out    dtype [rows], y[r] = sum_c dequant_q6_k(blocks[r, c]) * x[c], accumulated in float32
+ *          and rounded once to dtype.
+ * The Q6_K dequantization is the ggml product the host's dequantize_q6_k forms: d is fp16 at byte 208,
+ * 16 int8 scales at 192, and for a position in the block the low nibble of a ql byte and two bits of a
+ * qh byte make q in [0, 64) with w = (d * sc) * (q - 32) in float32, nothing fused. As with Q4_K the
+ * accumulation order is the device's, and a backend that predates 1.25 answers Unsupported.
+ *
  * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
  * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
  * reads as "decode the weight on the host": the result is the product below and a rounding to the output type, the same bits on every
@@ -1149,7 +1165,9 @@ enum {
   ZETHUS_OP_DIV_ROWS = 36,
   ZETHUS_OP_FINITE_ROWS = 37,
   /* ABI 1.24 */
-  ZETHUS_OP_Q4_K_GEMV = 38
+  ZETHUS_OP_Q4_K_GEMV = 38,
+  /* ABI 1.25 */
+  ZETHUS_OP_Q6_K_GEMV = 39
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

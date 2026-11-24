@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 24u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 25u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -234,6 +234,12 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 /* ---- 1.24 additions: Q4_K_GEMV is the kind after FINITE_ROWS; a fused device matvec over the 144-byte blocks of a GGUF Q4_K weight,
    so the block is 144 bytes wide and holds 256 weights. No table append or layout change ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_Q4_K_GEMV == 38 && ZETHUS_OP_Q4_K_GEMV == ZETHUS_OP_FINITE_ROWS + 1);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.25 additions: Q6_K_GEMV is the kind after Q4_K_GEMV; the same fused device matvec over the 210-byte blocks of a GGUF Q6_K
+   weight (the Prompt+ output head). No table append or layout change ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_Q6_K_GEMV == 39 && ZETHUS_OP_Q6_K_GEMV == ZETHUS_OP_Q4_K_GEMV + 1);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the function table did not change */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
 /* A C translation unit can also drive the error helper. */
