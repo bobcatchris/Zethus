@@ -369,13 +369,13 @@ ZT_TEST(tile_scores, the_other_operations_leave_veda_video_tiles_alone) {
   ZT_CHECK_OK(validate_op_desc(&gelu));
   gelu.veda_video_tiles = 3;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::InvalidArgument, "Veda");
-  // The kind between TRIP_POOL and DEQUANT_INT8 is TILE_SCORES now; the first kind nothing owns is 38 (1.9 took 25 and 26, 1.11 took 27, 1.12
-  // took 28, 1.13 took 29, 1.14 took 30, 1.15 took 31 for DEQUANT_Q6_K, 1.18-1.20 took 32-35 for the NVFP4/W4A8 series, and 1.22 took 36
-  // and 37 for DIV_ROWS and FINITE_ROWS).
+  // The kind between TRIP_POOL and DEQUANT_INT8 is TILE_SCORES now; the first kind nothing owns is 39 (1.9 took 25 and 26, 1.11 took 27, 1.12
+  // took 28, 1.13 took 29, 1.14 took 30, 1.15 took 31 for DEQUANT_Q6_K, 1.18-1.20 took 32-35 for the NVFP4/W4A8 series, 1.22 took 36
+  // and 37 for DIV_ROWS and FINITE_ROWS, and 1.24 took 38 for Q4_K_GEMV).
   ZT_CHECK_EQ(static_cast<int>(OpKind::TileScores), static_cast<int>(ZETHUS_OP_TRIP_POOL) + 1);
   ZT_CHECK_EQ(static_cast<int>(OpKind::TileScores) + 1, static_cast<int>(ZETHUS_OP_DEQUANT_INT8));
   gelu.veda_video_tiles = 0;
-  gelu.kind = ZETHUS_OP_FINITE_ROWS + 1;
+  gelu.kind = ZETHUS_OP_Q4_K_GEMV + 1;
   ZT_CHECK_ERR_MSG(validate_op_desc(&gelu), Errc::Unsupported, "kind");
 }
 

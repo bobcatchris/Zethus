@@ -132,9 +132,9 @@ ZT_TEST(dequant_q6_k, what_the_kernels_do_not_compute_is_unsupported_not_malform
     d.dtype = type;
     ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "DEQUANT_Q6_K");
   }
-  // The kind past FINITE_ROWS (37, ABI 1.22) is not assigned yet.
+  // The kind past Q4_K_GEMV (38, ABI 1.24) is not assigned yet.
   zethus_op_desc d = q6k_desc(2, 256, DType::F32);
-  d.kind = ZETHUS_OP_FINITE_ROWS + 1;
+  d.kind = ZETHUS_OP_Q4_K_GEMV + 1;
   ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "not an operation this backend knows");
 }
 

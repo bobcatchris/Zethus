@@ -545,8 +545,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
   // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since
-  // 1.19, 35 DEQUANT_W4A8 since 1.20, and 36 DIV_ROWS / 37 FINITE_ROWS since 1.22. Nothing above 37 is assigned.
-  if (desc->kind > ZETHUS_OP_FINITE_ROWS) {
+  // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, and 38 Q4_K_GEMV since 1.24. Nothing above 38 is assigned.
+  if (desc->kind > ZETHUS_OP_Q4_K_GEMV) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 

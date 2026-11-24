@@ -1241,8 +1241,9 @@ ZETHUS_KERNEL void zethus_q4_k_gemv_f32(const void* blocks, const void* x, void*
       const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[0]) | (static_cast<uint16_t>(block[1]) << 8));
       const float mn = q6k_f16_to_f32(static_cast<uint16_t>(block[2]) | (static_cast<uint16_t>(block[3]) << 8));
       const uint8_t* scales = block + 4;
-      const uint8_t* q = block + 16;
       for (uint32_t j = 0; j < 4; ++j) {
+        // Super-block j of this block: 64 weights, 32 nibble bytes at offset 16 + 32*j.
+        const uint8_t* q = block + 16 + j * 32u;
         uint32_t sc, m;
         q4k_get_scale_min(static_cast<int>(2 * j), scales, sc, m);
         const float d1 = d * static_cast<float>(sc);
@@ -1256,7 +1257,6 @@ ZETHUS_KERNEL void zethus_q4_k_gemv_f32(const void* blocks, const void* x, void*
           sum += (d2 * static_cast<float>(q[l] >> 4) - m2) * xv[base + 32u + l];
         }
       }
-      q += 128;
     }
     result[r] = sum;
   }

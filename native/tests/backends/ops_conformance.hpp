@@ -2556,8 +2556,9 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
     // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29, 1.14 took 30, 1.15 took 31,
-    // 1.18 took 32, 1.19 took 33 and 34 and 1.20 took 35, and 1.22 took 36 and 37. Nothing above 37 is assigned, so the first kind nothing owns is 38.
-    d.kind = ZETHUS_OP_FINITE_ROWS + 1;
+    // 1.18 took 32, 1.19 took 33 and 34, 1.20 took 35, 1.22 took 36 and 37, and 1.24 took 38. Nothing above 38 is assigned, so the first kind
+    // nothing owns is 39.
+    d.kind = ZETHUS_OP_Q4_K_GEMV + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
     d.kind = ZETHUS_OP_FINITE_ROWS + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
@@ -2879,6 +2880,8 @@ inline void op_run_without_a_context(Fixture& f) {
 
 // ABI 1.22 (renumbered from 1.18's 32/33 in the merge: the NVFP4/W4A8 series took 32-35): exact division (including the rounding boundary a reciprocal removes) and row metadata.
 static_assert(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_FINITE_ROWS == 37);
+// ABI 1.24: the fused matvec over a GGUF Q4_K weight is the kind after FINITE_ROWS.
+static_assert(ZETHUS_OP_Q4_K_GEMV == 38 && ZETHUS_OP_Q4_K_GEMV == ZETHUS_OP_FINITE_ROWS + 1);
 
 inline void op_div_rows(Fixture& f) {
   const float tiny = std::numeric_limits<float>::denorm_min();
@@ -3015,7 +3018,7 @@ inline void op_sampler_check_rules(Fixture& f) {
     reject([](zethus_op_desc& b) { b.rows = std::numeric_limits<std::int64_t>::max(); b.cols = 1; });
   }
   auto unknown = host::make_op_desc();
-  unknown.kind = ZETHUS_OP_FINITE_ROWS + 1;
+  unknown.kind = ZETHUS_OP_Q4_K_GEMV + 1;
   expect_check(f, unknown, kUnsupportedStatus, "first unassigned sampler opcode");
 }
 

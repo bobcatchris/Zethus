@@ -231,6 +231,11 @@ ZT_ABI_ASSERT(ZETHUS_DTYPE_F32 == 1 && ZETHUS_DTYPE_I32 == 9);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8);
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 
+/* ---- 1.24 additions: Q4_K_GEMV is the kind after FINITE_ROWS; a fused device matvec over the 144-byte blocks of a GGUF Q4_K weight,
+   so the block is 144 bytes wide and holds 256 weights. No table append or layout change ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_Q4_K_GEMV == 38 && ZETHUS_OP_Q4_K_GEMV == ZETHUS_OP_FINITE_ROWS + 1);
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
 /* A C translation unit can also drive the error helper. */
 int zethus_abi_c_check_error_init(void) {
   zethus_error err;

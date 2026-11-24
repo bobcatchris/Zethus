@@ -718,6 +718,17 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  # Q4_K_GEMV (ABI 1.24) on the card, held to the host reference at the shapes Prompt+ (qwen9b) asks for: the dot of a dense
+  # float32 vector with a weight row whose 144-byte Q4_K blocks stay in VRAM. Multi-block rows are the point of the case -- a
+  # kernel with the wrong nibble stride inside a block still passes at one block per row. Skipped (exit 77) unless the
+  # lease-gated runner holds the lease.
+  zethus_add_test(hip_q4_k_gemv_test
+      SOURCES backends/hip_q4_k_gemv_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
   # DEQUANT_NVFP4 (ABI 1.18) and DEQUANT_W4A8 (ABI 1.20) on the card, held to the host references to the bit (the CUDA files' cases, against the HIP plugin).
   # Skipped (exit 77) unless the lease-gated runner holds the lease.
   zethus_add_test(hip_dequant_nvfp4_test
