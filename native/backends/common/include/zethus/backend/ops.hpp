@@ -63,6 +63,7 @@ enum class OpKind : std::int32_t {
   QwenGdnHeads = ZETHUS_OP_QWEN_GDN_HEADS,  // ABI 1.26: the recurrent scan, gated norm and tiled write
   QwenAttnPrep = ZETHUS_OP_QWEN_ATTN_PREP,  // ABI 1.26: QK norm, partial RoPE and the KV append
   QwenAttnCore = ZETHUS_OP_QWEN_ATTN_CORE,  // ABI 1.26: causal attention with the output gate
+  F32Gemm = ZETHUS_OP_F32_GEMM,             // ABI 1.26: a dense F32 weight times a batch of vectors
 };
 
 // The Prompt+ (Qwen3.5 GDN) fused stage kinds of ABI 1.26: model-shaped, all-F32, one submission per

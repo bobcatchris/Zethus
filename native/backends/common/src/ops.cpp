@@ -82,7 +82,8 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::QwenGdnConv:                 // ABI 1.26: the fused stage kinds carry every operand as an F32 buffer
     case OpKind::QwenGdnHeads:
     case OpKind::QwenAttnPrep:
-    case OpKind::QwenAttnCore: return false;
+    case OpKind::QwenAttnCore:
+    case OpKind::F32Gemm: return false;
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
@@ -531,6 +532,7 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::QwenGdnHeads: return "QWEN_GDN_HEADS";
     case OpKind::QwenAttnPrep: return "QWEN_ATTN_PREP";
     case OpKind::QwenAttnCore: return "QWEN_ATTN_CORE";
+    case OpKind::F32Gemm: return "F32_GEMM";
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
     case OpKind::QuantNvfp4: return "QUANT_NVFP4";
     case OpKind::GemmNvfp4: return "GEMM_NVFP4";
@@ -562,9 +564,10 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
   // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since
   // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, 38 Q4_K_GEMV since 1.24, 39 Q6_K_GEMV since 1.25, and
-  // 40 Q4_K_GEMM / 41 Q6_K_GEMM / 42 SILU_MUL / 43 QWEN_GDN_CONV / 44 QWEN_GDN_HEADS / 45 QWEN_ATTN_PREP / 46 QWEN_ATTN_CORE since 1.26.
-  // Nothing above 46 is assigned.
-  if (desc->kind > ZETHUS_OP_QWEN_ATTN_CORE) {
+  // 40 Q4_K_GEMM / 41 Q6_K_GEMM / 42 SILU_MUL / 43 QWEN_GDN_CONV / 44 QWEN_GDN_HEADS / 45 QWEN_ATTN_PREP / 46 QWEN_ATTN_CORE /
+  // 47 F32_GEMM since 1.26.
+  // Nothing above 47 is assigned.
+  if (desc->kind > ZETHUS_OP_F32_GEMM) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -662,6 +665,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // The Prompt+ fused stage kinds (ABI 1.26) are written for F32 activations only.
   if (op_is_qwen_stage(p.kind) && p.dtype != DType::F32) {
     return make_error(Errc::Unsupported, strf("op: %s runs F32 stages; %s is not something its kernels produce", kind_name,
+                                              dtype_name(p.dtype)));
+  }
+  // F32_GEMM (ABI 1.26): a dense float32 weight and a batch of float32 vectors.
+  if (p.kind == OpKind::F32Gemm && p.dtype != DType::F32) {
+    return make_error(Errc::Unsupported, strf("op: F32_GEMM reads and writes F32; %s is not something its kernels produce",
                                               dtype_name(p.dtype)));
   }
   // DEQUANT_NVFP4 (ABI 1.18): the block scales are bytes in the tiles the header gives, and a result in F32, BF16 or F16. A well formed
@@ -774,7 +782,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   const bool head_rope = p.kind == OpKind::HeadRope;  // cols is the number of rotated pairs
   const bool vsa_select = p.kind == OpKind::VsaSelect;  // heads, cols (the tiles) and veda_video_tiles: no rows, no head width
   // Q4_K_GEMM / Q6_K_GEMM (ABI 1.26) keep the batch of vectors in heads, as GEMM_NVFP4 keeps N there.
-  const bool batch_gemv = p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm;
+  const bool batch_gemv = p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm || p.kind == OpKind::F32Gemm;
   // The Prompt+ fused stage kinds (ABI 1.26) use rows (T), head_dim, and per kind heads, cols or scalar.
   const bool qwen_stage = op_is_qwen_stage(p.kind);
   const bool qwen_heads = qwen_stage && p.kind != OpKind::QwenGdnConv;   // HEADS: value heads; PREP/CORE: query heads
@@ -1246,15 +1254,23 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       break;
     }
     case OpKind::QwenGdnHeads: {
-      // the conv'd qkv, the gate projection, the alpha/beta rows, the SSM params, the gated-norm weight,
+      // the conv'd qkv, the gate projection, the alpha and beta rows, the SSM params, the gated-norm weight,
       // the recurrent state arena (read once, written once) and the tiled output (ABI 1.26)
       if (Status s = add(buffer("qkv", DType::F32, {rows, heads * d * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("z", DType::F32, {rows, heads * d}, false, -1)); !s.ok()) return std::move(s).take_error();
-      if (Status s = add(buffer("ab", DType::F32, {rows, heads * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("a", DType::F32, {rows, heads}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("b", DType::F32, {rows, heads}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("ssm_params", DType::F32, {heads * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("ssn_w", DType::F32, {d}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("rec", DType::F32, {heads * d * d}, true, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", DType::F32, {rows, heads * d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::F32Gemm: {
+      // the dense weight, the batch of input vectors and the batch of results (ABI 1.26)
+      if (Status s = add(buffer("w", DType::F32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x", DType::F32, {heads, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", DType::F32, {heads, rows}, true, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::QwenAttnPrep: {

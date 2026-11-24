@@ -1040,17 +1040,18 @@ typedef struct zethus_gemm_report {
  *                q rows are additionally scaled by 1 / sqrt(head_dim). v is conv+silu only.
  *
  * QWEN_GDN_HEADS rows = T, heads = 32 (value heads), head_dim = 128, eps = the gated-norm epsilon;
- *                cols and scalar 0. Buffers: qkv, z, ab, ssm_params, ssn_w, rec, out.
+ *                cols and scalar 0. Buffers: qkv, z, a, b, ssm_params, ssn_w, rec, out.
  *                  qkv   F32 [T, 8192]  the conv'd qkv of GDN_CONV: q at kh*head_dim, k at 2048 + kh*head_dim,
  *                        v at 4096 + th*head_dim (v keeps the checkpoint's tiled head order)
  *                  z     F32 [T, heads * head_dim]   the raw attn_gate projection (tiled value heads)
- *                  ab    F32 [T, 64]                 columns [0,32) the ssm_alpha rows, [32,64) the ssm_beta rows
+ *                  a     F32 [T, heads]              the ssm_alpha rows
+ *                  b     F32 [T, heads]              the ssm_beta rows
  *                  ssm_params F32 [2 * heads]        ssm_a at [0,32), ssm_dt.bias at [32,64), both tiled
- *                  ssn_w F32 [head_dim]              the gated-RMSNorm weight (final scales, NOT 1 + w)
+ *                  ssn_w F32 [head_dim]              the gated-RMSNorm weight (the final scales the checkpoint stores)
  *                  rec   F32 [heads * head_dim * head_dim]  the state S[h][v][k], read and rewritten ONCE per call
  *                  out   F32 [T, heads * head_dim]   the gated result, written in TILED head order
- *                For head h (kh = h / 2), with g = expf(ssm_a[th] * softplus(ab[t][th] + ssm_dt[th]))
- *                and beta = sigmoid(ab[t][32 + th]): over t ascending, S[h] *= g; mem_i = dot(S[h][i], k);
+ *                For head h (kh = h / 2), with g = expf(ssm_a[th] * softplus(a[t][th] + ssm_dt[th]))
+ *                and beta = sigmoid(b[t][th]): over t ascending, S[h] *= g; mem_i = dot(S[h][i], k);
  *                S[h][i] += outer(k, beta * (v_i - mem_i))[i]; o_i = dot(S[h][i], q). Then the head row
  *                o is gated-normalized as x * rsqrt(mean(x^2) + eps) * ssn_w and multiplied elementwise
  *                by silu(z at tiled head th), and written at out[t][th * head_dim].
@@ -1062,12 +1063,12 @@ typedef struct zethus_gemm_report {
  *                                         gate at h*512+256; the head halves are rewritten in place
  *                  k       F32 [T, 4 * head_dim]  attn_k's output, rewritten in place
  *                  v       F32 [T, 4 * head_dim]  attn_v's output, read only
- *                  qk_w    F32 [2 * head_dim]     q_norm weight at [0,256), k_norm weight at [256,512)
+ *                  qk_w    F32 [2 * head_dim]     q_norm weight at [0,head_dim), k_norm weight at [head_dim,2*head_dim)
  *                  kcache  F32 [cols, 4, head_dim]  the KV arena, rows [p0, p0+T) written
  *                  vcache  F32 [cols, 4, head_dim]  the same
  *                For row t with pos = scalar + t: each query head's 256-wide q half and each kv head's k row
- *                get RMSNorm x * rsqrt(mean(x^2) + eps) * (1 + w) (the Qwen3_5RMSNorm weights are
- *                zero-init deltas, unlike GDN's gated norm), then partial RoPE over the first 64 dims:
+ *                get RMSNorm x * rsqrt(mean(x^2) + eps) * w (the checkpoint stores the final scales, as GDN's
+ *                gated norm does), then partial RoPE over the first 64 dims:
  *                for i < 32, freq = pos / 1e7^(2i/64) (float64 pow, float32 sin/cos), (a, b) = (x[i], x[i+32])
  *                -> (a*cos - b*sin, b*cos + a*sin). The gate half never moves. The normed-roped k row and the v
  *                row are appended to the arenas at row pos of key head h (query head h uses key head h / 4).
@@ -1080,6 +1081,14 @@ typedef struct zethus_gemm_report {
  *                the maximum), o = sum prob(t') * vcache[t'][kh], and attn_out[t][h * head_dim + i] =
  *                o_i * sigmoid(qg[t][h * 512 + 256 + i]) (the output gate, never normed or roped).
  *                A position beyond the arena's cols is malformed.
+ * ABI 1.26. F32_GEMM rows (N) x cols (K) with the batch T in heads; dtype F32 only; every other
+ * field 0. Buffers: w, x, out.
+ *   w     F32 [rows, cols]  the dense weight, row-major (a small F32/BF16 checkpoint tensor the
+ *                           engine uploaded once, widened to float32)
+ *   x     F32 [T, cols]
+ *   out   F32 [T, rows]     out[t, r] = sum_c w[r, c] * x[t, c], float32 accumulation, order the
+ *                           device's. The Prompt+ checkpoints keep ssm_alpha/ssm_beta (32 x 4096)
+ *                           dense, so the fused GDN stage's gate vectors run here.
  * A backend that predates 1.26 answers Unsupported for these kinds.
  *
  * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
@@ -1270,7 +1279,8 @@ enum {
   ZETHUS_OP_QWEN_GDN_CONV = 43,
   ZETHUS_OP_QWEN_GDN_HEADS = 44,
   ZETHUS_OP_QWEN_ATTN_PREP = 45,
-  ZETHUS_OP_QWEN_ATTN_CORE = 46
+  ZETHUS_OP_QWEN_ATTN_CORE = 46,
+  ZETHUS_OP_F32_GEMM = 47
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

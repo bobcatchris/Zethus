@@ -595,6 +595,9 @@ Status host_ops_supports(const OpProblem& p) {
       p.kind == OpKind::QwenAttnCore) {  // ABI 1.26: the Prompt+ fused stage references, all F32
     return {};
   }
+  if (p.kind == OpKind::F32Gemm) {  // ABI 1.26: a dense F32 weight and a batch of F32 vectors
+    return {};
+  }
   if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
@@ -877,6 +880,24 @@ Status run_q6_k_gemm(const OpProblem& p, const OpOperands& o) {
   return {};
 }
 
+// F32_GEMM (ABI 1.26): a dense float32 weight times the batch of vectors in heads, double accumulation
+// rounded once per output (the same scheme as the GGUF GEMM references).
+Status run_f32_gemm(const OpProblem& p, const OpOperands& o) {
+  const std::int64_t rows = p.rows, cols = p.cols, batch = p.heads;
+  const auto* w = static_cast<const float*>(o.ptr[0]);
+  const auto* x = static_cast<const float*>(o.ptr[1]);
+  float* out = static_cast<float*>(o.ptr[2]);
+  for (std::int64_t r = 0; r < rows; ++r)
+    for (std::int64_t t = 0; t < batch; ++t) {
+      double sum = 0.0;
+      const float* wr = w + static_cast<std::size_t>(r) * cols;
+      const float* xt = x + static_cast<std::size_t>(t) * cols;
+      for (std::int64_t c = 0; c < cols; ++c) sum += static_cast<double>(wr[c]) * xt[c];
+      out[static_cast<std::size_t>(t) * rows + r] = static_cast<float>(sum);
+    }
+  return {};
+}
+
 // SILU_MUL (ABI 1.26): silu(a) * b elementwise, the products separate float32 rounds (no fusion).
 Status run_silu_mul(const OpProblem& p, const OpOperands& o) {
   const std::size_t elements = static_cast<std::size_t>(p.rows * p.cols);
@@ -942,23 +963,23 @@ Status run_qwen_gdn_heads(const OpProblem& p, const OpOperands& o) {
   const float eps = p.eps;
   const auto* qkv = static_cast<const float*>(o.ptr[0]);
   const auto* z = static_cast<const float*>(o.ptr[1]);
-  const auto* ab = static_cast<const float*>(o.ptr[2]);
-  const auto* ssm = static_cast<const float*>(o.ptr[3]);
-  const auto* ssn = static_cast<const float*>(o.ptr[4]);
-  float* rec = static_cast<float*>(o.ptr[5]);
-  float* out = static_cast<float*>(o.ptr[6]);
+  const auto* a_in = static_cast<const float*>(o.ptr[2]);
+  const auto* b_in = static_cast<const float*>(o.ptr[3]);
+  const auto* ssm = static_cast<const float*>(o.ptr[4]);
+  const auto* ssn = static_cast<const float*>(o.ptr[5]);
+  float* rec = static_cast<float*>(o.ptr[6]);
+  float* out = static_cast<float*>(o.ptr[7]);
   const std::int64_t key_dim = (heads / 2) * dim;                 // the q region's width (2048)
   std::vector<float> row_o(static_cast<std::size_t>(dim));
   for (std::int64_t h = 0; h < heads; ++h) {
     const std::int64_t kh = h / 2, th = (h % 2) * 16 + h / 2;
     float* S = rec + static_cast<std::size_t>(h) * dim * dim;
     for (std::int64_t t = 0; t < T; ++t) {
-      const float* base = qkv + t * (2 * key_dim + heads * dim);
-      const float* q = base + kh * dim;
-      const float* k = base + key_dim + kh * dim;
-      const float* v = base + key_dim * 2 + th * dim;  // the v region is keyed by the tiled head alone
-      const float g = std::exp(ssm[th] * host_softplus(ab[t * heads * 2 + th] + ssm[heads + th]));
-      const float beta = host_sigmoid(ab[t * heads * 2 + heads + th]);
+      const float* q = qkv + t * (2 * key_dim + heads * dim) + kh * dim;
+      const float* k = q + key_dim;
+      const float* v = qkv + t * (2 * key_dim + heads * dim) + key_dim * 2 + th * dim;  // keyed by the tiled head alone, not by q
+      const float g = std::exp(ssm[th] * host_softplus(a_in[t * heads + th] + ssm[heads + th]));
+      const float beta = host_sigmoid(b_in[t * heads + th]);
       for (std::int64_t i = 0; i < dim; ++i) {
         float* Srow = S + static_cast<std::size_t>(i) * dim;
         double mem = 0.0;
@@ -1005,7 +1026,7 @@ Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
     double ss = 0.0;
     for (std::int64_t i = 0; i < dim; ++i) ss += static_cast<double>(row[i]) * row[i];
     const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(dim) + eps));
-    for (std::int64_t i = 0; i < dim; ++i) row[i] = row[i] * inv * (1.0f + w[i]);
+    for (std::int64_t i = 0; i < dim; ++i) row[i] = row[i] * inv * w[i];  // the engine applies the stored scale as-is
   };
   const auto rope = [&](float* vec, double pos) {
     for (std::int64_t i = 0; i < 32; ++i) {
@@ -1505,6 +1526,7 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::QwenGdnHeads: return run_qwen_gdn_heads(p, o);
     case OpKind::QwenAttnPrep: return run_qwen_attn_prep(p, o);
     case OpKind::QwenAttnCore: return run_qwen_attn_core(p, o);
+    case OpKind::F32Gemm: return run_f32_gemm(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
     case OpKind::DequantW4a8: return run_dequant_w4a8(p, o);
     case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);

@@ -261,6 +261,7 @@ class CudaOpRunner final : public backend::OpRunner {
     if (p.kind == OpKind::QwenGdnHeads) return make_error(Errc::Unsupported, "the CUDA backend has no QWEN_GDN_HEADS kernel");
     if (p.kind == OpKind::QwenAttnPrep) return make_error(Errc::Unsupported, "the CUDA backend has no QWEN_ATTN_PREP kernel");
     if (p.kind == OpKind::QwenAttnCore) return make_error(Errc::Unsupported, "the CUDA backend has no QWEN_ATTN_CORE kernel");
+    if (p.kind == OpKind::F32Gemm) return make_error(Errc::Unsupported, "the CUDA backend has no F32_GEMM kernel");
     return {};
   }
 

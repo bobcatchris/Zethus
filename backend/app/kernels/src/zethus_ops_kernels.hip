@@ -1386,6 +1386,24 @@ ZETHUS_KERNEL void zethus_silu_mul_f32(const void* a, const void* b, void* out, 
   }
 }
 
+// ABI 1.26, F32_GEMM: the dense-weight batch matmul (the Prompt+ checkpoints' F32 ssm_alpha/ssm_beta
+// projections). One thread per output row, its weight row cache-hot across the batch.
+ZETHUS_KERNEL void zethus_f32_gemm_f32(const void* w, const void* x, void* out, uint32_t rows, uint32_t cols,
+                                       uint32_t batch) {
+  const float* wm = static_cast<const float*>(w);
+  const float* vec = static_cast<const float*>(x);
+  float* result = static_cast<float*>(out);
+  for (uint32_t r = blockIdx.x * blockDim.x + threadIdx.x; r < rows; r += gridDim.x * blockDim.x) {
+    const float* wr = wm + static_cast<uint64_t>(r) * cols;
+    for (uint32_t t = 0; t < batch; ++t) {
+      const float* xv = vec + static_cast<uint64_t>(t) * cols;
+      float sum = 0.0f;
+      for (uint32_t c = 0; c < cols; ++c) sum += wr[c] * xv[c];
+      result[static_cast<uint64_t>(t) * rows + r] = sum;
+    }
+  }
+}
+
 // ABI 1.26, the Prompt+ (Qwen3.5 GDN) fused stage kernels. blockDim is 256 for all four.
 
 // One block sums over a pair of head rows (lane = row element), then broadcasts the full-row value.
@@ -1447,9 +1465,9 @@ ZETHUS_KERNEL void zethus_qwen_gdn_conv_f32(void* qkv, const void* conv_w, void*
 // QWEN_GDN_HEADS: one block per value head. Each thread holds half a state row (dim/2 = 64 floats) in
 // registers across the whole T scan: the row's mem and read are a two-thread shuffle, so the recurrent
 // state crosses the bus exactly once per call.
-ZETHUS_KERNEL void zethus_qwen_gdn_heads_f32(const void* qkv, const void* z, const void* ab, const void* ssm,
-                                             const void* ssn, void* rec, void* out, uint32_t t_rows, uint32_t heads,
-                                             uint32_t dim, float eps) {
+ZETHUS_KERNEL void zethus_qwen_gdn_heads_f32(const void* qkv, const void* z, const void* a_in, const void* b_in,
+                                             const void* ssm, const void* ssn, void* rec, void* out, uint32_t t_rows,
+                                             uint32_t heads, uint32_t dim, float eps) {
   __shared__ float s_q[128], s_k[128], s_v[128], s_o[128];
   __shared__ float s_g, s_beta;
   const uint32_t h = blockIdx.x;
@@ -1472,9 +1490,9 @@ ZETHUS_KERNEL void zethus_qwen_gdn_heads_f32(const void* qkv, const void* z, con
       s_v[threadIdx.x] = qkv_t[qk * 2u + th * dim + threadIdx.x];
     }
     if (threadIdx.x == 0) {
-      const float* ab_t = static_cast<const float*>(ab) + static_cast<uint64_t>(t) * heads * 2u;
       const float* ssm_f = static_cast<const float*>(ssm);
-      const float a = ab_t[th], b = ab_t[heads + th];
+      const float a = static_cast<const float*>(a_in)[static_cast<uint64_t>(t) * heads + th];
+      const float b = static_cast<const float*>(b_in)[static_cast<uint64_t>(t) * heads + th];
       const float sp = a + ssm_f[heads + th];
       const float soft = sp > 20.0f ? sp : log1pf(expf(sp));
       s_g = expf(ssm_f[th] * soft);
@@ -1543,7 +1561,7 @@ ZETHUS_KERNEL void zethus_qwen_attn_prep_f32(void* qg, void* k, const void* v, c
   const float x = row[tid];
   const float ss = qwen_block_sum(x * x, scratch, 256);
   __syncthreads();
-  const float normed = x * (1.0f / sqrtf(ss / static_cast<float>(dim) + eps)) * (1.0f + w[tid]);
+  const float normed = x * (1.0f / sqrtf(ss / static_cast<float>(dim) + eps)) * w[tid];  // the checkpoint stores final scales
   row[tid] = normed;
   __syncthreads();
   // partial RoPE over the first 64 dims; only lanes under 32 on each side of a pair move, and the pair

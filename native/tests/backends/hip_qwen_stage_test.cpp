@@ -184,25 +184,29 @@ ZT_TEST(hip_qwen_stage, gdn_conv_matches_the_host) {
 ZT_TEST(hip_qwen_stage, gdn_heads_matches_the_host) {
   XorShift rng{991};
   const std::size_t qkv_n = static_cast<std::size_t>(kT * kChannels), zz = static_cast<std::size_t>(kT * kHeads * kDim);
-  std::vector<float> qkv(qkv_n), z(zz), ab(static_cast<std::size_t>(kT * kHeads * 2)), ssm(kHeads * 2), ssn(kDim);
+  std::vector<float> qkv(qkv_n), z(zz), ab(static_cast<std::size_t>(kT * kHeads * 2)), a(static_cast<std::size_t>(kT * kHeads)), b(a.size()), ssm(kHeads * 2), ssn(kDim);
   std::vector<float> rec(static_cast<std::size_t>(kHeads * kDim * kDim));
   for (auto& v : qkv) v = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 1000.0f;
   for (auto& v : z) v = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
-  for (auto& v : ab) v = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (std::size_t i = 0; i < ab.size(); ++i) { ab[i] = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f; }
+  for (std::int64_t t = 0; t < kT; ++t)
+    for (std::int64_t h = 0; h < kHeads; ++h) { a[static_cast<std::size_t>(t * kHeads + h)] = ab[static_cast<std::size_t>(t * kHeads * 2 + h)]; b[static_cast<std::size_t>(t * kHeads + h)] = ab[static_cast<std::size_t>(t * kHeads * 2 + kHeads + h)]; }
   for (auto& v : ssm) v = (static_cast<float>(rng.next() % 4001u) - 3600.0f) / 1000.0f;  // ssm_a is negative-ish
   for (auto& v : ssn) v = (static_cast<float>(rng.next() % 601u) + 700.0f) / 500.0f;      // final scales ~1
   for (auto& v : rec) v = (static_cast<float>(rng.next() % 201u) - 100.0f) / 500.0f;
   const auto d = qwen_desc(ZETHUS_OP_QWEN_GDN_HEADS, kT, 0, kHeads, kDim, 1e-5);
   std::vector<float> out_h(zz), rec_h = rec, qkv_c = qkv;
-  host_run(d, {qkv_c.data(), z.data(), ab.data(), ssm.data(), ssn.data(), rec_h.data(), out_h.data()});
+  host_run(d, {qkv_c.data(), z.data(), a.data(), b.data(), ssm.data(), ssn.data(), rec_h.data(), out_h.data()});
 
   Arena ar;
   ar.fill(ar.add(qkv_n * 4), qkv);
   const std::size_t i_qkv = ar.off.size() - 1;
   ar.fill(ar.add(zz * 4), z);
   const std::size_t i_z = ar.off.size() - 1;
-  ar.fill(ar.add(ab.size() * 4), ab);
+  ar.fill(ar.add(a.size() * 4), a);
   const std::size_t i_ab = ar.off.size() - 1;
+  ar.fill(ar.add(b.size() * 4), b);
+  const std::size_t i_b = ar.off.size() - 1;
   ar.fill(ar.add(ssm.size() * 4), ssm);
   const std::size_t i_ssm = ar.off.size() - 1;
   ar.fill(ar.add(ssn.size() * 4), ssn);
@@ -212,8 +216,8 @@ ZT_TEST(hip_qwen_stage, gdn_heads_matches_the_host) {
   ar.add(zz * 4);
   const std::size_t i_out = ar.off.size() - 1;
   ar.upload_all();
-  const BufferRef ops[] = {{&ar.buf, ar.off[i_qkv]}, {&ar.buf, ar.off[i_z]},  {&ar.buf, ar.off[i_ab]}, {&ar.buf, ar.off[i_ssm]},
-                           {&ar.buf, ar.off[i_ssn]}, {&ar.buf, ar.off[i_rec]}, {&ar.buf, ar.off[i_out]}};
+  const BufferRef ops[] = {{&ar.buf, ar.off[i_qkv]}, {&ar.buf, ar.off[i_z]},  {&ar.buf, ar.off[i_ab]}, {&ar.buf, ar.off[i_b]},
+                           {&ar.buf, ar.off[i_ssm]}, {&ar.buf, ar.off[i_ssn]}, {&ar.buf, ar.off[i_rec]}, {&ar.buf, ar.off[i_out]}};
   ZT_REQUIRE_OK(device().ctx.op(d, ops));
   ZT_REQUIRE_OK(device().ctx.synchronize());
   const auto got = ar.read(i_out, zz);
@@ -304,8 +308,10 @@ ZT_TEST(hip_qwen_stage, what_one_layer_costs) {
   const std::size_t i_qkv = ar.off.size() - 1;
   ar.add(T * heads * dim * 4);
   const std::size_t i_z = ar.off.size() - 1;
-  ar.add(T * heads * 2 * 4);
-  const std::size_t i_ab = ar.off.size() - 1;
+  ar.add(T * heads * 4);  // a
+  const std::size_t i_a = ar.off.size() - 1;
+  ar.add(T * heads * 4);  // b
+  const std::size_t i_b = ar.off.size() - 1;
   ar.add(heads * 2 * 4);
   ar.add(dim * 4);
   ar.add(heads * dim * dim * 4);
@@ -315,8 +321,8 @@ ZT_TEST(hip_qwen_stage, what_one_layer_costs) {
   std::vector<std::byte> fill(ar.host.size(), std::byte{0x3C});
   for (std::size_t i = 0; i < ar.host.size(); ++i) ar.host[i] = static_cast<std::byte>((rng.next() >> 13) & 0x3C);
   ar.upload_all();
-  const BufferRef ops[] = {{&ar.buf, ar.off[i_qkv]}, {&ar.buf, ar.off[i_z]},  {&ar.buf, ar.off[i_ab]}, {&ar.buf, 0},
-                           {&ar.buf, 0},             {&ar.buf, ar.off[i_rec]}, {&ar.buf, ar.off[i_out]}};
+  const BufferRef ops[] = {{&ar.buf, ar.off[i_qkv]}, {&ar.buf, ar.off[i_z]}, {&ar.buf, ar.off[i_a]}, {&ar.buf, ar.off[i_b]},
+                           {&ar.buf, 0},             {&ar.buf, 0},           {&ar.buf, ar.off[i_rec]}, {&ar.buf, ar.off[i_out]}};
   const auto d = qwen_desc(ZETHUS_OP_QWEN_GDN_HEADS, T, 0, heads, dim, 1e-5);
   for (int i = 0; i < 2; ++i) ZT_REQUIRE_OK(device().ctx.op(d, ops));
   ZT_REQUIRE_OK(device().ctx.synchronize());
@@ -361,7 +367,9 @@ ZT_TEST(hip_qwen_stage, probe_gdn_heads_state_only) {
   for (std::size_t c = 2048; c < 4096; ++c) qkv[c] = 0.25f;   // k rows nonzero so delta and mem are exercised
   for (std::size_t c = 4096; c < 8192; ++c) qkv[c] = 0.5f;    // v rows nonzero
   std::vector<float> z(static_cast<std::size_t>(T * kHeads * kDim));
-  std::vector<float> ab(static_cast<std::size_t>(T * kHeads * 2)), ssm(kHeads * 2), ssn(kDim);
+  std::vector<float> ab(static_cast<std::size_t>(T * kHeads * 2)), a(static_cast<std::size_t>(T * kHeads)), b(a.size()), ssm(kHeads * 2), ssn(kDim);
+  std::fill(a.begin(), a.end(), 0.1f);
+  std::fill(b.begin(), b.end(), 0.1f);
   std::vector<float> rec(static_cast<std::size_t>(kHeads * kDim * kDim), 0.5f);
   for (auto& x : z) x = 1.0f;
   for (auto& x : ab) x = 0.1f;
@@ -369,9 +377,9 @@ ZT_TEST(hip_qwen_stage, probe_gdn_heads_state_only) {
   for (auto& x : ssn) x = 1.0f;
   std::vector<float> out_h(static_cast<std::size_t>(T * kHeads * kDim)), rec_h = rec;
   const auto d = qwen_desc(ZETHUS_OP_QWEN_GDN_HEADS, T, 0, kHeads, kDim, 1e-5);
-  host_run(d, {qkv.data(), z.data(), ab.data(), ssm.data(), ssn.data(), rec_h.data(), out_h.data()});
+  host_run(d, {qkv.data(), z.data(), a.data(), b.data(), ssm.data(), ssn.data(), rec_h.data(), out_h.data()});
   std::vector<float> out_h2(static_cast<std::size_t>(T * kHeads * kDim)), rec_h2 = rec;
-  host_run(d, {qkv.data(), z.data(), ab.data(), ssm.data(), ssn.data(), rec_h2.data(), out_h2.data()});
+  host_run(d, {qkv.data(), z.data(), a.data(), b.data(), ssm.data(), ssn.data(), rec_h2.data(), out_h2.data()});
   const float sp = 0.1f + (-0.5f);
   const float g = std::exp(-0.5f * std::log1p(std::exp(sp)));
   {  // head 0: S ends g*S0 + k*beta*(v - dim*g*S0*k), all constants: -1.1723
@@ -382,14 +390,16 @@ ZT_TEST(hip_qwen_stage, probe_gdn_heads_state_only) {
   Arena ar;
   const std::size_t a1 = ar.add(qkv.size() * 4); ar.fill(a1, qkv);
   const std::size_t a2 = ar.add(z.size() * 4); ar.fill(a2, z);
-  const std::size_t a3 = ar.add(ab.size() * 4); ar.fill(a3, ab);
+  const std::size_t a3 = ar.add(ab.size() * 4); ar.fill(a3, ab);  // (kept: a3 unused for heads; a/b go below)
+  const std::size_t a3b = ar.add(a.size() * 4); ar.fill(a3b, a);
+  const std::size_t a3c = ar.add(b.size() * 4); ar.fill(a3c, b);
   const std::size_t a4 = ar.add(ssm.size() * 4); ar.fill(a4, ssm);
   const std::size_t a5 = ar.add(ssn.size() * 4); ar.fill(a5, ssn);
   const std::size_t a6 = ar.add(rec.size() * 4); ar.fill(a6, rec);
   const std::size_t a7 = ar.add(out_h.size() * 4);
   ar.upload_all();
-  const BufferRef ops[] = {{&ar.buf, ar.off[a1]}, {&ar.buf, ar.off[a2]}, {&ar.buf, ar.off[a3]}, {&ar.buf, ar.off[a4]},
-                           {&ar.buf, ar.off[a5]}, {&ar.buf, ar.off[a6]}, {&ar.buf, ar.off[a7]}};
+  const BufferRef ops[] = {{&ar.buf, ar.off[a1]}, {&ar.buf, ar.off[a2]}, {&ar.buf, ar.off[a3b]}, {&ar.buf, ar.off[a3c]},
+                           {&ar.buf, ar.off[a4]}, {&ar.buf, ar.off[a5]}, {&ar.buf, ar.off[a6]}, {&ar.buf, ar.off[a7]}};
   ZT_REQUIRE_OK(device().ctx.op(d, ops));
   ZT_REQUIRE_OK(device().ctx.synchronize());
   const auto got_rec = ar.read(a6, rec.size());
