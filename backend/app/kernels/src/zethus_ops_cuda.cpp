@@ -254,6 +254,9 @@ class CudaOpRunner final : public backend::OpRunner {
     if (!planned) return std::move(planned).take_error();
     if (p.kind == OpKind::Q4KGemv) return make_error(Errc::Unsupported, "the CUDA backend has no Q4_K_GEMV kernel");
     if (p.kind == OpKind::Q6KGemv) return make_error(Errc::Unsupported, "the CUDA backend has no Q6_K_GEMV kernel");
+    if (p.kind == OpKind::Q4KGemm) return make_error(Errc::Unsupported, "the CUDA backend has no Q4_K_GEMM kernel");
+    if (p.kind == OpKind::Q6KGemm) return make_error(Errc::Unsupported, "the CUDA backend has no Q6_K_GEMM kernel");
+    if (p.kind == OpKind::SiluMul) return make_error(Errc::Unsupported, "the CUDA backend has no SILU_MUL kernel");
     return {};
   }
 

@@ -1297,6 +1297,95 @@ ZETHUS_KERNEL void zethus_q6_k_gemv_f32(const void* blocks, const void* x, void*
   }
 }
 
+// ABI 1.26, Q4_K_GEMM / Q6_K_GEMM: the 1.24/1.25 matvec bodies over a batch of `batch` activation
+// rows (x row-major [batch, cols], out row-major [batch, rows]). One thread owns one output row and
+// walks its packed block row once per batch position, so the row's 144- or 210-byte blocks stay in the
+// thread's cache across the batch; the accumulation is float32 and its order is this kernel's.
+ZETHUS_KERNEL void zethus_q4_k_gemm_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols, uint32_t batch) {
+  const uint8_t* source = static_cast<const uint8_t*>(blocks);
+  const float* vec = static_cast<const float*>(x);
+  float* result = static_cast<float*>(out);
+  const uint32_t blocks_per_row = cols / 256u;
+  const uint64_t row_bytes = static_cast<uint64_t>(blocks_per_row) * 144u;
+  for (uint32_t r = blockIdx.x * blockDim.x + threadIdx.x; r < rows; r += gridDim.x * blockDim.x) {
+    const uint8_t* row = source + static_cast<uint64_t>(r) * row_bytes;
+    for (uint32_t t = 0; t < batch; ++t) {
+      const float* xv = vec + static_cast<uint64_t>(t) * cols;
+      float sum = 0.0f;
+      for (uint32_t b = 0; b < blocks_per_row; ++b) {
+        const uint8_t* block = row + static_cast<uint64_t>(b) * 144u;
+        const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[0]) | (static_cast<uint16_t>(block[1]) << 8));
+        const float mn = q6k_f16_to_f32(static_cast<uint16_t>(block[2]) | (static_cast<uint16_t>(block[3]) << 8));
+        const uint8_t* scales = block + 4;
+        for (uint32_t j = 0; j < 4; ++j) {
+          // Super-block j of this block: 64 weights, 32 nibble bytes at offset 16 + 32*j.
+          const uint8_t* q = block + 16 + j * 32u;
+          uint32_t sc, m;
+          q4k_get_scale_min(static_cast<int>(2 * j), scales, sc, m);
+          const float d1 = d * static_cast<float>(sc);
+          const float m1 = mn * static_cast<float>(m);
+          q4k_get_scale_min(static_cast<int>(2 * j + 1), scales, sc, m);
+          const float d2 = d * static_cast<float>(sc);
+          const float m2 = mn * static_cast<float>(m);
+          const uint32_t base = b * 256u + j * 64u;
+          for (uint32_t l = 0; l < 32; ++l) {
+            sum += (d1 * static_cast<float>(q[l] & 0x0fu) - m1) * xv[base + l];
+            sum += (d2 * static_cast<float>(q[l] >> 4) - m2) * xv[base + 32u + l];
+          }
+        }
+      }
+      result[static_cast<uint64_t>(t) * rows + r] = sum;
+    }
+  }
+}
+
+ZETHUS_KERNEL void zethus_q6_k_gemm_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols, uint32_t batch) {
+  const uint8_t* source = static_cast<const uint8_t*>(blocks);
+  const float* vec = static_cast<const float*>(x);
+  float* result = static_cast<float*>(out);
+  const uint32_t blocks_per_row = cols / 256u;
+  const uint64_t row_bytes = static_cast<uint64_t>(blocks_per_row) * 210u;
+  for (uint32_t r = blockIdx.x * blockDim.x + threadIdx.x; r < rows; r += gridDim.x * blockDim.x) {
+    const uint8_t* row = source + static_cast<uint64_t>(r) * row_bytes;
+    for (uint32_t t = 0; t < batch; ++t) {
+      const float* xv = vec + static_cast<uint64_t>(t) * cols;
+      float sum = 0.0f;
+      for (uint32_t b = 0; b < blocks_per_row; ++b) {
+        const uint8_t* block = row + static_cast<uint64_t>(b) * 210u;
+        const float d = q6k_f16_to_f32(static_cast<uint16_t>(block[208]) | (static_cast<uint16_t>(block[209]) << 8));
+        for (uint32_t half = 0; half < 2u; ++half) {
+          for (uint32_t section = 0; section < 4u; ++section) {
+            const uint32_t base = b * 256u + half * 128u + section * 32u;
+            const uint32_t scale_at = 192u + half * 8u + section * 2u;
+            for (uint32_t l = 0; l < 32u; ++l) {
+              const uint8_t ql_byte = block[half * 64u + l + ((section & 1u) != 0u ? 32u : 0u)];
+              const uint32_t nibble = section >= 2u ? (ql_byte >> 4) : (ql_byte & 0x0fu);
+              const uint32_t high = (block[128u + half * 32u + l] >> (section * 2u)) & 0x03u;
+              const int32_t q = static_cast<int32_t>(nibble | (high << 4));
+              const float sc = static_cast<float>(static_cast<int8_t>(block[scale_at + (l >> 4u)]));
+              sum += (d * sc) * static_cast<float>(q - 32) * xv[base + l];
+            }
+          }
+        }
+      }
+      result[static_cast<uint64_t>(t) * rows + r] = sum;
+    }
+  }
+}
+
+// ABI 1.26, SILU_MUL: (a * sigmoid(a)) * b elementwise, the reciprocal, the add and both products
+// separate float32 rounds (the compiler keeps them un-fused as written); out may alias a.
+ZETHUS_KERNEL void zethus_silu_mul_f32(const void* a, const void* b, void* out, uint32_t elements) {
+  const float* g_in = static_cast<const float*>(a);
+  const float* u_in = static_cast<const float*>(b);
+  float* result = static_cast<float*>(out);
+  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < elements; i += gridDim.x * blockDim.x) {
+    const float g = g_in[i];
+    const float s = 1.0f / (1.0f + expf(-g));
+    result[i] = (g * s) * u_in[i];
+  }
+}
+
 // ABI 1.17 / Z-278: DEQUANT_W4 entry points (float32 scales, result F32 or BF16)
 #define ZETHUS_DEQUANT_W4(A, an)                                                                                    \
   ZETHUS_KERNEL void zethus_dequant_w4_##an##_f32(const void* q4, const void* scales, void* out,                    \

@@ -71,6 +71,7 @@ static_assert(ZETHUS_ROWNORM_RMS == (1u << 0) && ZETHUS_ROWNORM_WEIGHT == (1u <<
                   ZETHUS_ROWNORM_L2_CLAMP == (1u << 6) && ZETHUS_HEAD_ROPE_NORM == (1u << 0) && ZETHUS_CONVERT_AFFINE == (1u << 0),
               "zethus_ops_kernels.hip mirrors these flag values");
 static_assert(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_FINITE_ROWS == 37, "ABI 1.22 sampler operation codes (renumbered in the merge: 32-35 went to the NVFP4/W4A8 series)");
+static_assert(ZETHUS_OP_Q4_K_GEMM == 40 && ZETHUS_OP_Q6_K_GEMM == 41 && ZETHUS_OP_SILU_MUL == 42, "ABI 1.26 Prompt+ batch codes (zethus_ops_kernels.hip names these kernels)");
 
 // ... and VSA_SELECT's limits (kSelectMaxRegions and kSelectMaxTiles there: the regions of its table and the tiles whose keys fit its LDS).
 static_assert(ZETHUS_VSA_SELECT_MAX_REGIONS == 8u && ZETHUS_VSA_SELECT_MAX_TILES == 1024u, "zethus_ops_kernels.hip mirrors these limits");
@@ -129,6 +130,9 @@ std::string kernel_name(const OpProblem& p) {
     case OpKind::DequantQ6K: return strf("zethus_dequant_q6_k_%s_f32", activation);    // ABI 1.15: the scales are inside the blocks, the result `activation`
     case OpKind::Q4KGemv: return "zethus_q4_k_gemv_f32";  // ABI 1.24: packed Q4_K blocks, F32 vector and result
     case OpKind::Q6KGemv: return "zethus_q6_k_gemv_f32";  // ABI 1.25: packed Q6_K blocks (the Prompt+ head), F32 vector and result
+    case OpKind::Q4KGemm: return "zethus_q4_k_gemm_f32";  // ABI 1.26: the matvec body over a batch of F32 rows (heads)
+    case OpKind::Q6KGemm: return "zethus_q6_k_gemm_f32";  // ABI 1.26: the same over the 210-byte Q6_K blocks
+    case OpKind::SiluMul: return "zethus_silu_mul_f32";   // ABI 1.26: (a * sigmoid(a)) * b, F32 elementwise
     case OpKind::DequantNvfp4: return strf("zethus_dequant_nvfp4_%s_f32", activation);  // ABI 1.18: bytes in, the result `activation`
     case OpKind::DequantW4a8: return "zethus_dequant_w4a8";  // ABI 1.20: bytes and floats in, int8 out: no activation type in the name
     case OpKind::DequantAcc: return strf("zethus_dequant_acc_%s_f32", activation);    // ABI 1.9: the scales are F32, the result `activation`
@@ -181,6 +185,12 @@ class HipOpRunner final : public backend::OpRunner {
     }
     if (p.kind == OpKind::Q6KGemv && p.dtype != DType::F32) {  // ABI 1.25: the same one kernel shape as Q4_K_GEMV
       return make_error(Errc::Unsupported, "Q6_K_GEMV's HIP kernel reads and writes F32");
+    }
+    if ((p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm) && p.dtype != DType::F32) {  // ABI 1.26: the batch kernels are F32
+      return make_error(Errc::Unsupported, "the Q4_K/Q6_K_GEMM HIP kernels read and write F32");
+    }
+    if (p.kind == OpKind::SiluMul && p.dtype != DType::F32) {  // ABI 1.26
+      return make_error(Errc::Unsupported, "SILU_MUL's HIP kernel reads and writes F32");
     }
     return {};
   }
@@ -365,6 +375,15 @@ class HipOpRunner final : public backend::OpRunner {
         // blocks, x, out: one thread per output row, as for Q4_K_GEMV (ABI 1.25)
         return enqueue(ctx, function.value(), blocks_for(rows), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
                        o.ptr[2], rows, cols);
+      case OpKind::Q4KGemm:
+      case OpKind::Q6KGemm:
+        // blocks, x, out, rows, cols, batch: one thread per output row, its batch loop keeping the row's blocks cache-hot (ABI 1.26)
+        return enqueue(ctx, function.value(), blocks_for(rows), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
+                       o.ptr[2], rows, cols, static_cast<uint32_t>(p.heads));
+      case OpKind::SiluMul:
+        // a, b, out, elements: grid-stride elementwise (ABI 1.26)
+        return enqueue(ctx, function.value(), blocks_for(elements), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
+                       o.ptr[2], elements);
       case OpKind::DequantNvfp4:
         // packed, scales, out, and the tensor scale: a thread takes four outputs when the result's address allows a quad store, one otherwise (the
         // kernel's grid-stride loop covers the rest either way)

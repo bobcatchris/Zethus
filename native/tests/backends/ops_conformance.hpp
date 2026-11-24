@@ -2556,9 +2556,9 @@ inline void op_check_rules(Fixture& f) {
     expect_check(f, d, kUnsupportedStatus, "an unknown kind", "kind");
     // 1.4 assigned 17 and 18 (the attention operations) and left 19, which 1.8 gave to SCATTER_GATED; 1.5 assigned 20 to 22, 1.6 took 24
     // and left 23, which 1.7 gave to TILE_SCORES; 1.9 took 25 and 26, 1.11 took 27, 1.12 took 28, 1.13 took 29, 1.14 took 30, 1.15 took 31,
-    // 1.18 took 32, 1.19 took 33 and 34, 1.20 took 35, 1.22 took 36 and 37, 1.24 took 38, and 1.25 took 39. Nothing above 39 is
-    // assigned, so the first kind nothing owns is 40.
-    d.kind = ZETHUS_OP_Q6_K_GEMV + 1;
+    // 1.18 took 32, 1.19 took 33 and 34, 1.20 took 35, 1.22 took 36 and 37, 1.24 took 38, 1.25 took 39, and 1.26 took 40 to 42. Nothing
+    // above 42 is assigned, so the first kind nothing owns is 43.
+    d.kind = ZETHUS_OP_SILU_MUL + 1;
     expect_check(f, d, kUnsupportedStatus, "the kind past the last assigned one", "kind");
     d.kind = ZETHUS_OP_FINITE_ROWS + 1000;
     expect_check(f, d, kUnsupportedStatus, "a kind far past the last assigned one", "kind");
@@ -2884,6 +2884,8 @@ static_assert(ZETHUS_OP_DIV_ROWS == 36 && ZETHUS_OP_FINITE_ROWS == 37);
 static_assert(ZETHUS_OP_Q4_K_GEMV == 38 && ZETHUS_OP_Q4_K_GEMV == ZETHUS_OP_FINITE_ROWS + 1);
 // ABI 1.25: the fused matvec over a GGUF Q6_K weight (the Prompt+ output head) is the kind after Q4_K_GEMV.
 static_assert(ZETHUS_OP_Q6_K_GEMV == 39 && ZETHUS_OP_Q6_K_GEMV == ZETHUS_OP_Q4_K_GEMV + 1);
+// ABI 1.26: the Prompt+ batch matvecs (heads is the batch of vectors) and the MLP's SILU_MUL follow.
+static_assert(ZETHUS_OP_Q4_K_GEMM == 40 && ZETHUS_OP_Q6_K_GEMM == 41 && ZETHUS_OP_SILU_MUL == 42 && ZETHUS_OP_SILU_MUL == ZETHUS_OP_Q6_K_GEMV + 3);
 
 inline void op_div_rows(Fixture& f) {
   const float tiny = std::numeric_limits<float>::denorm_min();

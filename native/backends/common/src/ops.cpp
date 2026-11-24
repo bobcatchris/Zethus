@@ -76,6 +76,9 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::DequantQ6K: return false;  // ABI 1.15: the Q6_K blocks carry their own scales, so no tensor is an aux one
     case OpKind::Q4KGemv: return false;      // ABI 1.24: the Q4_K blocks carry their own scales
     case OpKind::Q6KGemv: return false;       // ABI 1.25: the Q6_K blocks carry their own scale
+    case OpKind::Q4KGemm:                     // ABI 1.26: the same blocks, a batch of vectors (heads is the batch)
+    case OpKind::Q6KGemm: return false;       // ABI 1.26: the same, over the 210-byte Q6_K blocks
+    case OpKind::SiluMul: return false;       // ABI 1.26: three plain F32 tensors, no tables
     case OpKind::DequantNvfp4: return false;  // ABI 1.18: the block scales are bytes of their own, the tensor scale is the descriptor's
     case OpKind::QuantNvfp4:                  // ABI 1.19: the scales are bytes of their own, alpha is F32 by definition
     case OpKind::GemmNvfp4: return false;
@@ -517,6 +520,9 @@ const char* op_kind_name(OpKind kind) noexcept {
     case OpKind::DequantQ6K: return "DEQUANT_Q6_K";
     case OpKind::Q4KGemv: return "Q4_K_GEMV";
     case OpKind::Q6KGemv: return "Q6_K_GEMV";
+    case OpKind::Q4KGemm: return "Q4_K_GEMM";
+    case OpKind::Q6KGemm: return "Q6_K_GEMM";
+    case OpKind::SiluMul: return "SILU_MUL";
     case OpKind::DequantNvfp4: return "DEQUANT_NVFP4";
     case OpKind::QuantNvfp4: return "QUANT_NVFP4";
     case OpKind::GemmNvfp4: return "GEMM_NVFP4";
@@ -547,9 +553,10 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // 19, the hole between the two attention kinds and 1.5, is SCATTER_GATED since 1.8; 23, which 1.6 left free, is TILE_SCORES since
   // 1.7; 25 and 26 are ROTATE_QUANT_INT8 and DEQUANT_ACC since 1.9, 27 is HEAD_ROPE since 1.11, 28 SWIGLU_ACC since 1.12, 29 VSA_SELECT
   // since 1.13, 30 CONVERT_ROWS since 1.14, 31 DEQUANT_Q6_K since 1.15, 32 DEQUANT_NVFP4 since 1.18, 33 QUANT_NVFP4 and 34 GEMM_NVFP4 since
-  // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, 38 Q4_K_GEMV since 1.24, and 39 Q6_K_GEMV since 1.25.
-  // Nothing above 39 is assigned.
-  if (desc->kind > ZETHUS_OP_Q6_K_GEMV) {
+  // 1.19, 35 DEQUANT_W4A8 since 1.20, 36 DIV_ROWS / 37 FINITE_ROWS since 1.22, 38 Q4_K_GEMV since 1.24, 39 Q6_K_GEMV since 1.25, and
+  // 40 Q4_K_GEMM / 41 Q6_K_GEMM / 42 SILU_MUL since 1.26.
+  // Nothing above 42 is assigned.
+  if (desc->kind > ZETHUS_OP_SILU_MUL) {
     return make_error(Errc::Unsupported, strf("op: kind %d is not an operation this backend knows", static_cast<int>(desc->kind)));
   }
 
@@ -632,6 +639,16 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // Q6_K_GEMV (ABI 1.25): the same fused matvec over the 210-byte Q6_K blocks, and the same two result types.
   if (p.kind == OpKind::Q6KGemv && p.dtype != DType::F32 && p.dtype != DType::BF16) {
     return make_error(Errc::Unsupported, strf("op: Q6_K_GEMV reads and writes F32 or BF16; %s is not something its kernels produce",
+                                              dtype_name(p.dtype)));
+  }
+  // Q4_K_GEMM / Q6_K_GEMM (ABI 1.26): the batch matvecs are written F32 only (the Prompt+ stage carries F32 activations).
+  if ((p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm) && p.dtype != DType::F32) {
+    return make_error(Errc::Unsupported, strf("op: %s reads and writes F32; %s is not something its kernels produce",
+                                              kind_name, dtype_name(p.dtype)));
+  }
+  // SILU_MUL (ABI 1.26): three F32 tensors; the host reference holds the products to the bit.
+  if (p.kind == OpKind::SiluMul && p.dtype != DType::F32) {
+    return make_error(Errc::Unsupported, strf("op: SILU_MUL reads and writes F32; %s is not something its kernels produce",
                                               dtype_name(p.dtype)));
   }
   // DEQUANT_NVFP4 (ABI 1.18): the block scales are bytes in the tiles the header gives, and a result in F32, BF16 or F16. A well formed
@@ -743,6 +760,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   const bool tile_scores = p.kind == OpKind::TileScores;
   const bool head_rope = p.kind == OpKind::HeadRope;  // cols is the number of rotated pairs
   const bool vsa_select = p.kind == OpKind::VsaSelect;  // heads, cols (the tiles) and veda_video_tiles: no rows, no head width
+  // Q4_K_GEMM / Q6_K_GEMM (ABI 1.26) keep the batch of vectors in heads, as GEMM_NVFP4 keeps N there.
+  const bool batch_gemv = p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm;
   const bool rows_used = !geometry_op && p.kind != OpKind::TripPool && !tile_scores && !vsa_select;
   const struct {
     const char* name;
@@ -750,7 +769,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
     bool used;
   } extents[] = {{"rows", desc->rows, rows_used},
                  {"cols", desc->cols, (!heads_op && !geometry_op) || tile_scores || head_rope || vsa_select},
-                 {"heads", desc->heads, heads_op || p.kind == OpKind::GemmNvfp4},  // GEMM_NVFP4 keeps N in heads (ABI 1.19)
+                 {"heads", desc->heads, heads_op || p.kind == OpKind::GemmNvfp4 || batch_gemv},  // GEMM_NVFP4 keeps N in heads (ABI 1.19), the batch GEMMs the batch (ABI 1.26)
                  {"head_dim", desc->head_dim, heads_op && !vsa_select}};
   for (const auto& e : extents) {
     if (e.used && e.value < 1) {
@@ -780,7 +799,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
 
   // DEQUANT_Q6_K (ABI 1.15) decodes whole 256-weight blocks: a width that is not a whole number of blocks is malformed.
-  if ((p.kind == OpKind::DequantQ6K || p.kind == OpKind::Q4KGemv || p.kind == OpKind::Q6KGemv) && p.cols % 256 != 0) {
+  if ((p.kind == OpKind::DequantQ6K || p.kind == OpKind::Q4KGemv || p.kind == OpKind::Q6KGemv || p.kind == OpKind::Q4KGemm ||
+       p.kind == OpKind::Q6KGemm) && p.cols % 256 != 0) {
     return invalid(strf("op: %s decodes whole blocks of 256 columns; cols %lld is not a multiple of 256",
                         op_kind_name(p.kind), static_cast<long long>(p.cols)));
   }
@@ -1161,6 +1181,27 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 210}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("x", p.dtype, {cols}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("out", p.dtype, {rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Q4KGemm: {
+      // the packed 144-byte blocks, the batch of input vectors (heads of them) and the batch of results (ABI 1.26)
+      if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 144}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x", DType::F32, {heads, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", DType::F32, {heads, rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::Q6KGemm: {
+      // the packed 210-byte blocks, the batch of input vectors and the batch of results (ABI 1.26)
+      if (Status s = add(buffer("blocks", DType::U8, {rows, (cols / 256) * 210}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("x", DType::F32, {heads, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", DType::F32, {heads, rows}, true, -1)); !s.ok()) return std::move(s).take_error();
+      break;
+    }
+    case OpKind::SiluMul: {
+      // the gate branch, the up branch and the result, which may land on the gate branch (ABI 1.26)
+      if (Status s = add(buffer("a", DType::F32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("b", DType::F32, {rows, cols}, false, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("out", DType::F32, {rows, cols}, true, 0)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::DequantNvfp4: {

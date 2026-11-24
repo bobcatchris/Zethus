@@ -10,7 +10,7 @@
 #define ZT_ABI_ASSERT(cond) _Static_assert(cond, #cond)
 
 ZT_ABI_ASSERT(sizeof(void*) == 8);
-ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 25u);
+ZT_ABI_ASSERT(ZETHUS_ABI_VERSION_MAJOR == 1u && ZETHUS_ABI_VERSION_MINOR == 26u);
 
 ZT_ABI_ASSERT(sizeof(zethus_error) == 320);
 ZT_ABI_ASSERT(offsetof(zethus_error, status) == 4);
@@ -239,6 +239,13 @@ ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 /* ---- 1.25 additions: Q6_K_GEMV is the kind after Q4_K_GEMV; the same fused device matvec over the 210-byte blocks of a GGUF Q6_K
    weight (the Prompt+ output head). No table append or layout change ---- */
 ZT_ABI_ASSERT(ZETHUS_OP_Q6_K_GEMV == 39 && ZETHUS_OP_Q6_K_GEMV == ZETHUS_OP_Q4_K_GEMV + 1);
+ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the function table did not change */
+ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
+
+/* ---- 1.26 additions: Q4_K_GEMM / Q6_K_GEMM are the matvec kinds over a batch of vectors (the batch rides in heads, which the
+   1.1 layout already carries) and SILU_MUL is the MLP gate. No table append or layout change ---- */
+ZT_ABI_ASSERT(ZETHUS_OP_Q4_K_GEMM == 40 && ZETHUS_OP_Q6_K_GEMM == 41 && ZETHUS_OP_SILU_MUL == 42 &&
+              ZETHUS_OP_Q4_K_GEMM == ZETHUS_OP_Q6_K_GEMV + 1);
 ZT_ABI_ASSERT(sizeof(zethus_backend_api) == 16 + 19 * 8); /* the function table did not change */
 ZT_ABI_ASSERT(sizeof(zethus_op_desc) == ZETHUS_OP_DESC_SIZE_1_5);
 

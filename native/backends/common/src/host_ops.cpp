@@ -585,6 +585,12 @@ Status host_ops_supports(const OpProblem& p) {
   if (p.kind == OpKind::Q6KGemv) {  // Q6_K blocks, the F32/BF16 vector and one result per row
     return {};
   }
+  if (p.kind == OpKind::Q4KGemm || p.kind == OpKind::Q6KGemm) {  // ABI 1.26: the same blocks, a batch of F32 vectors (heads)
+    return {};
+  }
+  if (p.kind == OpKind::SiluMul) {  // ABI 1.26: three F32 tensors
+    return {};
+  }
   if (p.kind == OpKind::DequantNvfp4) {  // NVFP4 codes and swizzled block scales in, the result in any of the three float types (validate_op_desc checked)
     return {};
   }
@@ -817,6 +823,66 @@ Status run_q6_k_gemv(const OpProblem& p, const OpOperands& o) {
     double sum = 0.0;
     for (std::uint32_t c = 0; c < cols; ++c) sum += static_cast<double>(w[c]) * x[c];
     store(r, static_cast<float>(sum));
+  }
+  return {};
+}
+
+// Q4_K_GEMM / Q6_K_GEMM (ABI 1.26): the host reference for the batch matvec - heads is the batch of
+// activation rows; each weight row is decoded once and dotted with every activation row, accumulating
+// in double and rounding once per output (the same scheme as the matvec references, whose accumulation
+// order the device kernel need only match within that order).
+Status run_q4_k_gemm(const OpProblem& p, const OpOperands& o) {
+  const std::uint32_t rows = static_cast<std::uint32_t>(p.rows), cols = static_cast<std::uint32_t>(p.cols);
+  const std::uint32_t batch = static_cast<std::uint32_t>(p.heads);
+  const std::size_t row_bytes = static_cast<std::size_t>(cols / kQ4KBlockElements) * kQ4KBlockBytes;
+  const auto* blocks = static_cast<const std::byte*>(o.ptr[0]);
+  const auto* x = static_cast<const float*>(o.ptr[1]);
+  auto* out = static_cast<float*>(o.ptr[2]);
+  std::vector<float> w(cols);
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    Status st = dequantize_q4_k(std::span<const std::byte>(blocks + static_cast<std::size_t>(r) * row_bytes, row_bytes), w);
+    if (!st.ok()) return st;
+    for (std::uint32_t t = 0; t < batch; ++t) {
+      double sum = 0.0;
+      const float* xt = x + static_cast<std::size_t>(t) * cols;
+      for (std::uint32_t c = 0; c < cols; ++c) sum += static_cast<double>(w[c]) * xt[c];
+      out[static_cast<std::size_t>(t) * rows + r] = static_cast<float>(sum);
+    }
+  }
+  return {};
+}
+
+Status run_q6_k_gemm(const OpProblem& p, const OpOperands& o) {
+  const std::uint32_t rows = static_cast<std::uint32_t>(p.rows), cols = static_cast<std::uint32_t>(p.cols);
+  const std::uint32_t batch = static_cast<std::uint32_t>(p.heads);
+  const std::size_t row_bytes = static_cast<std::size_t>(cols / kQ6KBlockElements) * kQ6KBlockBytes;
+  const auto* blocks = static_cast<const std::byte*>(o.ptr[0]);
+  const auto* x = static_cast<const float*>(o.ptr[1]);
+  auto* out = static_cast<float*>(o.ptr[2]);
+  std::vector<float> w(cols);
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    Status st = dequantize_q6_k(std::span<const std::byte>(blocks + static_cast<std::size_t>(r) * row_bytes, row_bytes), w);
+    if (!st.ok()) return st;
+    for (std::uint32_t t = 0; t < batch; ++t) {
+      double sum = 0.0;
+      const float* xt = x + static_cast<std::size_t>(t) * cols;
+      for (std::uint32_t c = 0; c < cols; ++c) sum += static_cast<double>(w[c]) * xt[c];
+      out[static_cast<std::size_t>(t) * rows + r] = static_cast<float>(sum);
+    }
+  }
+  return {};
+}
+
+// SILU_MUL (ABI 1.26): silu(a) * b elementwise, the products separate float32 rounds (no fusion).
+Status run_silu_mul(const OpProblem& p, const OpOperands& o) {
+  const std::size_t elements = static_cast<std::size_t>(p.rows * p.cols);
+  const auto* a = static_cast<const float*>(o.ptr[0]);
+  const auto* b = static_cast<const float*>(o.ptr[1]);
+  auto* out = static_cast<float*>(o.ptr[2]);
+  for (std::size_t i = 0; i < elements; ++i) {
+    const float g = a[i];
+    const float s = 1.0f / (1.0f + std::exp(-g));
+    out[i] = (g * s) * b[i];
   }
   return {};
 }
@@ -1241,6 +1307,9 @@ Status host_op_run(const OpProblem& p, const OpOperands& o) {
     case OpKind::DequantQ6K: return run_dequant_q6_k(p, o);
     case OpKind::Q4KGemv: return run_q4_k_gemv(p, o);
     case OpKind::Q6KGemv: return run_q6_k_gemv(p, o);
+    case OpKind::Q4KGemm: return run_q4_k_gemm(p, o);
+    case OpKind::Q6KGemm: return run_q6_k_gemm(p, o);
+    case OpKind::SiluMul: return run_silu_mul(p, o);
     case OpKind::DequantNvfp4: return run_dequant_nvfp4(p, o);
     case OpKind::DequantW4a8: return run_dequant_w4a8(p, o);
     case OpKind::QuantNvfp4: return run_quant_nvfp4(p, o);

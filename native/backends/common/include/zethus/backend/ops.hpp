@@ -56,6 +56,9 @@ enum class OpKind : std::int32_t {
   DequantW4a8 = ZETHUS_OP_DEQUANT_W4A8,
   Q4KGemv = ZETHUS_OP_Q4_K_GEMV,
   Q6KGemv = ZETHUS_OP_Q6_K_GEMV,
+  Q4KGemm = ZETHUS_OP_Q4_K_GEMM,  // ABI 1.26: the matvec over a batch of vectors (heads is the batch)
+  Q6KGemm = ZETHUS_OP_Q6_K_GEMM,
+  SiluMul = ZETHUS_OP_SILU_MUL,  // ABI 1.26: (a * sigmoid(a)) * b, F32 elementwise
 };
 
 // The tile-order operations of ABI 1.5 (the Veda module's movement and pooling of the packed sequence), and SCATTER_GATED

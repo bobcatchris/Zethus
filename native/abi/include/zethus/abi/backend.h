@@ -171,6 +171,11 @@
  *   1.25 Q6_K_GEMV (kind 39), the same fused device matvec over a GGUF Q6_K weight: the 210-byte blocks
  *        stay packed in device memory. This is the Prompt+ decoder's output head, which is Q6_K in the
  *        checkpoint even though the body is Q4_K. No descriptor layout or function table change.
+ *   1.26 Q4_K_GEMM (kind 40), Q6_K_GEMM (kind 41) and SILU_MUL (kind 42): the batch of the Prompt+
+ *        decoder's device path. The GEMMs are the 1.24/1.25 matvecs over a batch of T activation
+ *        vectors (the batch rides in the descriptor's heads field), so one prefill submits one op per
+ *        projection instead of one per position; SILU_MUL is the MLP's elementwise gate. F32 only, no
+ *        descriptor layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -183,7 +188,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 25u
+#define ZETHUS_ABI_VERSION_MINOR 26u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -987,6 +992,31 @@ typedef struct zethus_gemm_report {
  * qh byte make q in [0, 64) with w = (d * sc) * (q - 32) in float32, nothing fused. As with Q4_K the
  * accumulation order is the device's, and a backend that predates 1.25 answers Unsupported.
  *
+ * ABI 1.26. Q4_K_GEMM and Q6_K_GEMM are the 1.24/1.25 matvecs over a batch of vectors: rows (the
+ * weight's output features), cols (K, a multiple of 256) and heads (the batch T) of the 1.1 layout;
+ * dtype is F32 (any other is Unsupported: well formed, but not what the batch kernels are written
+ * for); every other field 0. Buffers: blocks, x, out.
+ *   blocks U8 [rows, (cols / 256) * 144] for Q4_K_GEMM and [rows, (cols / 256) * 210] for Q6_K_GEMM,
+ *          the packed GGUF blocks as the file stores them (the same bytes the matvec kinds read).
+ *   x      F32 [T, cols], row-major, one activation vector per position.
+ *   out    F32 [T, rows], row-major, out[t, r] = sum_c dequant(blocks[r, c]) * x[t, c], each sum
+ *          accumulated in float32.
+ * The dequantization is the ggml product of the matvec kinds; the accumulation order is the device's,
+ * so a batch of one agrees with the matvec within that order and not bit for bit. The batch exists so
+ * one prefill of T positions submits one op per projection instead of T, the weight rows being read
+ * once and staying cache-hot across the batch. A backend that predates 1.26 answers Unsupported.
+ *
+ * ABI 1.26. SILU_MUL rows x cols, dtype F32 (any other is Unsupported); every other field 0.
+ * Buffers: a, b, out.
+ *   a       F32 [rows, cols]   the gate branch
+ *   b       F32 [rows, cols]   the up branch (out may alias a, never b)
+ *   out     F32 [rows, cols]   with e = expf(-a[i]): out[i] = (a[i] * (1.0f / (1.0f + e))) * b[i]; the
+ *                              reciprocal, both products, and the add are separate IEEE float32 rounds
+ *                              (nothing fused), the bits of expf are the backend's own
+ * This is the elementwise end of a SwiGLU MLP: the gate projection through silu times the up
+ * projection, which the Prompt+ decoder's MLP stage needs after its two GEMMs. A backend that
+ * predates 1.26 answers Unsupported.
+ *
  * ABI 1.18. DEQUANT_NVFP4 uses rows, cols, dtype and scalar of the 1.1 layout; aux_dtype, heads, head_dim, eps and flags are 0, and so is
  * every 1.2, 1.4 and 1.5 field. A backend that predates 1.18 answers Unsupported ("not an operation this backend knows"), which a host
  * reads as "decode the weight on the host": the result is the product below and a rounding to the output type, the same bits on every
@@ -1167,7 +1197,11 @@ enum {
   /* ABI 1.24 */
   ZETHUS_OP_Q4_K_GEMV = 38,
   /* ABI 1.25 */
-  ZETHUS_OP_Q6_K_GEMV = 39
+  ZETHUS_OP_Q6_K_GEMV = 39,
+  /* ABI 1.26 */
+  ZETHUS_OP_Q4_K_GEMM = 40,
+  ZETHUS_OP_Q6_K_GEMM = 41,
+  ZETHUS_OP_SILU_MUL = 42
 };
 
 /* VSA_SELECT's limits: the regions its table holds and the tiles of one call (the sparse attention runs at most 512, so this is not the

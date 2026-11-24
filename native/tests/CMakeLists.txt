@@ -473,6 +473,12 @@ zethus_add_test(dequant_q6_k_test
     SOURCES backends/dequant_q6_k_test.cpp
     LIBS zethus_backend_kit)
 
+# ABI 1.26 batch operations (Q4_K_GEMM, Q6_K_GEMM, SILU_MUL): the descriptor rules and the host
+# references, a batch of one held to the matvec to the bit. CPU only, no plugin, no lease.
+zethus_add_test(gemm_batch_host_test
+    SOURCES backends/gemm_batch_host_test.cpp
+    LIBS zethus_backend_kit)
+
 # DEQUANT_NVFP4 (ABI 1.18), the decode of an NVFP4 weight: the descriptor rules, the buffer list, and the host reference held to the
 # definition written again per element, to layers cut from a real ComfyUI file and to a run of rows. CPU only, no plugin, no lease.
 zethus_add_test(dequant_nvfp4_test
@@ -732,6 +738,15 @@ if(ZETHUS_ENABLE_HIP)
   # Q6_K_GEMV (ABI 1.25), the Prompt+ output head's device matvec, held to the same kind of host reference (Z-845).
   zethus_add_test(hip_q6_k_gemv_test
       SOURCES backends/hip_q6_k_gemv_test.cpp
+      LIBS zethus_backend_host zethus_backend_kit zethus_formats
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 900)
+
+  # ABI 1.26 batch operations (Q4_K_GEMM, Q6_K_GEMM, SILU_MUL), the Prompt+ prefill's one-submission
+  # projections and MLP gate, held to the host references (Z-845).
+  zethus_add_test(hip_gemm_batch_test
+      SOURCES backends/hip_gemm_batch_test.cpp
       LIBS zethus_backend_host zethus_backend_kit zethus_formats
       DEPENDS zethus_backend_hip
       GPU
