@@ -1,0 +1,16 @@
+# ZETHUS_OP_PROFILE: seconds, calls, bytes, what; every call followed by a synchronize
+total 22.168294 s over 14 kinds
+  5.923091 s     32622 calls      5708432738 bytes  upload
+  3.509019 s       130 calls               0 bytes  op q6_k_gemv dtype=1 aux=0 rows=248320 cols=4096 heads=0 hd=0
+  2.980739 s     32370 calls       871137280 bytes  download
+  2.367730 s      2080 calls               0 bytes  op q6_k_gemv dtype=1 aux=0 rows=4096 cols=12288 heads=0 hd=0
+  2.140214 s      8320 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=12288 cols=4096 heads=0 hd=0
+  1.464233 s      7280 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=4096 cols=4096 heads=0 hd=0
+  1.072673 s      6240 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=32 cols=4096 heads=0 hd=0
+  0.825054 s      2080 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=4096 cols=12288 heads=0 hd=0
+  0.761985 s      1560 calls               0 bytes  op q6_k_gemv dtype=1 aux=0 rows=8192 cols=4096 heads=0 hd=0
+  0.596988 s      2600 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=8192 cols=4096 heads=0 hd=0
+  0.306107 s      1560 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=1024 cols=4096 heads=0 hd=0
+  0.213785 s       520 calls               0 bytes  op q6_k_gemv dtype=1 aux=0 rows=1024 cols=4096 heads=0 hd=0
+  0.006559 s         1 calls               0 bytes  op q4_k_gemv dtype=1 aux=0 rows=1 cols=256 heads=0 hd=0
+  0.000117 s         1 calls               0 bytes  op q6_k_gemv dtype=1 aux=0 rows=1 cols=256 heads=0 hd=0

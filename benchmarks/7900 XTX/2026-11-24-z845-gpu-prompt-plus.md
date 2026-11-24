@@ -21,6 +21,14 @@ the 210-byte Q6_K tensors to `ZETHUS_OP_Q6_K_GEMV` (ABI 1.25) or left them on th
 | 7900 XTX | Q4_K + Q6_K card, stale plugin | qwen9b Prompt+ | 320 tok | none | host scalar | text | 1302.3885 | noise (`enh_45802d771`) |
 | 7900 XTX | Q4_K card, Q6_K host | qwen9b Prompt+ | 8 tok | none | host scalar | text | 743.6067 | coherent (`enh_6579777f3`, load 0.364 s) |
 | 7900 XTX | Q4_K + Q6_K card, clean HEAD `41a870772` | qwen9b Prompt+ | 8 tok | none | host scalar | text | 276.3445 | **coherent** (`enh_53740e01e`, load 0.259 s) |
+| 7900 XTX | Q4_K + Q6_K card, clean HEAD `41a870772` | qwen9b Prompt+ | 48 tok | none | host scalar | text | 406.4618 | **coherent, 48 tok** (`enh_995032cff`, load 0.337 s) |
+
+The last two rows are the same build and prompt at two token budgets. The 48-token answer is the
+8-token one extended verbatim - `A pristine, snow-laden forest clearing at dawn, where soft, directional
+golden sunlight filters through a canopy of frosted pine branches, casting long, sharp shadows across a
+thick blanket of undisturbed white snow. At the center, a` - cut only by the budget, so generation is
+coherent and deterministic on the device path. Fitting the pair, `T = 250.3 s + 3.25 s x tokens`: ~250 s
+is the 82-position prompt prefill and the card path costs **3.25 s per token after that**.
 
 The last two rows are the same eight tokens. The clean-HEAD build with every Q4_K and Q6_K tensor on the
 card returns the identical sentence the host-head build returns - `A pristine, snow-laden forest clearing` -
@@ -36,7 +44,35 @@ identical top-1 and top-5.
 
 ## Where the remaining time goes
 
-`ZETHUS_OP_PROFILE` for the 743.6 s host-head run (`2026-11-24-z845-op-profile-host-head.txt`):
+The 48-token coherent run on the device path (406.46 s, `2026-11-24-z845-op-profile-device-48tok.txt`):
+
+```
+total 22.168294 s over 14 kinds
+  5.923091 s     32622 calls  5,708,432,738 bytes  upload
+  3.509019 s        130 calls                     op q6_k_gemv rows=248320 cols=4096  (the lm head)
+  2.980739 s     32370 calls    871,137,280 bytes  download
+  2.367730 s      2080 calls                     op q6_k_gemv rows=4096  cols=12288
+  2.140214 s      8320 calls                     op q4_k_gemv rows=12288 cols=4096
+  1.464233 s      7280 calls                     op q4_k_gemv rows=4096  cols=4096
+```
+
+**The whole device bill is 22.17 s of a 406.46 s job - 5.5%.** The 130 head calls confirm the position
+count read off the timings: 48 generated tokens + 82 prompt-prefill positions, one head matvec each,
+27 ms apiece. Everything else follows the same shape - 680 uploads per token, because the engine hands
+the card one weight row at a time and synchronizes after each, and that round-trip traffic is only
+8.90 s of the job. 384 s (94.5%) is host-side math the GEMVs do not touch: the hybrid SSM scan and the
+attention stage in `native/core/src/qwen9b_text.cpp`. So the next lever, in order of measured size, is
+**the host stage** (~3.1 s per prefill position, ~3.25 s per token), then the ~32.6k row round trips
+(<= 8.9 s), then keeping weights resident across jobs. "More weights on the card" is finished and is not
+a lever.
+
+The host-head build (743.6 s for the same 8 tokens) says the same thing from the other side: the card
+removed 467.3 s, which is ~5.2 s for each of the 90 lm-head positions that run needs (8 generated + 82
+prefill), because the host dequantizer walks 834 MB of Q6_K blocks per position. The head, not the body,
+is the 2.69x.
+
+For comparison, the same `ZETHUS_OP_PROFILE` on the host-head build
+(`2026-11-24-z845-op-profile-host-head.txt`) - no `q6_k_gemv` rows at all, since only Q4_K was admitted:
 
 ```
 total 66.470487 s over 9 kinds
@@ -50,13 +86,11 @@ total 66.470487 s over 9 kinds
   1.228188 s      1080 calls  op q4_k_gemv rows=1024  cols=4096
 ```
 
-66.47 s of a 743.6 s job is device work, and 43.05 s of that is the per-matvec `upload` + `download`
-round trip (19658 calls each way: the engine hands one weight row at a time and synchronizes after each).
-The Q6_K matvec itself is not the cost - the isolated head is 20.9 ms (`31040 x 4096` measured at 2.615 ms
-and 48.6 GMAC/s, extrapolated) - so 8 head matvecs cost ~0.17 s while the host dequantizer behind them
-costs hundreds. What is left after the device work is the host-side hybrid SSM scan and attention stage in
-`native/core/src/qwen9b_text.cpp`, which no GEMV touches: that, plus ~5.4 s/token of round-trip overhead,
-is the next optimization target, not more weights on the card.
+66.47 s of that 743.6 s job is device work and 43.05 s of it is the `upload` + `download` round trip
+(19,658 calls each way), i.e. the headless build was already paying the round-trip tax without getting
+the head's benefit. The isolated Q6_K matvec is not the cost either way - 20.9 ms for the head shape
+(`31040 x 4096` measured at 2.615 ms and 48.6 GMAC/s, extrapolated), so 8 head matvecs cost ~0.17 s while
+the host dequantizer behind them costs ~467 s.
 
 ## Device op accuracy on the card (leased runs, receipts in `outputs/receipts/`)
 

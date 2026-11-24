@@ -156,7 +156,12 @@ of evidence replace it:
 - A live enhance on that build, `zethus_job_enh_53740e01e`, returns the identical sentence the host-head
   build returns — `A pristine, snow-laden forest clearing` — in **276.3445 s for 8 tokens** (load 0.259 s)
   with `Temp/q9b_device_probe.txt` = `Q4_K_GEMV + Q6_K_GEMV device path ON`. Same 8 tokens on the
-  host-head build: 743.6067 s (`enh_6579777f3`). **2.69x faster and bit-coherent.**
+  host-head build: 743.6067 s (`enh_6579777f3`). **2.69x faster, same text.**
+- A 48-token run on the same build, `zethus_job_enh_995032cff` (406.4618 s, load 0.337 s), returns that
+  sentence extended verbatim into a full cinematic description and stops only at the budget:
+  *"...at dawn, where soft, directional golden sunlight filters through a canopy of frosted pine branches,
+  casting long, sharp shadows across a thick blanket of undisturbed white snow. At the center, a"*.
+  Generation is coherent and deterministic on the device path, not just the first token.
 
 One fixture was corrected on the way, per the owner's standing rule (fix the fixture, never weaken the
 gate): `the_whole_head_matches_the_host_reference` compared against an absolute bound while the synthetic
@@ -166,16 +171,31 @@ drifts by ~5e-06 of a row's magnitude. The bound is now scale-aware
 (`bound = 1e-5 * max(1, row range)`) and still catches the failure it was written for — a single mis-read
 scale byte moves an output by ~1.0, three orders above it.
 
-**§0's instruction ("do not claim the GPU path works") is discharged.** `tools/ops/ci_check.py` is
-**[VERDICT: GREEN]** on HEAD, all 15 stages, including the new `probe_enhance_payload_integrity.py`.
+**§0's instruction ("do not claim the GPU path works") is discharged.** `tools/ops/ci_check.py` came back
+**[VERDICT: GREEN]** on every stage (`Temp/ci_z845_revert.log`), including the new
+`probe_enhance_payload_integrity.py`, and its stage 14 ran the native suite: **27 passed, 0 failed**.
 
-**c) refined — 66.47 s of a 743.6 s job is device work, and 43.05 s of that is round-trip overhead.**
-`ZETHUS_OP_PROFILE` for the host-head run is filed verbatim in
-`benchmarks/7900 XTX/2026-11-24-z845-op-profile-host-head.txt`: 19,658 uploads and 19,440 downloads — the
-engine hands the card one weight row at a time and synchronizes after each. The head matvec is not the cost
-(20.9 ms isolated); the remaining ~677 s is the host-side hybrid SSM scan and attention stage, which no
-GEMV touches. Next levers, in order of measured size: batch the ~20k row round trips, then the per-step
-host stage, then keep weights resident across jobs. Not "more weights on the card".
+**c) refined — the device is 5.5% of the job; the host stage is the whole remaining cost.** The 48-token
+device-path run profiles at **22.168 s of device work in a 406.462 s job**
+(`benchmarks/7900 XTX/2026-11-24-z845-op-profile-device-48tok.txt`): 5.923 s / 32,622 calls of upload
+(5.71 GB) and 2.981 s / 32,370 calls of download — 8.90 s of round trips, because the engine hands the card
+one weight row at a time and synchronizes after each — and 130 `q6_k_gemv rows=248320 cols=4096` head calls
+in 3.509 s (27 ms apiece). Those 130 calls are the position count: 48 generated tokens + 82 prompt-prefill
+positions, which is what the timing fit says too (`T = 250.3 s + 3.25 s x tokens`). The host-head build
+agrees from the other side: 66.47 s of a 743.6 s job
+(`...-op-profile-host-head.txt`), and the 467.3 s the card removed is ~5.2 s for each of that run's 90
+lm-head positions — the host dequantizer walks 834 MB of Q6_K blocks per position, which is why the head,
+not the body, was the 2.69x.
 
-**Still open:** `tools/ops/native_suite.py` has not been run since `54ad77129`; Z-845 stays in Ready to
-Land — only the owner moves a card to Done; nothing is pushed.
+Next levers, in order of measured size: the **host-side hybrid SSM scan and attention stage** in
+`native/core/src/qwen9b_text.cpp` (~384 s, 94.5% of the run, ~3.1 s per prefill position and ~3.25 s per
+token); then the ~32.6k row round trips (≤ 8.9 s); then keeping weights resident across jobs. Putting more
+weights on the card is finished and is not a lever.
+
+**§4's QA gate is closed on both halves:** `tools/ops/ci_check.py` GREEN (its stage 14 ran the suite) and
+`tools/ops/native_suite.py` standalone on the final HEAD — **27 passed, 0 failed, build ok, 117.5 s**
+(`Temp/z845_native_suite.log`; the two `NOT IN THIS TREE` names are other lanes' LTX cards, not failures).
+The stack is stopped and the GPU lease is released.
+
+**Still open:** Z-845 stays in Ready to Land — only the owner moves a card to Done; nothing is pushed.
+The host-stage optimization (above) is new work, not this card.
