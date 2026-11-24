@@ -90,17 +90,32 @@ host today: `ZETHUS_OP_Q4_K_GEMV` (38) and `ZETHUS_OP_Q6_K_GEMV` (39), dispatche
 
 ## 2. Why it is slow, stated exactly
 
-The current device path is **not** "the model on the GPU". It is "the GPU used as a co-processor per
-matvec":
+Read the code before repeating my first wrong theory. **Every quantized rank-2 weight is already resident on
+the card**: `q9b_matmul`'s device branch allocates a device buffer per tensor and uploads it once, keyed in
+`impl.device_weights` ([qwen9b_text.cpp:353-360](file:///S:/Zethus/native/core/src/qwen9b_text.cpp#L353)).
+The 32,622 `upload` calls are **not** weight traffic — they are the 16 KB activation vector of each of the
+~32,390 op calls (≈249 op calls per position × 130 positions). Weights-in-VRAM is done; do not go build it again.
 
-- Weights are handed to the kernel **one row at a time** (`upload` = 680 calls/token), so nothing is
-  resident for reuse and every call pays a host round trip.
-- **Every call is followed by a synchronize** (the profile header line says it). The engine cannot overlap
-  anything; the pipeline is `memcpy → launch → sync → host math on 4096 floats → memcpy …`.
-- Only the matvecs go over. Between them the activations are downloaded (16 KB each) and re-uploaded.
-- Prefill runs as 82 single-position passes, so a 5.78 GB model is walked per position instead of once.
+The job is slow for two reasons, and only one of them is on the card:
 
-That is why putting more weights on the card moved the number so little: the card is idle ~94% of the job.
+1. **~384 s (94.5%) is the host stage between the matvecs**, in
+   [`native/core/src/qwen9b_text.cpp`](file:///S:/Zethus/native/core/src/qwen9b_text.cpp) — pure scalar C++,
+   mostly `double`, with libm in the inner loop. At ~92 ms per layer per position, the pieces are:
+   the 32-head GDN recurrence and its conv/state math (lines
+   [749-865](file:///S:/Zethus/native/core/src/qwen9b_text.cpp#L749)), the tiled-head shuffles via
+   `v_head_tiled` (409-415), `q9b_rms_norm_impl` / `l2norm_rows`
+   ([422-460](file:///S:/Zethus/native/core/src/qwen9b_text.cpp#L422), double accumulators over 4096), the
+   dense-f32 `matmul` (line 442) used off the quantized path, and the attention stage whose inner loops walk
+   the whole context per position (`for t <= pos`,
+   [934-956](file:///S:/Zethus/native/core/src/qwen9b_text.cpp#L934)) for 32 query heads. **This is where the
+   20x lives.** Nothing about it is on the GPU, so no amount of added GEMV dispatch moves it.
+2. **The card is used one op at a time, and every op is host-synchronized** (`impl.context->op` → upload x →
+   launch → download y → return; the profile header states the synchronize). That costs 8.90 s of 406 — small
+   today, but it is what prevents the card from ever being saturated once the stage math moves over, and it
+   is why prefill runs as 82 single-position walks instead of one pass.
+
+So the fix is ordered: **device kernels for the host stage (§4.3), prefill as matrix ops (§4.4), then remove
+the per-op synchronization (§4.2).** Resident weights (§4.1) are already in the tree.
 
 ---
 
@@ -141,31 +156,34 @@ job is to match it with our tuned Q4_K/Q6_K kernels, not to argue about it. Reco
 
 ## 4. The architecture change (this is the work)
 
-### 4.1 Weights resident, once, at load
+### 4.1 Weights resident — already implemented, keep it that way
 
-`Qwen9bEngine::Impl` (line 126) must own **device buffers for every Q4_K/Q6_K tensor**, allocated at load
-and held for the engine's life: 5.78 GB in 24 GB of dedicated VRAM — ~18 GB left for activations and KV.
-- Upload each tensor's packed blocks once (staged through the pinned host buffers, which is legal under
-  rule 4 — those bytes are *pinned host*, accounted in `backend/app/engine/shared_accounting.py`; a
-  resident GPU allocation is not shared memory).
-- `load_seconds` becomes a real number (seconds, not 0.3 s) and the profile's `upload` row collapses from
-  32,622 calls/token-scale to ~442 calls/job.
-- Keep the engine alive across enhance jobs so the resident set is built once per server start, not once
-  per job (this is the "engine residency" lever; the model is already cached in
-  `Temp/cores/hip-main`, the process just has to hold its buffers).
+`q9b_matmul`'s device branch (lines 341-391) allocates and uploads each Q4_K/Q6_K tensor **once** into
+`impl.device_weights`, on the card's 24 GB against 5.78 GB of blocks (~18 GB free for activations and KV),
+staged through the pinned host buffers, which is legal under rule 4 — pinned host bytes are accounted in
+`backend/app/engine/shared_accounting.py`, and a resident GPU allocation is not shared memory. What is **not**
+yet proven is that residency survives across enhance jobs: check whether the engine and its HIP context are
+cached between requests or rebuilt (compare the `upload` totals of two jobs in one server life) and make the
+weight buffers, plus the activation arenas of §4.2, live for the whole engine rather than the job. The bytes
+must stay **dedicated** VRAM — `probe_shared_accounting.py` and the lease receipts are the gate.
 
-### 4.2 One submission per step, no syncs in the inner loop
+### 4.2 One submission per step, no synchronize in the inner loop
 
-Replace the per-matvec `upload → launch → synchronize` with **one command-buffer per forward step**:
-- activations live in device buffers permanently (a small arena: hidden 4096, per-layer buffers, KV/SSM
-  state);
-- the step's kernels are enqueued back-to-back and the host waits **once per token** (or batches k tokens
-  if the sampler allows);
-- delete the per-row host round trips from `q9b_matmul`'s device branch (lines ~340–400) — the row loop
-  becomes a kernel-level `rows` dimension.
-- This alone kills the 8.90 s of round trips and, more importantly, lets the card stay busy.
+Today each op call is `upload x → launch → synchronize → download y` around `impl.context->op`, so the host
+and the card alternate instead of overlapping. Change it to **one command buffer per forward step**:
 
-### 4.3 The rest of the step goes to the card (new HIP ops)
+- activations live permanently in device buffers (a small arena: hidden 4096, per-layer buffers, the KV and
+  SSM state) instead of being allocated and refilled per call
+  (`impl.device_x` / `impl.device_y`, lines 365-377);
+- the step's kernels are enqueued back-to-back and the host waits **once per token**, or once per k tokens if
+  the sampler allows;
+- the GEMV ops take a batch dimension so prefill and multi-token steps are one launch, not 249.
+
+That removes the 8.90 s of round trips and, more importantly, stops the card idling between ops once §4.3
+moves the stage math over. Do it after §4.3's first kernel, not before — with the stage still on the host
+there is nothing to overlap.
+
+### 4.3 The rest of the step goes to the card (new HIP ops) — this is the 20x
 
 The ABI is `native/abi/` (currently 1.25, kinds 31–39 in use). Add device ops and dispatch them from
 `native/backends/hip/src/ops.cpp` + `native/backends/common/src/ops.cpp`:
@@ -188,9 +206,20 @@ Register the family host tests per rule 7 (globbed fragments), never a central l
 
 ### 4.4 Prefill is a separate win, take it early
 
-82 positions × ~3.1 s is 250 s of the 406 s job. Once weights are resident and `*_GEMM` exists, prefill
-becomes one pass of matrix×matrix ops — expect the fixed cost to fall from ~250 s to well under a second.
-Do 4.1 + 4.2 + `GEMM` + `GDN_SCAN` before the cosmetic ops; that is what buys the order of magnitude.
+82 positions × ~3.1 s is 250 s of the 406 s job — prefill costs more than the 48 tokens do, because the same
+single-position walk is repeated. Once `GEMM` and `GDN_SCAN` exist, prefill is one pass of matrix ops and the
+fixed cost should fall from ~250 s to well under a second. Order the work by size: **the GDN scan, the
+attention stage and `GEMM` (§4.3) come before the elementwise ops** — that is where the order of magnitude is.
+Resident weights (§4.1) are already in the tree, and §4.2 only pays off after the first stage kernel exists.
+
+### 4.5 Interim, only if the device work needs days: make the host stage honest code
+
+The host stage is scalar C++ with `double` accumulators and libm in the inner loop (`matmul` line 442,
+`q9b_rms_norm_impl` line 422, `l2norm_rows` line 455, the head loops at 749-956). Vectorizing those and
+parallelizing over heads/layers with OpenMP is a known 5-20x on its own. It is **not** what the owner asked
+for and it must not be presented as the GPU path — do it only as a labeled interim measurement (a row in the
+benchmark table marked `host-simd`), never as the deliverable, and never let it become the reason the device
+kernels get postponed.
 
 ---
 
@@ -207,7 +236,9 @@ Do 4.1 + 4.2 + `GEMM` + `GDN_SCAN` before the cosmetic ops; that is what buys th
 - `Temp/q9b_device_probe.txt` must read `Q4_K_GEMV + Q6_K_GEMV device path ON` (plus the new ops once they
   exist) before any seconds are quoted.
 - Read the job record (`Temp/job_records/zethus_job_enh_*.json`) for `seconds`, `tokens`, `load_seconds`,
-  `execution_mode: native`; the profile file for the per-op attribution. **Report tokens/s, and put the
+  `execution_mode: native`; the profile file for the per-op attribution. **Name every new op kind in
+  `op_label`** (`native/core/src/backend_host.cpp`, the pattern `eede5bc52` set for kinds 31-39) or its rows
+  print `op?` and the receipt is unreadable. **Report tokens/s, and put the
   rule-9 table in `benchmarks/7900 XTX/`** — the `Seconds` column is the core's `result.seconds`; add the
   profile's device-share line so nobody mistakes a fast card for a fast pipeline again.
 - Spill must stay under the 256 MiB floor (rule 4). A resident 5.78 GB allocation must show as
