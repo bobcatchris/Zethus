@@ -830,6 +830,14 @@ std::string validate_two_stage_job(const GenerateSpec& spec, const std::string& 
   return {};
 }
 
+// Z-845 IPC 1.9: a reference picture may arrive as raw RGB (the core's own picture
+// stage) named `reference_<i>_<w>x<h>.rgb`, or as the staged latent safetensors of the
+// older route. The two representations never ride the same field entry.
+inline bool is_raw_reference_picture(const PayloadRef& ref) {
+  return !ref.path.empty() && ref.path.size() > 4 &&
+         ref.path.compare(ref.path.size() - 4, 4, ".rgb") == 0;
+}
+
 // The MiniMax H3 first/last-frame route (IPC 1.2): the gateway stages the encoded text and its token tags, the noise tape and the
 // keyframe latents (none for a text-to-video job); the core samples. Everything the staged inputs decide is not a request field here.
 std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* manifest, std::string_view family,
@@ -843,10 +851,8 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   // Z-845 IPC 1.9: a reference image may also arrive as raw RGB (the core's picture stage);
   // the gateway names it `reference_<i>_<w>x<h>.rgb`, and a staged reference latent keeps its
   // `.safetensors` path. The two representations never ride the same field entry.
-  const auto raw_reference = [](const PayloadRef& ref) { return !ref.path.empty() && ref.path.size() > 4 &&
-      ref.path.compare(ref.path.size() - 4, 4, ".rgb") == 0; };
   std::size_t raw_ref_count = 0;
-  for (const PayloadRef& ref : spec.image_refs) if (raw_reference(ref)) ++raw_ref_count;
+  for (const PayloadRef& ref : spec.image_refs) if (is_raw_reference_picture(ref)) ++raw_ref_count;
   const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value() || raw_ref_count != 0;
   if (core_text) {
     if (!has_core_h3_text_stage(family)) return "the family '" + std::string(family) + "' has no text encoder in this core: text_token_ids is not defined for it";
@@ -870,8 +876,8 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
     if (!core_text) return "pictures as pixels need text_token_ids: the core shows the pictures to its own text encoder, with the prompt";
     if (raw_ref_count > 9) return strf("%zu reference pictures; FastH3 Omni takes at most 9", raw_ref_count);
     for (const PayloadRef& ref : spec.image_refs) {
-      if (raw_reference(ref) && !staged_by_path(ref)) return "a reference picture as pixels must name its raw RGB file by path";
-      if (!raw_reference(ref) && (spec.first_picture_rgb || spec.last_picture_rgb || raw_ref_count != 0)) {
+      if (is_raw_reference_picture(ref) && !staged_by_path(ref)) return "a reference picture as pixels must name its raw RGB file by path";
+      if (!is_raw_reference_picture(ref) && (spec.first_picture_rgb || spec.last_picture_rgb || raw_ref_count != 0)) {
         return "a job whose pictures are encoded in the core sends every reference as pixels, not as a staged latent";
       }
     }
@@ -2834,7 +2840,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
       // with pixels the core's own tape (below) is the noise and the keyframes; a raw reference
       // pixel path is not a staged latent and is read by the picture stage instead.
       for (const PayloadRef& ref : spec.image_refs) {
-        if (!raw_reference(ref) && staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
+        if (!is_raw_reference_picture(ref) && staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
       }
     } else {
       for (const PayloadRef& ref : spec.image_refs) {
@@ -3000,7 +3006,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     // `reference_<i>_<w>x<h>.rgb`, so the VAE's latent grid is w/16 x h/16 and the vision tower
     // takes it from the same pixels. They follow the clip pictures in prompt order.
     for (const PayloadRef& ref : spec.image_refs) {
-      if (!raw_reference(ref)) continue;
+      if (!is_raw_reference_picture(ref)) continue;
       const std::filesystem::path file = path_from_utf8(ref.path);
       const std::string name = file.filename().string();
       const std::size_t x = name.rfind('_'), split = name.rfind('x', x == std::string::npos ? 0 : x);
@@ -3016,7 +3022,7 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
       }
       std::error_code ec;
       const std::uintmax_t size = std::filesystem::file_size(file, ec);
-      const std::uintmax_t want = std::uintmax_t{w} * std::uintmax_t{h} * 3;
+      const std::uintmax_t want = std::uintmax_t{static_cast<std::uintmax_t>(w)} * static_cast<std::uintmax_t>(h) * 3;
       if (ec || size != want) {
         fail(strf("reference picture '%s' %s: a %dx%d picture is %llu bytes of 8-bit RGB", name.c_str(),
                   ec ? ("cannot be read: " + ec.message()).c_str() : "has the wrong size", w, h, static_cast<unsigned long long>(want)));
