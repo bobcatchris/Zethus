@@ -234,10 +234,13 @@ struct NativeTape {
   std::vector<float> audio_noise;             // [32, 2, audio latents]
   struct Keyframe {
     Anchor anchor{Anchor::First};
+    std::uint32_t latent_height{0};           // 0 takes the job's grid; a reference carries its own
+    std::uint32_t latent_width{0};
     std::vector<float> latent;                // [24, 1, height, width]
     std::vector<float> noise;                 // [24, 1, height, width]: the draw that blends into the latent
   };
   std::vector<Keyframe> keyframes;            // the first picture's, then the last picture's, none for a job with no picture
+  std::vector<Keyframe> image_refs;           // Z-845 IPC 1.9: the FastH3 reference pictures, in prompt order
 };
 
 // Reads and checks the staged files against the model's `text_dim`. What it refuses, each by name: a missing file or tensor, a dtype

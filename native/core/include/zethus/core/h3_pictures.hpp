@@ -41,18 +41,26 @@
 namespace zethus::h3 {
 
 // A clip has a first picture, a last picture, both or neither (neither is a job for the text and noise stages alone).
-inline constexpr std::size_t kMaxJobPictures = 2;
+// FastH3 Omni adds up to nine reference pictures (Z-845 IPC 1.9): they follow the first/last in the
+// prompt and the tape, and each carries its own latent grid.
+inline constexpr std::size_t kMaxJobPictures = 2 + 9;
+inline constexpr std::size_t kMaxReferencePictures = 9;
 
-// One conditioning picture of a job as the gateway hands it over: the job's size, 8-bit RGB, rows from the top, what `image.resize((width, height))` leaves of the
-// picture the user chose (the engine's `_image_tensor` reads exactly these bytes). The resize and the EXIF turn are image work and stay with the gateway.
+// One conditioning picture of a job as the gateway hands it over: 8-bit RGB, rows from the top, what the engine's
+// `image.resize` leaves of the chosen picture (the resize and EXIF turn stay with the gateway). The first and last
+// clip pictures are at the job's size; a reference picture carries its own size (already snapped to 32 pixels).
 struct JobPicture {
-  Anchor anchor{Anchor::First};     // First or Last
+  Anchor anchor{Anchor::First};     // First or Last for a clip picture; Frame with frame_index = i for reference i
   std::vector<std::uint8_t> rgb;    // [height][width][3]
+  std::uint32_t height{0};          // 0 takes the job's size (the first/last pictures)
+  std::uint32_t width{0};
+  std::int32_t frame_index{0};      // the reference's index in prompt order (Anchor::Frame)
+  bool reference{false};            // a FastH3 Omni reference, not a clip keyframe
 };
 
 struct PictureStageJob {
   std::span<const std::int32_t> ids;       // the prompt with one placeholder per picture (see above)
-  std::span<const JobPicture> pictures;    // 1 or 2, the first picture before the last, in the order of their placeholders
+  std::span<const JobPicture> pictures;    // the first picture, then the last, then the reference pictures, in placeholder order
   std::uint32_t width{0};                  // the job's size and the pictures': the latent grid is size / 16 and must be even
   std::uint32_t height{0};
   std::uint64_t seed{0};                   // the job's seed: it draws the tape

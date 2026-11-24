@@ -437,6 +437,41 @@ ZT_TEST(h3_pictures, a_job_the_stage_cannot_finish_is_refused_by_name_before_any
   refuses("a prompt that is too long once the pictures are shown", [](Case& c) { c.ids.insert(c.ids.end(), 2100, 7); }, "the core's encoder takes");
 }
 
+ZT_TEST(h3_pictures, a_reference_picture_gets_its_own_grid_noise_and_latent_in_tape_order) {
+  // Z-845 IPC 1.9: FastH3 Omni's references follow the clip pictures in the prompt and in the
+  // tape. A reference is 64x64 (32-snapped), so its VAE latent is [24, 1, 4, 4] - NOT the job's grid.
+  Case c;
+  c.ids = {kStart, kPad, kEnd, 9};
+  JobPicture ref;
+  ref.reference = true;
+  ref.anchor = Anchor::Frame;
+  ref.frame_index = 0;
+  ref.height = ref.width = 64;
+  ref.rgb.assign(64 * 64 * 3, 11);
+  c.pictures.push_back(ref);
+
+  Stand stand;
+  Result<PictureStage> got = run_picture_stage(stand, c.job());
+  ZT_REQUIRE_OK(got);
+  ZT_CHECK(got->tape.keyframes.empty());
+  ZT_REQUIRE_EQ(got->tape.image_refs.size(), std::size_t{1});
+  const NativeTape::Keyframe& made = got->tape.image_refs[0];
+  ZT_CHECK_EQ(made.latent_height, std::uint32_t{4});
+  ZT_CHECK_EQ(made.latent_width, std::uint32_t{4});
+  ZT_REQUIRE_EQ(made.latent.size(), std::size_t{24 * 4 * 4});
+  ZT_REQUIRE_EQ(made.noise.size(), made.latent.size());
+  // the generator draws the reference first, then the video, then the audio
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> grids{{4, 4}};
+  Result<NoiseTape> want = draw_noise_tape_grids(c.seed, c.latent_frames, c.height / 16, c.width / 16, c.audio_latents, grids);
+  ZT_REQUIRE_OK(want);
+  ZT_CHECK(made.noise == want->conditions[0]);
+  ZT_CHECK(got->tape.video_noise == want->video);
+  ZT_CHECK(got->tape.audio_noise == want->audio);
+  ZT_REQUIRE_EQ(stand.events.size(), std::size_t{6});
+  ZT_CHECK(stand.events[0] == "latent" && stand.events[3] == "end_tower");
+  ZT_REQUIRE_EQ(stand.visuals_seen.size(), std::size_t{1});
+}
+
 ZT_TEST(h3_pictures, a_picture_latent_key_tells_every_input_apart) {
   const std::vector<std::uint8_t> rgb(32 * 64 * 3, 9);
   const PictureLatentCache::Key base = picture_latent_key("vae|100|7", rgb, 32, 64);

@@ -273,14 +273,44 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
 
   // ---- the job, before any picture work
   const std::span<const JobPicture> pictures = job.pictures;
-  if (pictures.empty() || pictures.size() > kMaxJobPictures) {
-    return bad(strf("the picture stage takes 1 or %zu pictures; this job has %zu", kMaxJobPictures, pictures.size()));
+  if (pictures.empty()) {
+    return bad("the picture stage takes 1 or 2 pictures; this job has 0");
   }
-  if (pictures.size() == 2 && !(pictures[0].anchor == Anchor::First && pictures[1].anchor == Anchor::Last)) {
-    return bad("the picture stage takes the first picture and then the last picture");
+  if (pictures.size() > kMaxJobPictures) {
+    return bad(strf("the picture stage takes at most %zu pictures; this job has %zu", kMaxJobPictures, pictures.size()));
   }
+  std::size_t clip_count = 0, ref_count = 0;
+  for (std::size_t i = 0; i < pictures.size(); ++i) {
+    const JobPicture& picture = pictures[i];
+    if (picture.reference) {
+      ++ref_count;
+      if (picture.anchor != Anchor::Frame || picture.frame_index < 0 || static_cast<std::size_t>(picture.frame_index) != ref_count - 1) {
+        return bad("a reference picture must carry the Frame anchor and its index in the reference order");
+      }
+    } else {
+      if (clip_count >= 2) {
+        return bad(strf("the picture stage takes 1 or 2 clip pictures; this job has %zu", clip_count + 1));
+      }
+      if (clip_count == 0 && picture.anchor != Anchor::First && pictures.size() > 1 && !pictures[1].reference) {
+        return bad("the picture stage takes the first picture and then the last picture");
+      }
+      ++clip_count;
+    }
+  }
+  if (ref_count == 0 && clip_count == 0) return bad("the picture stage takes 1 or 2 pictures; this job has 0");
+  if (ref_count > kMaxReferencePictures) return bad(strf("a job has %zu references; FastH3 Omni takes at most %zu", ref_count, kMaxReferencePictures));
+  // pictures are in prompt order: a reference may not precede a clip picture
+  bool seen_reference = false;
   for (const JobPicture& picture : pictures) {
-    if (picture.anchor != Anchor::First && picture.anchor != Anchor::Last) return bad("a picture is the clip's first or its last, nothing else");
+    if (picture.reference) seen_reference = true;
+    else if (seen_reference) return bad("a clip picture may not follow a reference picture");
+  }
+  // A lone clip picture may be the first or the last; two, when present, must be first then last.
+  if (clip_count == 2 && pictures[1].anchor != Anchor::Last) return bad("the picture stage takes the first picture and then the last picture");
+  for (const JobPicture& picture : pictures) {
+    if (!picture.reference && picture.anchor != Anchor::First && picture.anchor != Anchor::Last) {
+      return bad("a picture is the clip's first or its last, nothing else");
+    }
   }
   if (job.width < kMinEdge || job.height < kMinEdge || job.width % kPixelsPerCell != 0 || job.height % kPixelsPerCell != 0) {
     return bad(strf("%ux%u: a job with pictures is at least %u pixels on each side, a multiple of %u (one latent cell)", job.width, job.height, kMinEdge, kPixelsPerCell));
@@ -290,18 +320,30 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
   if (grid_h % kPatchHeight != 0 || grid_w % kPatchWidth != 0) {
     return bad(strf("%ux%u is a %ux%u latent grid; both extents must be even (the transformer's patch is 2x2)", job.width, job.height, grid_w, grid_h));
   }
-  const std::size_t picture_bytes = static_cast<std::size_t>(job.height) * job.width * 3;
+  // each picture has two grids: the VAE's latent grid (pixels / 16) and the vision tower's
+  // (picture_grid, which snaps and resamples). The first/last clip pictures use the job's size;
+  // a reference carries its own, already 32-snapped, size.
+  std::vector<vision::PictureGrid> grids;      // the vision tower's
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> latent_grids;  // the VAE's
+  grids.reserve(pictures.size());
   for (const JobPicture& picture : pictures) {
-    if (picture.rgb.size() != picture_bytes) {
-      return bad(strf("a picture holds %zu bytes; at %ux%u it is %zu (8-bit RGB)", picture.rgb.size(), job.width, job.height, picture_bytes));
+    const std::uint32_t h = picture.reference ? picture.height : job.height;
+    const std::uint32_t w = picture.reference ? picture.width : job.width;
+    if (picture.reference && (h < 32 || w < 32 || h % 16 != 0 || w % 16 != 0)) {
+      return bad(strf("a reference picture is %ux%u; the engine sends references snapped to a multiple of 32 pixels", h, w));
     }
+    const std::size_t bytes = static_cast<std::size_t>(h) * w * 3;
+    if (picture.rgb.size() != bytes) {
+      return bad(strf("a picture holds %zu bytes; at %ux%u it is %zu (8-bit RGB)", picture.rgb.size(), h, w, bytes));
+    }
+    Result<vision::PictureGrid> grid = vision::picture_grid(h, w);
+    if (!grid) return std::move(grid).take_error();
+    grids.push_back(std::move(grid).value());
+    latent_grids.emplace_back(h / kPixelsPerCell, w / kPixelsPerCell);
   }
   if (job.latent_frames == 0 || job.audio_latents == 0) return bad("the job's tape has no video frames or no audio latents");
   if (job.ids.empty()) return bad("the prompt has no ids");
 
-  Result<vision::PictureGrid> one_grid = vision::picture_grid(job.height, job.width);
-  if (!one_grid) return std::move(one_grid).take_error();
-  const std::vector<vision::PictureGrid> grids(pictures.size(), one_grid.value());
   std::vector<vision::VisualSpan> spans;
   Result<std::vector<std::int32_t>> expanded = expand_picture_ids(job.ids, grids, job.image_token, &spans);
   if (!expanded) return std::move(expanded).take_error();
@@ -315,10 +357,12 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
   if (is_cancelled()) return cancelled_error();
   {
     const Clock::time_point started = Clock::now();
-    Result<NoiseTape> drawn = draw_noise_tape(job.seed, job.latent_frames, grid_h, grid_w, job.audio_latents, static_cast<std::uint32_t>(pictures.size()));
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> condition_grids;
+    for (const auto& [h, w] : latent_grids) condition_grids.emplace_back(h, w);
+    Result<NoiseTape> drawn = draw_noise_tape_grids(job.seed, job.latent_frames, grid_h, grid_w, job.audio_latents, condition_grids);
     if (!drawn) return with_context(std::move(drawn).take_error(), "the noise tape");
     NoiseTape& tape = drawn.value();
-    if (tape.conditions.size() != pictures.size()) return make_error(Errc::Internal, "the noise tape holds a different number of picture draws than the job has pictures");
+    if (tape.conditions.size() != pictures.size()) return make_error(Errc::Internal, "the noise tape holds a different number of picture draws than the job");
     out.tape.latent_frames = job.latent_frames;
     out.tape.latent_height = grid_h;
     out.tape.latent_width = grid_w;
@@ -328,8 +372,14 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
     for (std::size_t i = 0; i < pictures.size(); ++i) {
       NativeTape::Keyframe frame;
       frame.anchor = pictures[i].anchor;
+      frame.latent_height = latent_grids[i].first;
+      frame.latent_width = latent_grids[i].second;
       frame.noise = std::move(tape.conditions[i]);
-      out.tape.keyframes.push_back(std::move(frame));
+      if (pictures[i].reference) out.tape.image_refs.push_back(std::move(frame));
+      else out.tape.keyframes.push_back(std::move(frame));
+    }
+    if (out.tape.keyframes.size() != clip_count || out.tape.image_refs.size() != ref_count) {
+      return make_error(Errc::Internal, "the tape holds a different number of pictures than the job");
     }
     out.facts.tape_seconds = seconds_since(started);
   }
@@ -337,16 +387,21 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
   // ---- each picture's latent (the encoder), then the encoder is given back
   {
     const Clock::time_point started = Clock::now();
-    const std::size_t latent_values = static_cast<std::size_t>(kVideoLatentChannels) * grid_h * grid_w;
     for (std::size_t i = 0; i < pictures.size(); ++i) {
       if (is_cancelled()) return cancelled_error();
-      Result<std::vector<float>> latent = models.latent(pictures[i].rgb, job.height, job.width, asked);
+      const std::size_t latent_values = static_cast<std::size_t>(kVideoLatentChannels) * latent_grids[i].first * latent_grids[i].second;
+      const std::uint32_t h = pictures[i].reference ? pictures[i].height : job.height;
+      const std::uint32_t w = pictures[i].reference ? pictures[i].width : job.width;
+      Result<std::vector<float>> latent = models.latent(pictures[i].rgb, h, w, asked);
       if (!latent) return std::move(latent).take_error();
       if (latent->size() != latent_values) {
-        return make_error(Errc::Internal, strf("a picture's latent holds %zu values; a [%u, 1, %u, %u] grid has %zu", latent->size(), kVideoLatentChannels, grid_h, grid_w,
+        return make_error(Errc::Internal, strf("a picture's latent holds %zu values; a [%u, 1, %u, %u] grid has %zu", latent->size(), kVideoLatentChannels, latent_grids[i].first, latent_grids[i].second,
                                                latent_values));
       }
-      out.tape.keyframes[i].latent = std::move(latent).value();
+      NativeTape::Keyframe& frame = pictures[i].reference
+          ? out.tape.image_refs[static_cast<std::size_t>(pictures[i].frame_index)]
+          : out.tape.keyframes[i];
+      frame.latent = std::move(latent).value();
     }
     Status ended = models.end_latents();
     if (!ended.ok()) return std::move(ended).take_error();
@@ -362,7 +417,9 @@ Result<PictureStage> run_picture_stage(PictureModels& models, const PictureStage
     const Clock::time_point started = Clock::now();
     for (std::size_t i = 0; i < pictures.size(); ++i) {
       if (is_cancelled()) return cancelled_error();
-      Result<vision::VisionResult> seen = models.tower(pictures[i].rgb, job.height, job.width, asked);
+      Result<vision::VisionResult> seen = models.tower(pictures[i].rgb,
+                                                         pictures[i].reference ? pictures[i].height : job.height,
+                                                         pictures[i].reference ? pictures[i].width : job.width, asked);
       if (!seen) return std::move(seen).take_error();
       const vision::VisionResult& tower = seen.value();
       if (tower.tokens != grids[i].tokens() || tower.merged.size() != static_cast<std::size_t>(tower.tokens) * width.value()) {

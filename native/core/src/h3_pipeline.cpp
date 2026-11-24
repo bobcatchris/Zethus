@@ -772,7 +772,8 @@ Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_d
     job.keyframes.push_back(std::move(keyframe));
   }
 
-  // ---- reference images: up to 9 reference images in FastH3 Omni (Z-831)
+  // ---- reference images: up to 9 reference images in FastH3 Omni (Z-831). With the core's own picture
+  // stage (Z-845 IPC 1.9) the latents and their noise draws are in the in-memory tape instead of files.
   for (std::size_t i = 0; i < files.image_refs.size(); ++i) {
     const std::filesystem::path& ref_path = files.image_refs[i];
     if (ref_path.empty()) continue;
@@ -821,6 +822,21 @@ Result<StagedJob> read_staged_job(const StagedFiles& files, std::uint32_t text_d
     ref_entry.width = ref_w;
     ref_entry.rows = std::move(rows).value();
     job.image_refs.push_back(std::move(ref_entry));
+  }
+  if (native_tape != nullptr) {
+    for (const NativeTape::Keyframe& ref : native_tape->image_refs) {
+      const std::size_t ref_values = static_cast<std::size_t>(kVideoLatentChannels) * ref.latent_height * ref.latent_width;
+      if (ref.latent.size() != ref_values || ref.noise.size() != ref_values) {
+        return bad("a core-drawn reference picture does not fill its latent grid");
+      }
+      Result<std::vector<float>> rows = keyframe_rows(ref.latent, ref.noise, ref.latent_height, ref.latent_width);
+      if (!rows) return std::move(rows).take_error();
+      StagedJob::ImageRef entry;
+      entry.height = ref.latent_height;
+      entry.width = ref.latent_width;
+      entry.rows = std::move(rows).value();
+      job.image_refs.push_back(std::move(entry));
+    }
   }
   return job;
 }

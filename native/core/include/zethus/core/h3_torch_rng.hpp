@@ -57,5 +57,10 @@ inline constexpr std::uint32_t kVideoNoiseChannels = 24;
 inline constexpr std::uint32_t kAudioNoiseChannels = 32;
 Result<NoiseTape> draw_noise_tape(std::uint64_t seed, std::uint32_t latent_t, std::uint32_t latent_h, std::uint32_t latent_w, std::uint32_t audio_t,
                                   std::uint32_t condition_count);
+// IPC 1.9: each conditioning picture's own latent grid, in presentation order (first, last, then the
+// FastH3 references). The generator draws one normal tensor per picture, then the video and the audio
+// from the same stream - so the reference draws lead the tape exactly as the engine's do.
+Result<NoiseTape> draw_noise_tape_grids(std::uint64_t seed, std::uint32_t latent_t, std::uint32_t latent_h, std::uint32_t latent_w, std::uint32_t audio_t,
+                                          std::span<const std::pair<std::uint32_t, std::uint32_t>> condition_grids);
 
 }  // namespace zethus::h3

@@ -50,17 +50,18 @@ Result<std::vector<float>> TorchGenerator::randn(std::uint64_t count) {
 
 Result<std::vector<float>> torch_randn_f32(std::uint64_t seed, std::uint64_t count) { return TorchGenerator(seed).randn(count); }
 
-Result<NoiseTape> draw_noise_tape(std::uint64_t seed, std::uint32_t latent_t, std::uint32_t latent_h, std::uint32_t latent_w, std::uint32_t audio_t,
-                                  std::uint32_t condition_count) {
+Result<NoiseTape> draw_noise_tape_grids(std::uint64_t seed, std::uint32_t latent_t, std::uint32_t latent_h, std::uint32_t latent_w, std::uint32_t audio_t,
+                                          std::span<const std::pair<std::uint32_t, std::uint32_t>> condition_grids) {
   if (latent_t == 0U || latent_h == 0U || latent_w == 0U || audio_t == 0U) {
     return make_error(Errc::InvalidArgument, strf("noise tape: a grid of %u x %u x %u latents and %u audio frames has nothing to draw", latent_t, latent_h, latent_w, audio_t));
   }
-  if (condition_count > 2U) return make_error(Errc::InvalidArgument, strf("noise tape: %u conditioning pictures (a clip has a first and a last frame)", condition_count));
+  if (condition_grids.size() > 11U) return make_error(Errc::InvalidArgument, strf("noise tape: %zu conditioning pictures (at most two clip pictures and nine references)", condition_grids.size()));
   TorchGenerator generator(seed);
   NoiseTape tape;
   const std::uint64_t cell_count = static_cast<std::uint64_t>(latent_h) * latent_w;
-  for (std::uint32_t i = 0; i < condition_count; ++i) {
-    Result<std::vector<float>> draw = generator.randn(kVideoNoiseChannels * cell_count);
+  for (const auto& [h, w] : condition_grids) {
+    if (h == 0 || w == 0) return make_error(Errc::InvalidArgument, "noise tape: a conditioning picture has an empty latent grid");
+    Result<std::vector<float>> draw = generator.randn(kVideoNoiseChannels * std::uint64_t{h} * w);
     if (!draw) return std::move(draw).take_error();
     tape.conditions.push_back(std::move(draw).value());
   }
@@ -79,6 +80,12 @@ Result<NoiseTape> draw_noise_tape(std::uint64_t seed, std::uint32_t latent_t, st
     }
   }
   return tape;
+}
+
+Result<NoiseTape> draw_noise_tape(std::uint64_t seed, std::uint32_t latent_t, std::uint32_t latent_h, std::uint32_t latent_w, std::uint32_t audio_t,
+                                  std::uint32_t condition_count) {
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> grids(condition_count, {latent_h, latent_w});
+  return draw_noise_tape_grids(seed, latent_t, latent_h, latent_w, audio_t, grids);
 }
 
 }  // namespace zethus::h3
