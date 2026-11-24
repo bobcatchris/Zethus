@@ -540,17 +540,18 @@ def encode_conditioning_latents(job: dict, *, height: int, width: int, note=None
     return conditions
 
 
-def picture_pixels(image_b64, image_path, *, width: int, height: int):
+def picture_pixels(image_b64, image_path, *, width: int, height: int, resample=None):
     """A conditioning picture as the engine hands it to the video VAE's encoder and to the prompt encoder, with no torch: loaded upright and as RGB
     (:func:`engine_bridge._load_image_bytes`, the EXIF turn included) and resized to the job's size with PIL's ``resize((width, height))`` (the engine's
     ``_image_tensor`` does the same call before it makes the tensor). Returns the raw 8-bit RGB bytes, rows from the top, ``height * width * 3`` of them,
     or None when the job has no such picture. The core (IPC 1.6) reads exactly these bytes."""
     from . import engine_bridge
+    from PIL import Image
 
     image = engine_bridge._load_image_bytes(image_b64, image_path)
     if image is None:
         return None
-    return image.resize((int(width), int(height))).tobytes()
+    return image.resize((int(width), int(height)), resample or Image.Resampling.BICUBIC).tobytes()
 
 
 # --- the pre-stage -------------------------------------------------------------------------
@@ -635,13 +636,32 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
     clock = engine_bridge._PrestageClock()
     # the core's own text stage: the prompt's token ids, when the job has no picture and the core's window takes them
     core_ids = None
-    picture_items: list[tuple[str, str, str]] = []                 # the job's pictures the core makes latents of (IPC 1.6)
+    picture_items: list[tuple] = []                               # the job's pictures the core makes latents of (IPC 1.6, 1.9)
     has_picture = any(job.get(key) is not None for key in
                       ("image_b64", "image_path", "image_end_b64", "image_end_path"))
-    if core_pictures and has_picture and conditions is None:
+    refs = list((job.get("image_refs") or [])[:9])                # FastH3 Omni's ordered references
+    core_refs = core_pictures and bool(refs)
+    if core_pictures and (has_picture or core_refs) and conditions is None:
         wanted = [(anchor, b64_key, path_key) for anchor, b64_key, path_key in
                   (("first", "image_b64", "image_path"), ("end", "image_end_b64", "image_end_path"))
                   if job.get(b64_key) is not None or job.get(path_key) is not None]
+        if core_refs:
+            # the reference size is the engine's own: a 32-snapped canvas whose area is
+            # image_refs_relative_size percent of the target's (Z-831, _prepare_image_reference).
+            import math
+            from . import engine_bridge as _eb
+            rel = float(job.get("image_refs_relative_size") or 100.0)
+            budget = width * height * rel / 100.0
+            for index, ref in enumerate(refs):
+                data = ref if isinstance(ref, str) else (ref.get("image") or ref.get("url") or "")
+                src_b64 = data if data.startswith("data:") else None
+                image = _eb._load_image_bytes(src_b64, None if src_b64 else data)
+                if image is None:
+                    continue
+                ratio = image.width / image.height
+                short_edge = math.sqrt(budget / max(ratio, 1.0 / ratio))
+                rw, rh = _resolve_canvas(image.width, image.height, short_edge)
+                wanted.append((f"ref{index}", src_b64 or data, None if src_b64 else data, rw, rh))
         if width % 16 or height % 16:
             if note is not None:
                 note(f"{family}: the core's picture stage takes a size that is a multiple of 16 "
@@ -657,7 +677,10 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                             "the core's own picture stage has nothing to tokenise for")
                     encoder_file = engine_bridge._ck(named)
                 ids = qwen_tokens.prompt_token_ids_with_pictures(encoder_file, job.get("prompt") or "", len(wanted))
-            expanded = qwen_tokens.expanded_size(ids, len(wanted), height, width)
+            # each placeholder expands to its own picture's rows, not the job's for all of them
+            rows = sum(qwen_tokens.picture_rows(item[4], item[3]) if len(item) == 5 else qwen_tokens.picture_rows(height, width)
+                       for item in wanted)
+            expanded = len(ids) - len(wanted) + rows
             if expanded <= qwen_tokens.MAX_TOKENS:
                 core_ids, picture_items = ids, wanted
             elif note is not None:
@@ -833,20 +856,34 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
         # IPC 1.6: the pictures as the engine shows and encodes them (upright, RGB, resized to the job's size), as raw 8-bit pixels in the job's directory; the
         # core draws the tape, encodes the pictures and shows them to its encoder, and writes the job's latents beside these files
         import hashlib
+        from PIL import Image
 
         staged["staging"]["picture_stage"] = "core"
         staged["staging"]["pictures"] = []
         directory.mkdir(parents=True, exist_ok=True)
         with clock.span("pictures"):
-            for anchor, b64_key, path_key in picture_items:
-                pixels = picture_pixels(job.get(b64_key), job.get(path_key), width=width, height=height)
+            ref_paths = []
+            for item in picture_items:
+                anchor, b64_key, path_key = item[0], item[1], item[2]
+                is_ref = len(item) == 5
+                pw, ph = (item[3], item[4]) if is_ref else (width, height)
+                src_b64 = b64_key if isinstance(b64_key, str) and b64_key.startswith("data:") else job.get(b64_key)
+                src_path = path_key if is_ref else job.get(path_key)
+                pixels = picture_pixels(src_b64, src_path, width=pw, height=ph,
+                                        resample=Image.Resampling.LANCZOS if is_ref else None)
                 if pixels is None:
                     raise engine_bridge.HybridStagingRefused(f"{family}: the {anchor} picture could not be read")
-                name = "first_picture.rgb" if anchor == "first" else "last_picture.rgb"
+                name = f"{anchor}_{pw}x{ph}.rgb" if is_ref else ("first_picture.rgb" if anchor == "first" else "last_picture.rgb")
                 (directory / name).write_bytes(pixels)
-                staged["first_picture_rgb_path" if anchor == "first" else "last_picture_rgb_path"] = str(directory / name)
-                staged["staging"]["pictures"].append({"anchor": anchor, "file": name, "width": width, "height": height,
-                                                      "bytes": len(pixels), "sha256": hashlib.sha256(pixels).hexdigest()})
+                if is_ref:
+                    ref_paths.append(str(directory / name))
+                else:
+                    staged["first_picture_rgb_path" if anchor == "first" else "last_picture_rgb_path"] = str(directory / name)
+                staged["staging"]["pictures"].append({"anchor": anchor, "file": name, "width": pw, "height": ph,
+                                                       "bytes": len(pixels), "sha256": hashlib.sha256(pixels).hexdigest()})
+            if ref_paths:
+                # the client sends these paths in GenerateSpec.image_refs; the core reads raw RGB
+                staged["image_ref_latent_paths"] = ref_paths
     for key, name in ((("initial_video_noise_path", "video_noise"), ("initial_audio_noise_path", "audio_noise"))
                       if noises is not None else ()):
         write = staging.write_safetensors(directory / f"{name}.safetensors",

@@ -840,7 +840,14 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   };
   // The text is one of two things: the states the gateway's encoder staged (with their tags), or the prompt's token ids (IPC 1.4) which the core encodes itself.
   const bool core_text = spec.text_token_ids.has_value();
-  const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value();
+  // Z-845 IPC 1.9: a reference image may also arrive as raw RGB (the core's picture stage);
+  // the gateway names it `reference_<i>_<w>x<h>.rgb`, and a staged reference latent keeps its
+  // `.safetensors` path. The two representations never ride the same field entry.
+  const auto raw_reference = [](const PayloadRef& ref) { return !ref.path.empty() && ref.path.size() > 4 &&
+      ref.path.compare(ref.path.size() - 4, 4, ".rgb") == 0; };
+  std::size_t raw_ref_count = 0;
+  for (const PayloadRef& ref : spec.image_refs) if (raw_reference(ref)) ++raw_ref_count;
+  const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value() || raw_ref_count != 0;
   if (core_text) {
     if (!has_core_h3_text_stage(family)) return "the family '" + std::string(family) + "' has no text encoder in this core: text_token_ids is not defined for it";
     if (spec.text_hidden_states || spec.text_token_tags) {
@@ -850,17 +857,24 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
     if (manifest != nullptr && manifest->find("text_encoder") == nullptr) return "the manifest of family '" + std::string(family) + "' names no text_encoder component to run";
     // A first or last frame is shown to the encoder with the prompt (its presentation has the picture), which needs the vision tower: a job with a picture sends
     // it as pixels (first_picture_rgb, last_picture_rgb: the core's picture stage, IPC 1.6) or stages its text.
-    if ((spec.image_start || spec.image_end) && !core_pictures) {
-      return "a job with a first or last frame shows its pictures to the text encoder, which needs the vision tower: send the pictures as pixels (first_picture_rgb "
-             "and last_picture_rgb, the core's picture stage) or stage its text (text_hidden_states and text_token_tags) instead of sending text_token_ids";
+    if ((spec.image_start || spec.image_end || raw_ref_count != 0) && !core_pictures) {
+      return "a job with a first or last frame or reference pictures shows them to the text encoder, which needs the vision tower: send them as pixels "
+             "(the core's picture stage) or stage its text (text_hidden_states and text_token_tags) instead of sending text_token_ids";
     }
   }
   // IPC 1.6: the core's picture stage. The pictures are raw pixel files; the core draws the tape and encodes them, so nothing else of the job's inputs is staged.
   if (core_pictures) {
     if (!has_core_h3_pictures_stage(family)) {
-      return "the family '" + std::string(family) + "' has no picture stage in this core: first_picture_rgb and last_picture_rgb are not defined for it";
+      return "the family '" + std::string(family) + "' has no picture stage in this core: its pictures as pixels are not defined for it";
     }
-    if (!core_text) return "first_picture_rgb and last_picture_rgb need text_token_ids: the core shows the pictures to its own text encoder, with the prompt";
+    if (!core_text) return "pictures as pixels need text_token_ids: the core shows the pictures to its own text encoder, with the prompt";
+    if (raw_ref_count > 9) return strf("%zu reference pictures; FastH3 Omni takes at most 9", raw_ref_count);
+    for (const PayloadRef& ref : spec.image_refs) {
+      if (raw_reference(ref) && !staged_by_path(ref)) return "a reference picture as pixels must name its raw RGB file by path";
+      if (!raw_reference(ref) && (spec.first_picture_rgb || spec.last_picture_rgb || raw_ref_count != 0)) {
+        return "a job whose pictures are encoded in the core sends every reference as pixels, not as a staged latent";
+      }
+    }
     for (const auto& [ref, field] : {std::pair{&spec.first_picture_rgb, "first_picture_rgb"}, std::pair{&spec.last_picture_rgb, "last_picture_rgb"}}) {
       if (ref->has_value() && (!staged_by_path(*ref) || (*ref)->inline_bytes || (*ref)->region)) {
         return strf("%s must name the raw pixel file by path (8-bit RGB, rows from the top): the core writes the job's latents beside it", field);
@@ -2816,9 +2830,17 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     }
     if (staged_by_path(spec.end_frame_latent)) pjob.staged.end_frame_latent = spec.end_frame_latent->path;
   }
-  for (const PayloadRef& ref : spec.image_refs) {
-    if (staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
-  }
+    if (core_pictures) {
+      // with pixels the core's own tape (below) is the noise and the keyframes; a raw reference
+      // pixel path is not a staged latent and is read by the picture stage instead.
+      for (const PayloadRef& ref : spec.image_refs) {
+        if (!raw_reference(ref) && staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
+      }
+    } else {
+      for (const PayloadRef& ref : spec.image_refs) {
+        if (staged_by_path(ref)) pjob.staged.image_refs.push_back(ref.path);
+      }
+    }
   const std::uint32_t schedule_steps = fields.stage_1_sigmas.size() > 1 ? static_cast<std::uint32_t>(fields.stage_1_sigmas.size()) - 1u : 0u;
   pjob.steps = spec.steps != 0 ? spec.steps : (schedule_steps != 0 ? schedule_steps : config_.default_steps);
   pjob.shift = fields.shift > 0.0 ? fields.shift : h3::kDefaultVideoShift;
@@ -2971,6 +2993,45 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
         fail(strf("%s '%s' could not be read", source.field, path_to_utf8(file).c_str()));
         return;
       }
+      if (picture_dir.empty()) picture_dir = std::filesystem::absolute(file, ec).parent_path();
+      pictures.push_back(std::move(picture));
+    }
+    // Z-845 IPC 1.9: FastH3 reference pictures as raw RGB. The gateway names each file
+    // `reference_<i>_<w>x<h>.rgb`, so the VAE's latent grid is w/16 x h/16 and the vision tower
+    // takes it from the same pixels. They follow the clip pictures in prompt order.
+    for (const PayloadRef& ref : spec.image_refs) {
+      if (!raw_reference(ref)) continue;
+      const std::filesystem::path file = path_from_utf8(ref.path);
+      const std::string name = file.filename().string();
+      const std::size_t x = name.rfind('_'), split = name.rfind('x', x == std::string::npos ? 0 : x);
+      const std::size_t dot = name.rfind('.');
+      if (x == std::string::npos || split == std::string::npos || dot == std::string::npos || split < x || dot < split) {
+        fail("a reference picture must be named reference_<index>_<width>x<height>.rgb: " + name);
+        return;
+      }
+      int index = 0, w = 0, h = 0;
+      if (std::sscanf(name.c_str(), "reference_%d_%dx%d.rgb", &index, &w, &h) != 3 || w <= 0 || h <= 0 || w % 16 || h % 16) {
+        fail("a reference picture's name must carry a positive 16-aligned size: " + name);
+        return;
+      }
+      std::error_code ec;
+      const std::uintmax_t size = std::filesystem::file_size(file, ec);
+      const std::uintmax_t want = std::uintmax_t{w} * std::uintmax_t{h} * 3;
+      if (ec || size != want) {
+        fail(strf("reference picture '%s' %s: a %dx%d picture is %llu bytes of 8-bit RGB", name.c_str(),
+                  ec ? ("cannot be read: " + ec.message()).c_str() : "has the wrong size", w, h, static_cast<unsigned long long>(want)));
+        return;
+      }
+      h3::JobPicture picture;
+      picture.reference = true;
+      picture.anchor = h3::Anchor::Frame;
+      picture.frame_index = static_cast<std::int32_t>(index);
+      picture.width = static_cast<std::uint32_t>(w);
+      picture.height = static_cast<std::uint32_t>(h);
+      picture.rgb.resize(static_cast<std::size_t>(want));
+      std::ifstream in(file, std::ios::binary);
+      in.read(reinterpret_cast<char*>(picture.rgb.data()), static_cast<std::streamsize>(picture.rgb.size()));
+      if (!in) { fail("reference picture '" + name + "' could not be read"); return; }
       if (picture_dir.empty()) picture_dir = std::filesystem::absolute(file, ec).parent_path();
       pictures.push_back(std::move(picture));
     }

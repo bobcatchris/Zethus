@@ -356,6 +356,26 @@ def section_prestage() -> None:
               and only_last["text_token_ids"].count(qwen_tokens.IMAGE_PAD) == 1
               and qwen_tokens.IMAGE_PAD in only_last["text_token_ids"] and [ord(c) for c in "<Picture 1>: "] == only_last["text_token_ids"][:13])
 
+        # Z-845 IPC 1.9: FastH3's reference pictures as raw RGB, with their own 32-snapped size.
+        ran.update({"encode": 0, "draw": 0, "conditioning": 0})
+        ref_job = {"job_id": job_ids[8] if len(job_ids) > 8 else "h3_core_pictures_refs",
+                   "model_id": "FastH3-Omni-8-Step-V1-pruned_rank8_w4a8_mixed", "prompt": BEACH,
+                   "resolution": "832x480", "frames": 22, "seed": 1234,
+                   "image_refs": ["data:image/png;base64," + base64.b64encode(picture_png(200, 80, 9)).decode()],
+                   "image_refs_relative_size": 100}
+        with_refs = h3_hybrid.h3_prestage(ref_job, core_pictures=True, **base)
+        ref_files = [str(p) for p in Path(with_refs["staging"]["dir"]).glob("ref0_*.rgb")]
+        check("a references-only job stages the reference as raw RGB, with one placeholder and no worker model",
+              len(ref_files) == 1 and with_refs.get("image_ref_latent_paths") == ref_files
+              and with_refs["text_token_ids"].count(qwen_tokens.IMAGE_PAD) == 1
+              and ran == {"encode": 0, "draw": 0, "conditioning": 0}
+              and "initial_video_noise_path" not in with_refs and "text_hidden_states_path" not in with_refs, str(ran))
+        check("the reference file is 8-bit RGB at the engine's 32-snapped size",
+              Path(ref_files[0]).stat().st_size == int(Path(ref_files[0]).name.split("_")[1].split("x")[0]) * int(Path(ref_files[0]).name.split("x")[1].split(".rgb")[0]) * 3)
+        ref_spec = native_client.ZethusCoreClient._generate_spec(None, {**ref_job, **with_refs})
+        check("the spec sends the reference RGB paths in image_refs, not staged latents",
+              ref_spec.get("image_refs") == [{"path": p} for p in ref_files] and "text_token_ids" in ref_spec, str(ref_spec.get("image_refs")))
+
         rotated = h3_hybrid.h3_prestage({**job, "job_id": job_ids[3], "image_b64": base64.b64encode(picture_png(60, 100, 3, orientation=6)).decode(), "image_end_b64": None},
                                         core_pictures=True, **base)
         upright = Image.open(io.BytesIO(picture_png(60, 100, 3))).convert("RGB").transpose(Image.ROTATE_270).resize((width, height)).tobytes()

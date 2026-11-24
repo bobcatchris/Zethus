@@ -4887,10 +4887,9 @@ def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities:
         return False
     if any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
         return False
-    # Z-845: reference pictures (FastH3 Omni) are shown to the encoder by the worker's vision tower
-    # until pictures.h3 carries them as pixels too. core_ids would make h3_prestage drop the staged
-    # conditions, silently dropping every reference - keep these jobs on the staged text path.
-    if job.get("image_refs"):
+    # Z-845: references need the core's picture stage (its vision tower); until a core that
+    # advertises pictures.h3 claims that stage, keep the worker's staged text for these jobs.
+    if job.get("image_refs") and not core_h3_pictures_wanted(family, job, core_capabilities):
         return False
     capabilities = core_capabilities
     if capabilities is None:
@@ -4976,7 +4975,8 @@ def core_h3_pictures_wanted(family: str, job: dict | None = None, core_capabilit
     job = job or {}
     if job.get("benchmark") or job.get("strict_backend"):
         return False
-    if not any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+    if not any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")) \
+            and not job.get("image_refs"):
         return False
     capabilities = core_capabilities
     if capabilities is None:
