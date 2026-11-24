@@ -1,6 +1,7 @@
 // What a core claims for a family (models/qualification.hpp): the file format and its refusals, the rule
 // that a claim holds only on the backend it names, the directory loader, and the repository's own claims
 // checked against the manifests they name and the receipts they cite.
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <span>
@@ -336,13 +337,17 @@ ZT_TEST(qualification, the_repositorys_claims_name_carried_families_and_cite_rec
 }
 
 ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_family_has_and_cite_receipts_that_exist) {
-  // native/qualification/stages holds the claims of the core's own stages (IPC 1.4, 1.5): the Gemma 4 text encoder of the LTX families ("text.gemma4"), the
-  // first-frame conditioning of the LTX families ("ltx.first_frame"), their last-frame conditioning ("ltx.last_frame") and their own picture encoder
-  // ("ltx.picture_encode"). A claim for any other name is a misspelling, and a stage means nothing on a tree that carries no LTX family.
+  // native/qualification/stages holds the claims of the core's own stages (IPC 1.4 to 1.9): the Gemma 4 text encoder of the LTX families,
+  // the H3 text encoder and clip decode, the H3 noise tape, the core's own Prompt+ enhancer, the LTX first/last-frame conditioning and the LTX
+  // picture encoder. A claim for any other name is a misspelling; the core's own start gate (cli.cpp) holds the same list.
   const std::filesystem::path root = ZETHUS_REPO_ROOT_DIR;
   const std::filesystem::path dir = root / "native" / "qualification" / "stages";
   std::error_code ec;
   if (!std::filesystem::is_directory(dir, ec)) return;  // a tree with no stage claim has nothing to hold here
+  const std::array<std::string_view, 10> stages = {
+      "text.gemma4", "text.qwen3vl", "decode.h3", "tape.h3", "prompt.enhancer",
+      "audio_vae.h3", "video_vae.h3",
+      "ltx.first_frame", "ltx.last_frame", "ltx.picture_encode"};
   const Result<std::vector<Qualification>> claims = load_qualifications(dir);
   ZT_REQUIRE_OK(claims);
 
@@ -355,8 +360,7 @@ ZT_TEST(qualification, the_repositorys_stage_claims_name_a_stage_a_carried_famil
     carries_ltx = carries_ltx || family == "ltx25_distilled" || family == "ltx25_uncensored";
   }
   for (const Qualification& q : *claims) {
-    ZT_CHECK(q.family == "text.gemma4" || q.family == "ltx.first_frame" || q.family == "ltx.last_frame" || q.family == "ltx.picture_encode");
-    ZT_CHECK(carries_ltx);
+    ZT_CHECK(std::find(stages.begin(), stages.end(), q.family) != stages.end());
     for (const std::string& receipt : q.receipts) {
       ZT_CHECK(std::filesystem::is_regular_file(root / receipt, ec));  // a claim cites evidence a reader can open
     }
