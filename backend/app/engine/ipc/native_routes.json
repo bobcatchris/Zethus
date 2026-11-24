@@ -693,10 +693,11 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {
-        "kind": "h3_staged"
+        "kind": "h3_staged",
+        "image_refs": true
       },
       "qualification": "e2e_verified",
-      "reason": "FastH3 Omni W4A8 all-core proof on windows+gfx1100, Z-845: judge verdict CORE MODELS, GATEWAY STAGED - transformer (VSA), text_encoder, video_vae, audio_vae all native by the raised claims, spill 0.0 MB, Profile 4. Reference pictures (image_refs) stay on the worker until pictures.h3 is judged: a job carrying them is not taken by this entry"
+      "reason": "FastH3 Omni W4A8 all-core proof on windows+gfx1100, Z-845: judge verdict CORE MODELS, GATEWAY STAGED - transformer (VSA), text_encoder, video_vae, audio_vae all native by the raised claims, spill 0.0 MB, Profile 4. Reference pictures (image_refs) are accepted with staged text and staged reference latents (the worker's vision tower and VAE still prepare them); a fully worker-free reference path is gated on pictures.h3 being judged for image_refs jobs"
     },
     {
       "family": "ltx23_distilled",
