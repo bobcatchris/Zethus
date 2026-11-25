@@ -24,6 +24,45 @@ the 210-byte Q6_K tensors to `ZETHUS_OP_Q6_K_GEMV` (ABI 1.25) or left them on th
 | 7900 XTX | Q4_K + Q6_K card, clean HEAD `41a870772` | qwen9b Prompt+ | 48 tok | none | host scalar | text | 406.4618 | **coherent, 48 tok** (`enh_995032cff`, load 0.337 s) |
 | 7900 XTX | full-step device, ABI 1.26 fused kinds | qwen9b Prompt+ | 48 tok | none | device (GDN/attention/norms on card) | text | 11.64 | **coherent, same 48-token text** (`z845_dev`, run 1; load 2.20 s) |
 | 7900 XTX | full-step device, ABI 1.26 fused kinds | qwen9b Prompt+ | 48 tok | none | device | text | 11.32 | coherent, second job on the same core - weights stayed resident (run 2; load 2.07 s) |
+| 7900 XTX | full-step device, ABI 1.27 step graph | qwen9b Prompt+ | 48 tok | none | device (pos in buffer, graphed) | text | 9.16 | **coherent, verbatim 48-token text** (`z845_graph`, run 1; load 1.44 s) |
+| 7900 XTX | full-step device, ABI 1.27 step graph | qwen9b Prompt+ | 48 tok | none | device | text | 10.16 | coherent, second job same core - resident weights (run 2; load 2.16 s) |
+
+## One submission per step: ABI 1.27 step graphs (2026-11-24 evening, commit `5078485b0`)
+
+The decode step is captured once (on the second T=1 step) into a `hipGraphExec_t` and replayed with a
+single `hipGraphLaunch` per token. Two ABI changes make the capture legal: `QWEN_ATTN_PREP`/`ATTN_CORE`
+take the position in an F32 device buffer instead of `desc.scalar` (scalar must be 0), and the backend
+table gains `graph_begin/end/play/destroy` (sizeof 16+23*8, MINOR 27). The replay is ordered **after**
+the token's embedding-row and position uploads on the same stream - playing before them replayed the
+previous token's inputs and produced incoherent text (caught and fixed before banking). The split
+matvec kinds also now serve every decode row: the old `rows >= 2048` gate left 32-row SSM projections
+on 32 threads in the batch walk.
+
+Measured decode: **mean 25.34 ms/token over 96 steps (2 jobs x 48) = 39.5 tok/s**, against 38.1 ms
+(26.2 tok/s) for the direct-submission stage-D build and 3.25 s/token for the host-stage baseline
+(**128x**). Job walls 9.16 / 10.16 s; both answers are the host baseline's verbatim 48-token text;
+spill stayed under the 256 MiB floor; the second job uploaded embedding rows only (residency holds).
+Per-step receipts: `2026-11-24-z845-step-graph-timing.txt` (upload ~0.8 ms + sync ~24.9 ms per step).
+
+Steady-state kernel costs on this build (`2026-11-24-z845-kernel-cost-table.txt`, tight-loop
+microbench, 300 iters, one sync - per-call-sync profiles idle the clocks and inflate ~8x):
+
+```
+q4 gate/up 12288x4096   0.071-0.088 ms   321-397 GB/s
+q4 ffn_down 4096x12288  0.082-0.088 ms   ~346 GB/s
+q6 ffn_down 4096x12288  0.090-0.101 ms   408-462 GB/s
+q6 qkv     8192x4096    0.060-0.061 ms   ~450 GB/s
+q6 head    248320x4096  2.106-2.129 ms   ~395 GB/s
+graph node 1.2 us vs direct submission 6.8 us; fused+elementwise subtotal 2.54-2.72 ms/token
+```
+
+Attribution at 25.3 ms: GEMVs ~14 ms (latency-bound at 320-460 GB/s vs the card's ~960 GB/s peak),
+fused+elementwise ~2.6 ms, ~470 graph nodes ~0.6 ms, uploads ~0.8 ms; ~5 ms still unattributed.
+The gap to the 60 tok/s target (16.7 ms) is kernel bandwidth/latency, not dispatch anymore. A
+4-rows-per-warp rewrite aimed at amortizing x re-reads regressed (q6 ffn_down 99 -> 266 us: fewer
+warps = less latency hiding) and was reverted; parity stayed green throughout, which is how a stale
+embedded code object masqueraded as a kernel regression for one build cycle - the DLL relink, not the
+source, was the fix.
 
 ## The whole-step device forward (stage D, 2026-11-24 late)
 

@@ -1,0 +1,7 @@
+    [hip_qwen_stage] q4 gate/up 12288x4096: 0.071 ms/launch, 397 GB/s effective
+    [hip_qwen_stage] q4 ffn_down 4096x12288: 0.088 ms/launch, 321 GB/s effective
+    [hip_qwen_stage] q6 ffn_down 4096x12288: 0.090 ms/launch, 462 GB/s effective
+    [hip_qwen_stage] q6 qkv 8192x4096: 0.060 ms/launch, 456 GB/s effective
+    [hip_qwen_stage] q6 head 248320x4096: 2.129 ms/launch, 392 GB/s effective
+    [hip_qwen_stage] 200x ADD(4096): direct 6.8 us/node, graph 1.2 us/node
+    [hip_qwen_stage] fused+elementwise subtotal: 2.54 ms/token
