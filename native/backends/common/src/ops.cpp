@@ -880,7 +880,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
   const bool nvfp4 = p.kind == OpKind::DequantNvfp4 || p.kind == OpKind::QuantNvfp4;  // scalar is the tensor scale
   const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
-                            rotate_quant || nvfp4 || p.kind == OpKind::QwenAttnPrep || p.kind == OpKind::QwenAttnCore;
+                            rotate_quant || nvfp4;
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
     if (l2_clamp && p.has(ZETHUS_ROWNORM_RMS)) return invalid("op: ROW_NORM L2_CLAMP and RMS are mutually exclusive");
@@ -913,7 +913,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   }
   // The fused Prompt+ stages (ABI 1.26) take their geometry from the descriptor: value heads pair into key
   // heads two to one (GDN) and query heads group four to one (attention), every attention head width is even
-  // for the RoPE pairs, scalar is the first position, and the appended rows must lie inside the arenas.
+  // for the RoPE pairs, and the first position rides in the pos buffer (ABI 1.27) so a recorded graph replays.
   if (p.kind == OpKind::QwenGdnHeads && p.heads % 2 != 0) {
     return invalid(strf("op: QWEN_GDN_HEADS pairs two value heads to a key head; heads %lld is not a pair", static_cast<long long>(p.heads)));
   }
@@ -922,10 +922,11 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                         kind_name, static_cast<long long>(p.heads), static_cast<long long>(p.head_dim)));
   }
   if (p.kind == OpKind::QwenAttnPrep || p.kind == OpKind::QwenAttnCore) {
-    // the appended rows of this call must lie inside the arenas
-    const double last = static_cast<double>(p.scalar) + static_cast<double>(p.rows) - 1.0;
-    if (last >= static_cast<double>(p.cols)) {
-      return invalid(strf("op: %s fills position %.0f into arenas of %lld rows", kind_name, last, static_cast<long long>(p.cols)));
+    // a call of more positions than the arenas hold is malformed; positions below that are read from
+    // the device buffer at run time (the graph contract) and the engine keeps them inside cols
+    if (static_cast<double>(p.rows) > static_cast<double>(p.cols)) {
+      return invalid(strf("op: %s steps %lld positions through arenas of %lld rows", kind_name, static_cast<long long>(p.rows),
+                          static_cast<long long>(p.cols)));
     }
   }
   // TILE_SCORES: scalar is the rotation group. 64 is the ConvRot group of the checkpoints (convrot_group_size(384)), 0 leaves the
@@ -1300,6 +1301,7 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("qk_w", DType::F32, {d * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("kcache", DType::F32, {cols, heads / 4, d}, true, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("vcache", DType::F32, {cols, heads / 4, d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("pos", DType::F32, {1}, false, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::QwenAttnCore: {
@@ -1309,6 +1311,7 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("kcache", DType::F32, {cols, heads / 4, d}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("vcache", DType::F32, {cols, heads / 4, d}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("attn_out", DType::F32, {rows, heads * d}, true, -1)); !s.ok()) return std::move(s).take_error();
+      if (Status s = add(buffer("pos", DType::F32, {1}, false, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::DequantNvfp4: {

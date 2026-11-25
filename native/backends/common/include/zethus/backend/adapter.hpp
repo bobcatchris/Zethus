@@ -69,7 +69,14 @@ class DeviceContext {
   virtual Result<ContextInfo> info() = 0;
   // Blocks until all work enqueued on the context has finished, and reports a failure of that work.
   virtual Status synchronize() = 0;
-  virtual Result<void*> allocate(std::uint64_t bytes) = 0;
+
+  // ABI 1.27 step graph: a backend that can record a run of op_run calls into a replayable
+  // submission implements these; the defaults answer Unsupported and the host runs sequences
+  // directly. The rules are in zethus/abi/backend.h.
+  virtual Status graph_begin() { return make_error(Errc::Unsupported, "this backend records no step graphs"); }
+  virtual Status graph_end(std::uint64_t* out_handle) { (void)out_handle; return make_error(Errc::Unsupported, "this backend records no step graphs"); }
+  virtual Status graph_play(std::uint64_t handle) { (void)handle; return make_error(Errc::Unsupported, "this backend records no step graphs"); }
+  virtual Status graph_destroy(std::uint64_t handle) { (void)handle; return make_error(Errc::Unsupported, "this backend records no step graphs"); }  virtual Result<void*> allocate(std::uint64_t bytes) = 0;
   virtual Status release(void* device_ptr) = 0;
   // Both copies are complete when they return: the host pointer is not used afterwards.
   virtual Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) = 0;

@@ -37,6 +37,15 @@ class HipContext final : public backend::DeviceContext {
 
   Result<backend::ContextInfo> info() override;
   Status synchronize() override;
+
+  // ABI 1.27 step graph. begin/end wrap a run of this context's launches (and its uploads/downloads,
+  // which the runtime records as memcpy nodes from the pinned staging ring) into an instantiated
+  // execution graph held by the context; play submits it as one unit on the stream; destroy frees it.
+  // synchronize is refused while a recording is open (the capture must end first).
+  Status graph_begin() override;
+  Status graph_end(std::uint64_t* out_handle) override;
+  Status graph_play(std::uint64_t handle) override;
+  Status graph_destroy(std::uint64_t handle) override;
   Result<void*> allocate(std::uint64_t bytes) override;
   Status release(void* device_ptr) override;
 
@@ -146,6 +155,10 @@ class HipContext final : public backend::DeviceContext {
   const HipRuntime& hip_;
   std::int32_t ordinal_;
   hipStream_t stream_{nullptr};
+  // ABI 1.27: open recording state and the graphs this context owns.
+  bool capturing_{false};
+  std::uint64_t graph_next_id_{1};
+  std::unordered_map<std::uint64_t, std::pair<hipGraph_t, hipGraphExec_t>> graphs_;
   // ABI 1.10 (all null / empty until the first asynchronous upload, except the mark events, which are made as marks are taken).
   hipStream_t copy_stream_{nullptr};
   StagingSlot staging_[kStagingSlots];

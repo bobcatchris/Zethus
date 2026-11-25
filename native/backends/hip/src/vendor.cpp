@@ -86,6 +86,14 @@ Status resolve(const Table& table, const char* symbol, Fn& out) {
     }                                                                        \
   } while (0)
 
+// An entry point the plugin can live without: a null member means the feature is absent, and the
+// caller that needs it answers Unsupported (ABI 1.27 step graphs on an older hiprt).
+#define ZETHUS_RESOLVE_OPTIONAL(table, member, symbol)                       \
+  do {                                                                       \
+    Status zethus_resolved = resolve((table), symbol, (table).member);       \
+    if (!zethus_resolved.ok()) (table).member = nullptr;                     \
+  } while (0)
+
 }  // namespace
 
 std::vector<std::filesystem::path> vendor_search_directories() {
@@ -133,6 +141,14 @@ Result<const HipRuntime*> load_hip_runtime() {
   ZETHUS_RESOLVE(*table, stream_create_with_flags, "hipStreamCreateWithFlags");
   ZETHUS_RESOLVE(*table, stream_destroy, "hipStreamDestroy");
   ZETHUS_RESOLVE(*table, stream_synchronize, "hipStreamSynchronize");
+  // ABI 1.27: optional on the loader's contract (an old hiprt.dll has no symbols; the context checks).
+  ZETHUS_RESOLVE_OPTIONAL(*table, stream_begin_capture, "hipStreamBeginCapture");
+  ZETHUS_RESOLVE_OPTIONAL(*table, stream_end_capture, "hipStreamEndCapture");
+  ZETHUS_RESOLVE_OPTIONAL(*table, graph_instantiate, "hipGraphInstantiateWithFlags");
+  ZETHUS_RESOLVE_OPTIONAL(*table, graph_launch, "hipGraphLaunch");
+  ZETHUS_RESOLVE_OPTIONAL(*table, graph_upload, "hipGraphUpload");
+  ZETHUS_RESOLVE_OPTIONAL(*table, graph_destroy, "hipGraphDestroy");
+  ZETHUS_RESOLVE_OPTIONAL(*table, graph_exec_destroy, "hipGraphExecDestroy");
   ZETHUS_RESOLVE(*table, malloc, "hipMalloc");
   ZETHUS_RESOLVE(*table, free, "hipFree");
   ZETHUS_RESOLVE(*table, memcpy_async, "hipMemcpyAsync");

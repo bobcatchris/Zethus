@@ -42,6 +42,15 @@ struct HipRuntime {
   hipError_t (*stream_create_with_flags)(hipStream_t*, unsigned int) = nullptr;
   hipError_t (*stream_destroy)(hipStream_t) = nullptr;
   hipError_t (*stream_synchronize)(hipStream_t) = nullptr;
+  // ABI 1.27 step graph: stream capture and execution-graph submit. Resolved optionally; a runtime
+  // without them leaves the pointers null and the context answers Unsupported from graph_begin.
+  hipError_t (*stream_begin_capture)(hipStream_t, int mode) = nullptr;  // hipStreamCaptureMode
+  hipError_t (*stream_end_capture)(hipStream_t, hipGraph_t*) = nullptr;
+  hipError_t (*graph_instantiate)(hipGraphExec_t*, hipGraph_t, unsigned long long flags) = nullptr;
+  hipError_t (*graph_launch)(hipGraphExec_t, hipStream_t) = nullptr;
+  hipError_t (*graph_upload)(hipGraphExec_t, hipStream_t) = nullptr;
+  hipError_t (*graph_destroy)(hipGraph_t) = nullptr;
+  hipError_t (*graph_exec_destroy)(hipGraphExec_t) = nullptr;
   hipError_t (*malloc)(void**, std::size_t) = nullptr;
   hipError_t (*free)(void*) = nullptr;
   hipError_t (*memcpy_async)(void*, const void*, std::size_t, hipMemcpyKind, hipStream_t) = nullptr;

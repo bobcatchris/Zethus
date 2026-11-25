@@ -182,11 +182,11 @@ ZT_TEST(gemm_batch_host, the_descriptor_rules_hold) {
 }
 
 zethus_op_desc qwen(std::int32_t kind, std::int64_t rows, std::int64_t cols, std::int64_t heads, std::int64_t dim,
-                    double eps, double scalar) {
+                    double eps, double scalar = 0.0) {
   zethus_op_desc d = desc(kind, rows, cols, heads);
   d.head_dim = dim;
   d.eps = eps;
-  d.scalar = scalar;
+  d.scalar = scalar;  // ABI 1.27: the attention kinds take the position in a buffer; scalar must be 0
   return d;
 }
 
@@ -208,20 +208,20 @@ ZT_TEST(gemm_batch_host, qwen_stage_descriptor_rules) {
     zethus_op_desc d = qwen(ZETHUS_OP_QWEN_GDN_HEADS, 3, 0, 31, 128, 1e-5, 0.0);
     ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
   }
+  {  // scalar is unused by every fused stage kind since 1.27 (the position rides in a buffer)
+    zethus_op_desc d = qwen(ZETHUS_OP_QWEN_ATTN_PREP, 3, 64, 16, 256, 1e-6, 5.0);
+    ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
+  }
   {  // GDN_CONV keeps heads at zero, GDN_HEADS keeps cols at zero
     zethus_op_desc d = qwen(ZETHUS_OP_QWEN_GDN_CONV, 3, 8192, 4, 128, 1e-6, 0.0);
     ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
     d = qwen(ZETHUS_OP_QWEN_GDN_HEADS, 3, 8192, 32, 128, 1e-5, 0.0);
     ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
   }
-  {  // scalar is the first position for the attention kinds, unused by the GDN kinds
-    zethus_op_desc d = qwen(ZETHUS_OP_QWEN_GDN_HEADS, 3, 0, 32, 128, 1e-5, 2.0);
-    ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
-  }
-  zethus_op_desc okc = qwen(ZETHUS_OP_QWEN_GDN_CONV, 3, 8192, 0, 128, 1e-6, 0.0);
+    zethus_op_desc okc = qwen(ZETHUS_OP_QWEN_GDN_CONV, 3, 8192, 0, 128, 1e-6, 0.0);
   zethus_op_desc okh = qwen(ZETHUS_OP_QWEN_GDN_HEADS, 3, 0, 32, 128, 1e-5, 0.0);
-  zethus_op_desc okp = qwen(ZETHUS_OP_QWEN_ATTN_PREP, 3, 64, 16, 256, 1e-6, 5.0);
-  zethus_op_desc oko = qwen(ZETHUS_OP_QWEN_ATTN_CORE, 1, 64, 16, 256, 0.0, 41.0);
+  zethus_op_desc okp = qwen(ZETHUS_OP_QWEN_ATTN_PREP, 3, 64, 16, 256, 1e-6);
+  zethus_op_desc oko = qwen(ZETHUS_OP_QWEN_ATTN_CORE, 1, 64, 16, 256, 0.0);
   ZT_CHECK_OK(backend::validate_op_desc(&okc));
   ZT_CHECK_OK(backend::validate_op_desc(&okh));
   ZT_CHECK_OK(backend::validate_op_desc(&okp));

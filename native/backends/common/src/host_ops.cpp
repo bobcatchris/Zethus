@@ -1017,7 +1017,7 @@ Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
   const std::int64_t T = p.rows, heads = p.heads, dim = p.head_dim, capacity = p.cols;
   const std::int64_t kv_heads = heads / 4;
   const float eps = p.eps;
-  const float p0 = p.scalar;
+  const float p0 = std::floor(static_cast<const float*>(o.ptr[6])[0]);  // ABI 1.27: the position buffer
   auto* qg = static_cast<float*>(o.ptr[0]);
   auto* k = static_cast<float*>(o.ptr[1]);
   const float* v = static_cast<const float*>(o.ptr[2]);
@@ -1065,7 +1065,7 @@ Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
 Status run_qwen_attn_core(const OpProblem& p, const OpOperands& o) {
   const std::int64_t T = p.rows, heads = p.heads, dim = p.head_dim;
   const std::int64_t kv_heads = heads / 4;
-  const float p0 = p.scalar;
+  const float p0 = std::floor(static_cast<const float*>(o.ptr[4])[0]);  // ABI 1.27: the position buffer
   const float* qg = static_cast<const float*>(o.ptr[0]);
   const float* kcache = static_cast<const float*>(o.ptr[1]);
   const float* vcache = static_cast<const float*>(o.ptr[2]);

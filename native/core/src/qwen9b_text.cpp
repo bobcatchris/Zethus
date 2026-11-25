@@ -171,8 +171,10 @@ struct Qwen9bEngine::Impl {
     std::shared_ptr<host::Buffer> params;  // every layer's F32 vectors, one upload per job
     std::shared_ptr<host::Buffer> state;   // conv+rec (GDN layers), k|v arenas (attention layers)
     std::shared_ptr<host::Buffer> logits;  // one vocabulary row
-    std::uint64_t o_x{0}, o_xn{0}, o_qkv{0}, o_z{0}, o_a{0}, o_b{0}, o_gout{0}, o_tmp{0}, o_mlp1{0}, o_mlp2{0};
+    std::uint64_t o_x{0}, o_xn{0}, o_qkv{0}, o_z{0}, o_a{0}, o_b{0}, o_gout{0}, o_tmp{0}, o_mlp1{0}, o_mlp2{0}, o_pos{0};
     std::uint64_t o_state_gdn{0}, o_state_kv{0};  // byte bases within `state`
+    std::uint64_t step_graph{0};                  // ABI 1.27: the recorded decode step (0 = none)
+    std::uint32_t t1_steps{0};                    // decode steps run since the reset (capture happens on the second)
     bool ready{false};
   };
   std::optional<DevStep> dev;
@@ -808,6 +810,7 @@ Result<void> q9b_dev_init(Qwen9bEngine::Impl& impl, const GgufFile& file, const 
   d.o_tmp = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
   d.o_mlp1 = at; at += fbytes(static_cast<std::uint64_t>(T) * inter);
   d.o_mlp2 = at; at += fbytes(static_cast<std::uint64_t>(T) * inter);
+  d.o_pos = at; at += 16;  // two floats: position of the step's first row (ABI 1.27)
   auto wb = impl.context->allocate(at);
   if (!wb) return std::move(wb).take_error();
   d.work = std::make_shared<host::Buffer>(std::move(*wb));
@@ -837,6 +840,11 @@ Status q9b_dev_reset(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg) {
   for (std::uint32_t l = 0; l < cfg.num_layers; ++l) if (l % 4 != 3) ++gdn_count;
   const std::vector<float> zeros(static_cast<std::size_t>(gdn_count * gdn), 0.0f);
   if (Status s = dev_upload(impl, *impl.dev->state, impl.dev->o_state_gdn, zeros); !s.ok()) return s;
+  if (impl.dev->step_graph != 0) {  // the recorded step belongs to the old positions
+    (void)impl.context->graph_destroy(impl.dev->step_graph);
+    impl.dev->step_graph = 0;
+  }
+  impl.dev->t1_steps = 0;
   impl.position = 0;
   return impl.context->synchronize();
 }
@@ -864,7 +872,24 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
   const bool step_time = std::getenv("ZETHUS_QWEN9B_STEP_TIME") != nullptr;
   const auto step_t0 = std::chrono::steady_clock::now();
   const auto up_t0 = std::chrono::steady_clock::now();
+  // ABI 1.27: a decode step (T=1) is the same ~500 submissions every token, against the same arenas.
+  // The first one records them into a step graph and plays it; the rest play it directly - one host
+  // call per token. Anything that goes wrong (a backend without capture, a recording refusal) leaves
+  // the direct path untouched.
+  bool replay = T == 1 && impl.dev->step_graph != 0;
   if (Status s = dev_upload(impl, *impl.dev->work, impl.dev->o_x, embed); !s.ok()) return std::move(s).take_error();
+  {  // ABI 1.27: the attention stages read the first position from the arena
+    const std::vector<float> posv = {static_cast<float>(impl.position), 0.0f};
+    if (Status ps = impl.context->upload(*impl.dev->work, impl.dev->o_pos,
+                                         std::span<const std::byte>(reinterpret_cast<const std::byte*>(posv.data()), posv.size() * sizeof(float))); !ps.ok())
+      return std::move(ps).take_error();
+  }
+  if (replay) {  // the graph reads o_x and o_pos, so it plays only after this token's uploads are in
+    if (Status g = impl.context->graph_play(impl.dev->step_graph); !g.ok()) {
+      impl.dev->step_graph = 0;  // the graph is gone; fall back to the direct sequence
+      replay = false;
+    }
+  }
   const double upload_ms = step_time ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - up_t0).count() : 0.0;
 
   const std::uint32_t H = cfg.hidden_size;
@@ -882,8 +907,9 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
     d.dtype = ZETHUS_DTYPE_F32;
     d.rows = rows;
     d.cols = cols;
-    // ABI 1.26: single vectors ride the warp-per-row split form; batched ones keep the batch walk
-    const bool split_kind = T == 1 && rows >= 2048;
+    // ABI 1.26: every single-vector matmul rides the warp-per-row split form; the batch walk leaves
+    // small-row tensors (32-row ssm projections) with one thread per row, a serial card-wide crawl
+    const bool split_kind = T == 1;
     d.heads = split_kind ? 0 : static_cast<std::int64_t>(T);
     host::BufferRef wref;
     const bool split = split_kind;
@@ -930,8 +956,27 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
                    host::BufferRef(*impl.dev->work, xoff)});
   };
 
+  // record on the second decode step (the first proves the T=1 sequence and leaves the weights resident)
+  const bool capture = !replay && T == 1 && impl.dev->t1_steps == 1 && impl.dev->step_graph == 0 &&
+                       !std::getenv("ZETHUS_QWEN9B_NO_STEP_GRAPH");
+  struct CaptureGuard {
+    host::Context* c; bool* open; std::uint64_t* graph;
+    ~CaptureGuard() {
+      if (!*open) return;
+      std::uint64_t h = 0;
+      if (c->graph_end(&h).ok() && h != 0 && *graph == 0) (void)c->graph_destroy(h);  // an abandoned recording is closed and dropped
+      *open = false;
+    }
+  };
+  bool capturing = false;
+  if (capture) {
+    if (Status g = impl.context->graph_begin(); g.ok()) capturing = true;  // a backend without capture just runs the direct sequence
+  }
+  CaptureGuard guard{impl.context, &capturing, &impl.dev->step_graph};
+  const bool phase_time = std::getenv("ZETHUS_QWEN9B_PHASE_TIME") != nullptr;
   std::uint64_t gdn_slot = 0, attn_slot = 0;
-  for (std::uint32_t l = 0; l < cfg.num_layers; ++l) {
+  for (std::uint32_t l = 0; !replay && l < cfg.num_layers; ++l) {  // !replay: the graph replays these submissions itself
+    const auto layer_t0 = std::chrono::steady_clock::now();
     const std::string p = "blk." + std::to_string(l) + ".";
     const std::uint64_t pb = static_cast<std::uint64_t>(l) * kDevParamStride;
     if (Status s = norm(pb + kDevPre, impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
@@ -985,10 +1030,10 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
         d.heads = kQHeads;
         d.head_dim = kHeadDim;
         d.eps = cfg.eps;
-        d.scalar = static_cast<double>(impl.position);
         if (Status s = run(d, {host::BufferRef(*impl.dev->work, impl.dev->o_qkv), host::BufferRef(*impl.dev->work, impl.dev->o_z),
                                host::BufferRef(*impl.dev->work, impl.dev->o_gout), host::BufferRef(*impl.dev->params, fbytes(pb + kDevQn)),
-                               host::BufferRef(*impl.dev->state, kv_base), host::BufferRef(*impl.dev->state, kv_base + fbytes(static_cast<std::uint64_t>(kDevCap) * kKeyDim))}); !s.ok())
+                               host::BufferRef(*impl.dev->state, kv_base), host::BufferRef(*impl.dev->state, kv_base + fbytes(static_cast<std::uint64_t>(kDevCap) * kKeyDim)),
+                               host::BufferRef(*impl.dev->work, impl.dev->o_pos)}); !s.ok())
           return std::move(s).take_error();
         zethus_op_desc c = host::make_op_desc();
         c.kind = ZETHUS_OP_QWEN_ATTN_CORE;
@@ -997,10 +1042,9 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
         c.cols = kDevCap;
         c.heads = kQHeads;
         c.head_dim = kHeadDim;
-        c.scalar = static_cast<double>(impl.position);
         if (Status s2 = run(c, {host::BufferRef(*impl.dev->work, impl.dev->o_qkv), host::BufferRef(*impl.dev->state, kv_base),
                                 host::BufferRef(*impl.dev->state, kv_base + fbytes(static_cast<std::uint64_t>(kDevCap) * kKeyDim)),
-                                host::BufferRef(*impl.dev->work, impl.dev->o_tmp)}); !s2.ok())
+                                host::BufferRef(*impl.dev->work, impl.dev->o_tmp), host::BufferRef(*impl.dev->work, impl.dev->o_pos)}); !s2.ok())
           return std::move(s2).take_error();
       }
       // the projected output lands in the xn slot (the post-norm below rewrites it) — o_a is GDN-sized
@@ -1022,9 +1066,15 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
     }
     if (Status s = gemm(p + "ffn_down.weight", impl.dev->o_mlp1, impl.dev->o_tmp); !s.ok()) return std::move(s).take_error();
     if (Status s = add(impl.dev->o_x, impl.dev->o_tmp); !s.ok()) return std::move(s).take_error();
+    if (phase_time) {
+      if (Status s = impl.context->synchronize(); !s.ok()) return std::move(s).take_error();
+      std::fprintf(stderr, "[q9b layer %u %s] %.2f ms\n", l, l % 4 != 3 ? "gdn " : "attn",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - layer_t0).count());
+    }
   }
   const std::uint64_t final_base = static_cast<std::uint64_t>(cfg.num_layers) * kDevParamStride;
-  if (Status s = norm(final_base, impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
+  if (!replay) {
+    if (Status s = norm(final_base, impl.dev->o_x, impl.dev->o_xn); !s.ok()) return std::move(s).take_error();
   // The head multiplies only the LAST position's hidden row (the engine's sampling decision), T=1.
   {
     const GgufTensorInfo* head = W("output.weight");
@@ -1057,6 +1107,22 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
     if (Status s = run(d, {wref, host::BufferRef(*impl.dev->work, last_row), host::BufferRef(*impl.dev->logits, 0)}); !s.ok())
       return std::move(s).take_error();
   }
+  if (capturing) {
+    std::uint64_t handle = 0;
+    capturing = false;  // the guard no longer closes it
+    Status ended = impl.context->graph_end(&handle);
+    if (ended.ok() && handle != 0) {
+      if (Status p = impl.context->graph_play(handle); p.ok()) {
+        impl.dev->step_graph = handle;
+      } else {
+        (void)impl.context->graph_destroy(handle);
+      }
+    } else if (handle != 0) {
+      (void)impl.context->graph_destroy(handle);
+    }
+  }
+  }  // !replay (the recorded sequence)
+  if (T == 1 && impl.dev->t1_steps < 4096) ++impl.dev->t1_steps;
   std::vector<float> out(cfg.vocab_size);
   const bool timed = step_time;
   if (timed) std::fprintf(stderr, "[q9b step T=%u] upload %.2f ms\n", T, upload_ms);

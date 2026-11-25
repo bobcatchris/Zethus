@@ -1025,7 +1025,9 @@ typedef struct zethus_gemm_report {
  * projection, which the Prompt+ MLP stage needs after its two GEMMs. A backend that predates 1.26
  * answers Unsupported.
  *
- * ABI 1.26. The four fused kinds below are the Prompt+ decoder's (Qwen3.5 GDN geometry: 32 value
+ * ABI 1.26 (buffers refined at 1.27: the attention kinds read the first row's position from a device
+ * buffer, not the descriptor, so one recorded step graph replays across positions). The four fused
+ * kinds below are the Prompt+ decoder's (Qwen3.5 GDN geometry: 32 value
  * heads of head_dim 128, 16 key-query heads sharing 4 key heads of dim 128 in the recurrent layer,
  * 8192 qkv channels) per-layer stage math, run over T positions in one submission. Every operand is
  * F32 (any other dtype is Unsupported); the value heads are stored in the checkpoint's tiled order
@@ -1062,8 +1064,8 @@ typedef struct zethus_gemm_report {
  *                by silu(z at tiled head th), and written at out[t][th * head_dim].
  *
  * QWEN_ATTN_PREP rows = T, heads = 16 (query heads), head_dim = 256, cols = the KV cache capacity
- *                (positions), eps = the QK-norm epsilon, scalar = the position of the FIRST row.
- *                Buffers: qg, k, v, qk_w, kcache, vcache.
+ *                (positions), eps = the QK-norm epsilon; scalar 0. Buffers: qg, k, v, qk_w, kcache,
+ *                vcache, pos.
  *                  qg      F32 [T, 8192]  attn_q's output: per query head h, the head vector at h*512 and its
  *                                         gate at h*512+256; the head halves are rewritten in place
  *                  k       F32 [T, 4 * head_dim]  attn_k's output, rewritten in place
@@ -1071,17 +1073,19 @@ typedef struct zethus_gemm_report {
  *                  qk_w    F32 [2 * head_dim]     q_norm weight at [0,head_dim), k_norm weight at [head_dim,2*head_dim)
  *                  kcache  F32 [cols, 4, head_dim]  the KV arena, rows [p0, p0+T) written
  *                  vcache  F32 [cols, 4, head_dim]  the same
- *                For row t with pos = scalar + t: each query head's 256-wide q half and each kv head's k row
+ *                  pos     F32 [1]                  the position of the call's FIRST row (the step
+ *                                                   graph replays the same descriptor with a new value)
+ *                For row t with pos = trunc(pos[0]) + t: each query head's 256-wide q half and each kv head's k row
  *                get RMSNorm x * rsqrt(mean(x^2) + eps) * w (the checkpoint stores the final scales, as GDN's
  *                gated norm does), then partial RoPE over the first 64 dims:
  *                for i < 32, freq = pos / 1e7^(2i/64) (float64 pow, float32 sin/cos), (a, b) = (x[i], x[i+32])
  *                -> (a*cos - b*sin, b*cos + a*sin). The gate half never moves. The normed-roped k row and the v
  *                row are appended to the arenas at row pos of key head h (query head h uses key head h / 4).
  *
- * QWEN_ATTN_CORE rows, heads, head_dim, cols, eps (unused, 0) and scalar (the first position) as for
- *                ATTN_PREP. Buffers: qg, kcache, vcache, attn_out.
+ * QWEN_ATTN_CORE rows, heads, head_dim, cols, eps (unused, 0) and pos (the first row's position) as
+ *                for ATTN_PREP. Buffers: qg, kcache, vcache, attn_out, pos.
  *                  attn_out F32 [T, heads * head_dim]  written
- *                For (t, query head h), kh = h / 4, pos = scalar + t: score(t') = dot(q, kcache[t'][kh]) /
+ *                For (t, query head h), kh = h / 4, pos = trunc(pos[0]) + t: score(t') = dot(q, kcache[t'][kh]) /
  *                sqrt(head_dim) for t' in [0, pos], softmax over those rows (exp of the difference from
  *                the maximum), o = sum prob(t') * vcache[t'][kh], and attn_out[t][h * head_dim + i] =
  *                o_i * sigmoid(qg[t][h * 512 + 256 + i]) (the output gate, never normed or roped).

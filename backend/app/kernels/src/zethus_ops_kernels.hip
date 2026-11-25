@@ -1375,26 +1375,32 @@ ZETHUS_KERNEL void zethus_q6_k_gemm_f32(const void* blocks, const void* x, void*
 }
 // ABI 1.26, Q4_K_GEMV_SPLIT / Q6_K_GEMV_SPLIT: the matvec formed block-first. One warp owns one
 // weight row; each wave stages 16 of the row's packed blocks through shared memory with coalesced
-// lane-strided byte copies, and the warp dequantizes and multiplies from LDS. The bus sees full
-// sequential streams instead of 32 lanes pulling 32 scattered rows. One shuffle tree folds the
-// lanes' partial dots; lane 0 stores the row. No atomics, so out needs no pre-zeroing. The byte
-// arithmetic is the matvec kernels' own, unchanged.
+// dword copies (a byte-copy staging moves 32 bytes per warp instruction, a dword copy 128), and the
+// warp dequantizes and multiplies from LDS. One shuffle tree folds the lanes' partial dots; lane 0
+// stores the row. No atomics, so out needs no pre-zeroing. The byte arithmetic is the matvec
+// kernels' own, unchanged.
 ZETHUS_KERNEL void zethus_q4_k_gemv_split_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols) {
-  __shared__ uint8_t stage[8][16u * 144u];  // one wave of 16 blocks, a buffer per warp
+  __shared__ uint32_t stage32[8][16u * 144u / 4u];  // one wave of 16 blocks, a buffer per warp
   const uint8_t* source = static_cast<const uint8_t*>(blocks);
   const float* vec = static_cast<const float*>(x);
   float* result = static_cast<float*>(out);
   const uint32_t bpr = cols / 256u;
   const uint32_t lane = threadIdx.x & 31u, warp = threadIdx.x >> 5u;
   const uint32_t warps = (gridDim.x * blockDim.x) / 32u;
+  const bool aligned = (reinterpret_cast<uintptr_t>(source) & 3u) == 0u;  // 144-byte stride keeps every row aligned
   for (uint32_t r = (blockIdx.x * blockDim.x + threadIdx.x) / 32u; r < rows; r += warps) {
     const uint8_t* row = source + static_cast<uint64_t>(r) * bpr * 144u;
     float sum = 0.0f;
     for (uint32_t b0 = 0; b0 < bpr; b0 += 16u) {
       const uint32_t n = (bpr - b0 < 16u) ? (bpr - b0) : 16u;
       const uint32_t bytes = n * 144u;
-      uint8_t* sl = stage[warp];
-      for (uint32_t i = lane; i < bytes; i += 32u) sl[i] = row[static_cast<uint64_t>(b0) * 144u + i];
+      uint8_t* sl = reinterpret_cast<uint8_t*>(stage32[warp]);
+      if (aligned) {  // dword copies: a warp instruction moves 128 contiguous bytes, not 32
+        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(row + static_cast<uint64_t>(b0) * 144u);
+        for (uint32_t i = lane; i < bytes / 4u; i += 32u) stage32[warp][i] = src32[i];
+      } else {
+        for (uint32_t i = lane; i < bytes; i += 32u) sl[i] = row[static_cast<uint64_t>(b0) * 144u + i];
+      }
       __builtin_amdgcn_wave_barrier();
       for (uint32_t k = 0; k < n; ++k) {
         const uint8_t* block = sl + k * 144u;
@@ -1421,21 +1427,28 @@ ZETHUS_KERNEL void zethus_q4_k_gemv_split_f32(const void* blocks, const void* x,
 }
 
 ZETHUS_KERNEL void zethus_q6_k_gemv_split_f32(const void* blocks, const void* x, void* out, uint32_t rows, uint32_t cols) {
-  __shared__ uint8_t stage[8][16u * 210u];  // one wave of 16 blocks, a buffer per warp
+  __shared__ uint32_t stage32[8][16u * 210u / 4u];  // one wave of 16 blocks, a buffer per warp
   const uint8_t* source = static_cast<const uint8_t*>(blocks);
   const float* vec = static_cast<const float*>(x);
   float* result = static_cast<float*>(out);
   const uint32_t bpr = cols / 256u;
   const uint32_t lane = threadIdx.x & 31u, warp = threadIdx.x >> 5u;
   const uint32_t warps = (gridDim.x * blockDim.x) / 32u;
+  // the 210-byte stride keeps rows and waves dword-aligned only when the row holds an even block count
+  const bool aligned = (reinterpret_cast<uintptr_t>(source) & 3u) == 0u && (bpr & 1u) == 0u;
   for (uint32_t r = (blockIdx.x * blockDim.x + threadIdx.x) / 32u; r < rows; r += warps) {
     const uint8_t* row = source + static_cast<uint64_t>(r) * bpr * 210u;
     float sum = 0.0f;
     for (uint32_t b0 = 0; b0 < bpr; b0 += 16u) {
       const uint32_t n = (bpr - b0 < 16u) ? (bpr - b0) : 16u;
       const uint32_t bytes = n * 210u;
-      uint8_t* sl = stage[warp];
-      for (uint32_t i = lane; i < bytes; i += 32u) sl[i] = row[static_cast<uint64_t>(b0) * 210u + i];
+      uint8_t* sl = reinterpret_cast<uint8_t*>(stage32[warp]);
+      if (aligned) {  // dword copies: a warp instruction moves 128 contiguous bytes, not 32
+        const uint32_t* src32 = reinterpret_cast<const uint32_t*>(row + static_cast<uint64_t>(b0) * 210u);
+        for (uint32_t i = lane; i < bytes / 4u; i += 32u) stage32[warp][i] = src32[i];
+      } else {
+        for (uint32_t i = lane; i < bytes; i += 32u) sl[i] = row[static_cast<uint64_t>(b0) * 210u + i];
+      }
       __builtin_amdgcn_wave_barrier();
       for (uint32_t k = 0; k < n; ++k) {
         const uint8_t* block = sl + k * 210u;
@@ -1460,7 +1473,6 @@ ZETHUS_KERNEL void zethus_q6_k_gemv_split_f32(const void* blocks, const void* x,
     if (lane == 0u) result[r] = sum;
   }
 }
-
 // ABI 1.26, SILU_MUL: (a * sigmoid(a)) * b elementwise, the reciprocal, the add and both products
 // separate float32 rounds (the compiler keeps them un-fused as written); out may alias a.
 ZETHUS_KERNEL void zethus_silu_mul_f32(const void* a, const void* b, void* out, uint32_t elements) {
@@ -1626,9 +1638,10 @@ ZETHUS_KERNEL void zethus_qwen_gdn_heads_f32(const void* qkv, const void* z, con
 // each normalized (weights are the 1 + w deltas), partially rotated (first 64 dims, theta 1e7, pairs
 // (i, i+32)); the k row and the v row then append to the arenas at the position's row.
 ZETHUS_KERNEL void zethus_qwen_attn_prep_f32(void* qg, void* k, const void* v, const void* qk_w, void* kcache,
-                                             void* vcache, uint32_t t_rows, uint32_t heads, uint32_t dim,
-                                             uint32_t capacity, float eps, int32_t p0) {
+                                             void* vcache, const float* pos, uint32_t t_rows, uint32_t heads, uint32_t dim,
+                                             uint32_t capacity, float eps) {
   __shared__ float scratch[8];
+  const int32_t p0 = static_cast<int32_t>(floorf(pos[0]));  // ABI 1.27: the position buffer
   const uint32_t kv = heads / 4u;
   const uint32_t unit = blockIdx.x;                 // t * (heads + kv) + r
   const uint32_t per = heads + kv;
@@ -1679,8 +1692,9 @@ ZETHUS_KERNEL void zethus_qwen_attn_prep_f32(void* qg, void* k, const void* v, c
 // thread 0 forms the (short) score vector serially against L2-hot arena rows; every thread then owns
 // one output dimension of the value mix, so the only block-wide traffic is reading the shared scores.
 ZETHUS_KERNEL void zethus_qwen_attn_core_f32(const void* qg, const void* kcache, const void* vcache, void* attn,
-                                             uint32_t t_rows, uint32_t heads, uint32_t dim, int32_t p0) {
+                                             const float* pos, uint32_t t_rows, uint32_t heads, uint32_t dim) {
   __shared__ float s_q[256], s_score[2048], scratch[8];
+  const int32_t p0 = static_cast<int32_t>(floorf(pos[0]));  // ABI 1.27: the position buffer
   const uint32_t kv = heads / 4u;
   const uint32_t unit = blockIdx.x;
   const uint32_t t = unit / heads, h = unit % heads;

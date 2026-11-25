@@ -78,6 +78,8 @@ HipContext::~HipContext() {
   // Best effort, in dependency order; a destructor has nobody to report to.
   if (stream_ == nullptr) return;
   (void)hip_.set_device(ordinal_);
+  for (auto& g : graphs_) { if (hip_.graph_exec_destroy) (void)hip_.graph_exec_destroy(g.second.second); if (hip_.graph_destroy) (void)hip_.graph_destroy(g.second.first); }
+  graphs_.clear();
   if (rocblas_.handle != nullptr) (void)rocblas_.api->destroy_handle(rocblas_.handle);
   if (hipblas_.handle != nullptr) (void)hipblas_.api->destroy(hipblas_.handle);
   (void)hip_.stream_synchronize(stream_);
@@ -269,11 +271,70 @@ Result<backend::ContextInfo> HipContext::info() {
 }
 
 Status HipContext::synchronize() {
+  if (capturing_) return make_error(Errc::InvalidArgument, "the context is recording a step graph; end the recording before synchronizing");
   if (Status current = make_current(); !current.ok()) return current;
   if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
     return hip_failure(hip_, e, "hipStreamSynchronize");
   }
   return drain_copy_stream();
+}
+
+// ABI 1.27 step graph. The capture is stream-relaxed so the pinned staging ring and the module-launch
+// calls record as they are; a recording context is exactly the arena contract: fixed buffers, fixed
+// descriptors, and the host reads nothing from the device until the play is synchronized.
+Status HipContext::graph_begin() {
+  if (hip_.stream_begin_capture == nullptr || hip_.stream_end_capture == nullptr || hip_.graph_instantiate == nullptr ||
+      hip_.graph_launch == nullptr) {
+    return make_error(Errc::Unsupported, "the HIP runtime has no stream-capture entry points (step graphs need ROCm 5.x or later)");
+  }
+  if (capturing_) return make_error(Errc::InvalidArgument, "graph_begin: a recording is already open on this context");
+  if (Status current = make_current(); !current.ok()) return current;
+  const hipError_t e = hip_.stream_begin_capture(stream_, /*hipStreamCaptureModeRelaxed*/ 2);
+  if (e != hipSuccess) return hip_failure(hip_, e, "hipStreamBeginCapture");
+  capturing_ = true;
+  return {};
+}
+
+Status HipContext::graph_end(std::uint64_t* out_handle) {
+  if (!capturing_) return make_error(Errc::InvalidArgument, "graph_end: no recording is open on this context");
+  if (Status current = make_current(); !current.ok()) return current;
+  capturing_ = false;
+  hipGraph_t graph = nullptr;
+  if (const hipError_t e = hip_.stream_end_capture(stream_, &graph); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamEndCapture");
+  }
+  hipGraphExec_t exec = nullptr;
+  if (const hipError_t e = hip_.graph_instantiate(&exec, graph, 0); e != hipSuccess) {
+    (void)hip_.graph_destroy(graph);
+    return hip_failure(hip_, e, "hipGraphInstantiateWithFlags");
+  }
+  // pre-upload the execution graph so every play is a submit, not a re-upload of the whole node list
+  if (hip_.graph_upload != nullptr) (void)hip_.graph_upload(exec, stream_);
+  const std::uint64_t id = graph_next_id_++;
+  graphs_.emplace(id, std::make_pair(graph, exec));
+  *out_handle = id;
+  return {};
+}
+
+Status HipContext::graph_play(std::uint64_t handle) {
+  if (Status current = make_current(); !current.ok()) return current;
+  auto found = graphs_.find(handle);
+  if (found == graphs_.end()) return make_error(Errc::InvalidArgument, strf("graph_play: this context holds no graph %llu",
+                                                                            static_cast<unsigned long long>(handle)));
+  if (const hipError_t e = hip_.graph_launch(found->second.second, stream_); e != hipSuccess)
+    return hip_failure(hip_, e, "hipGraphLaunch");
+  return {};
+}
+
+Status HipContext::graph_destroy(std::uint64_t handle) {
+  if (Status current = make_current(); !current.ok()) return current;
+  auto found = graphs_.find(handle);
+  if (found == graphs_.end()) return make_error(Errc::InvalidArgument, strf("graph_destroy: this context holds no graph %llu",
+                                                                            static_cast<unsigned long long>(handle)));
+  (void)hip_.graph_exec_destroy(found->second.second);
+  (void)hip_.graph_destroy(found->second.first);
+  graphs_.erase(found);
+  return {};
 }
 
 Result<void*> HipContext::allocate(std::uint64_t bytes) {

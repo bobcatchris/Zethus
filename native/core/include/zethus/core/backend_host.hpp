@@ -206,6 +206,13 @@ class Context {
   // Enqueues one operation (ABI 1.1). `buffers` are the operation's buffers in the order the ABI lists them. With a gate installed (below) it is
   // asked before the operation is queued and told after.
   Status op(const zethus_op_desc& desc, std::span<const BufferRef> buffers);
+
+  // ABI 1.27 step graph (the plugin table entries after context_memory). A backend without them, or a
+  // core built before 1.27, answers Unsupported and the caller runs its sequence directly.
+  Status graph_begin();
+  Status graph_end(std::uint64_t* out_handle);
+  Status graph_play(std::uint64_t handle);
+  Status graph_destroy(std::uint64_t handle);
   // Optional W4A8 weight-index decode via plugin side-channel export (zethus_backend_w4a8_decode).
   Status w4a8_decode(const BufferRef& packed, const BufferRef& scales, const BufferRef& codebook, const BufferRef& out,
                      std::uint32_t out_features, std::uint32_t in_features);

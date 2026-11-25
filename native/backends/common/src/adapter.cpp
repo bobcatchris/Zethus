@@ -712,6 +712,39 @@ zethus_status c_context_fence_uploads(zethus_context* ctx, zethus_error* err) no
 // refusal leaves the caller's bytes as they were.
 Error counter_contradiction(std::string message) { return make_error(Errc::Internal, "context_memory: " + std::move(message)); }
 
+zethus_status c_graph_begin(zethus_context* ctx, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    return box.value()->device->graph_begin();
+  });
+}
+
+zethus_status c_graph_end(zethus_context* ctx, uint64_t* out_graph, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out_graph == nullptr) return invalid("graph_end: the output pointer is null");
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    return box.value()->device->graph_end(out_graph);
+  });
+}
+
+zethus_status c_graph_play(zethus_context* ctx, uint64_t graph, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    return box.value()->device->graph_play(graph);
+  });
+}
+
+zethus_status c_graph_destroy(zethus_context* ctx, uint64_t graph, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    return box.value()->device->graph_destroy(graph);
+  });
+}
+
 zethus_status c_context_memory(zethus_context* ctx, zethus_context_memory* out, zethus_error* err) noexcept {
   return guarded(err, [&]() -> Status {
     if (out == nullptr) return invalid("context_memory: the output pointer is null");
@@ -827,6 +860,10 @@ Result<const zethus_backend_api*> make_backend_api(Backend& b) {
   api.buffer_upload_async = &c_buffer_upload_async;
   api.context_fence_uploads = &c_context_fence_uploads;
   api.context_memory = &c_context_memory;
+  api.graph_begin = &c_graph_begin;
+  api.graph_end = &c_graph_end;
+  api.graph_play = &c_graph_play;
+  api.graph_destroy = &c_graph_destroy;
   st.api = api;
   st.backend = &b;
   st.table_ready = true;

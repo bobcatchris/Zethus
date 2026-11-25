@@ -93,9 +93,9 @@ void upload_floats(const host::Buffer& buffer, std::uint64_t offset, std::span<c
   upload_bytes(buffer, offset, std::span<const std::byte>(bytes, values.size() * sizeof(float)));
 }
 
-zethus_op_desc gemv_desc(std::int64_t rows, std::int64_t cols, DType to) {
+zethus_op_desc gemv_desc(std::int64_t rows, std::int64_t cols, DType to, std::int32_t kind = ZETHUS_OP_Q4_K_GEMV) {
   zethus_op_desc d = host::make_op_desc();
-  d.kind = ZETHUS_OP_Q4_K_GEMV;
+  d.kind = kind;
   d.dtype = static_cast<zethus_dtype>(to);
   d.rows = rows;
   d.cols = cols;
@@ -157,7 +157,8 @@ std::vector<float> host_result(const std::vector<std::byte>& blocks, const std::
 }
 
 std::vector<float> run_card(std::int64_t rows, std::int64_t cols, const std::vector<std::byte>& blocks,
-                            const std::vector<float>& x, std::uint64_t at_blocks = 0, std::uint64_t at_out = 0) {
+                            const std::vector<float>& x, std::uint64_t at_blocks = 0, std::uint64_t at_out = 0,
+                            std::int32_t kind = ZETHUS_OP_Q4_K_GEMV) {
   constexpr std::uint64_t kGuard = 64;
   const std::uint64_t out_bytes = static_cast<std::uint64_t>(rows) * 4;
   const std::uint64_t x_bytes = static_cast<std::uint64_t>(x.size()) * sizeof(float);
@@ -180,7 +181,7 @@ std::vector<float> run_card(std::int64_t rows, std::int64_t cols, const std::vec
       {&src, at_x},
       {&dst, kGuard + at_out},
   };
-  ZT_REQUIRE_OK(device().ctx.op(gemv_desc(rows, cols, DType::F32), operands));
+  ZT_REQUIRE_OK(device().ctx.op(gemv_desc(rows, cols, DType::F32, kind), operands));
   ZT_REQUIRE_OK(device().ctx.synchronize());
   std::vector<std::byte> all(static_cast<std::size_t>(out_bytes + at_out + 2 * kGuard));
   ZT_REQUIRE_OK(device().ctx.download(dst, 0, std::span<std::byte>(all)));
@@ -231,6 +232,36 @@ ZT_TEST(hip_q4_k_gemv, the_card_matches_the_host_reference) {
     std::printf("    [hip_q4_k_gemv] rows=%lld cols=%lld: worst relative miss %.3e at row %zu\n",
                 static_cast<long long>(shape.rows), static_cast<long long>(shape.cols), worst, first_bad);
     ZT_CHECK(worst < 5.0e-4);  // float32 accumulation against the host's double, not a licence to read other bytes
+  }
+}
+
+ZT_TEST(hip_q4_k_gemv, the_split_form_matches_the_host_reference) {
+  // The warp-per-four-rows split kernel against the same host reference: partial last quads
+  // (rows % 4 = 1, 2, 3), a multi-wave row (48 blocks), and an odd block offset that forces the
+  // byte-copy staging path the aligned dword path must not silently replace.
+  const struct { std::int64_t rows, cols; } shapes[] = {
+      {1, 256}, {3, 1024}, {6, 2048}, {7, 4096}, {33, 12288}, {64, 4096}, {2048, 256}};
+  std::uint32_t seed = 6600;
+  for (const auto& shape : shapes) {
+    const std::vector<std::byte> blocks = make_blocks(shape.rows, shape.cols, ++seed);
+    std::vector<float> x(static_cast<std::size_t>(shape.cols));
+    XorShift rng{seed * 31u | 1u};
+    for (auto& v : x) v = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 1000.0f;
+    const std::vector<float> want = host_result(blocks, x, shape.rows, shape.cols);
+    const std::vector<float> got = run_card(shape.rows, shape.cols, blocks, x, 0, 0, ZETHUS_OP_Q4_K_GEMV_SPLIT);
+    std::size_t first_bad = 0;
+    const double worst = worst_relative_miss(got, want, shape.rows, first_bad);
+    std::printf("    [hip_q4_k_gemv] split rows=%lld cols=%lld: worst relative miss %.3e\n",
+                static_cast<long long>(shape.rows), static_cast<long long>(shape.cols), worst);
+    ZT_CHECK(worst < 2.0e-3);
+  }
+  {  // odd byte offset: the dword staging path must fall back, not read across the boundary
+    const std::vector<std::byte> blocks = make_blocks(9, 4096, 424242u);
+    std::vector<float> x(4096, 0.25f);
+    const std::vector<float> want = host_result(blocks, x, 9, 4096);
+    const std::vector<float> got = run_card(9, 4096, blocks, x, 1, 0, ZETHUS_OP_Q4_K_GEMV_SPLIT);
+    std::size_t first_bad = 0;
+    ZT_CHECK(worst_relative_miss(got, want, 9, first_bad) < 2.0e-3);
   }
 }
 

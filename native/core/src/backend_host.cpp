@@ -523,6 +523,38 @@ Result<DeviceInfo> Context::info() const {
   return out;
 }
 
+Status Context::graph_begin() {
+  if (raw() == nullptr) return moved_from("the context");
+  if (api().struct_size < offsetof(zethus_backend_api, graph_begin) + 8 || api().graph_begin == nullptr) {
+    return make_error(Errc::Unsupported, "the backend exposes no step graphs (ABI 1.27)");
+  }
+  return call_abi("graph_begin", [&](zethus_error* err) { return api().graph_begin(raw(), err); });
+}
+
+Status Context::graph_end(std::uint64_t* out_handle) {
+  if (raw() == nullptr) return moved_from("the context");
+  if (api().struct_size < offsetof(zethus_backend_api, graph_end) + 8 || api().graph_end == nullptr) {
+    return make_error(Errc::Unsupported, "the backend exposes no step graphs (ABI 1.27)");
+  }
+  return call_abi("graph_end", [&](zethus_error* err) { return api().graph_end(raw(), out_handle, err); });
+}
+
+Status Context::graph_play(std::uint64_t handle) {
+  if (raw() == nullptr) return moved_from("the context");
+  if (api().struct_size < offsetof(zethus_backend_api, graph_play) + 8 || api().graph_play == nullptr) {
+    return make_error(Errc::Unsupported, "the backend exposes no step graphs (ABI 1.27)");
+  }
+  return call_abi("graph_play", [&](zethus_error* err) { return api().graph_play(raw(), handle, err); });
+}
+
+Status Context::graph_destroy(std::uint64_t handle) {
+  if (raw() == nullptr) return moved_from("the context");
+  if (api().struct_size < offsetof(zethus_backend_api, graph_destroy) + 8 || api().graph_destroy == nullptr) {
+    return make_error(Errc::Unsupported, "the backend exposes no step graphs (ABI 1.27)");
+  }
+  return call_abi("graph_destroy", [&](zethus_error* err) { return api().graph_destroy(raw(), handle, err); });
+}
+
 Status Context::synchronize() {
   if (raw() == nullptr) return moved_from("the context");
   state_->synchronizes.fetch_add(1, std::memory_order_relaxed);
