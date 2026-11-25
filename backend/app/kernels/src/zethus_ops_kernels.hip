@@ -1546,6 +1546,31 @@ ZETHUS_KERNEL void zethus_f32_gemm_f32(const void* w, const void* x, void* out, 
   const float* wm = static_cast<const float*>(w);
   const float* vec = static_cast<const float*>(x);
   float* result = static_cast<float*>(out);
+  if (batch == 1u) {
+    // one warp per row: 32-row projections on 32 threads left the whole card idle while each
+    // thread walked its row serially (0.19 ms a call at 32x4096, 48 calls a decode token)
+    const uint32_t lane = threadIdx.x & 31u;
+    const uint32_t warps = (gridDim.x * blockDim.x) / 32u;
+    const bool vec4 = cols % 4u == 0u && (reinterpret_cast<uintptr_t>(wm) & 15u) == 0u &&
+                      (reinterpret_cast<uintptr_t>(vec) & 15u) == 0u;
+    for (uint32_t r = (blockIdx.x * blockDim.x + threadIdx.x) / 32u; r < rows; r += warps) {
+      const float* wr = wm + static_cast<uint64_t>(r) * cols;
+      float sum = 0.0f;
+      if (vec4) {
+        for (uint32_t c = lane * 4u; c < cols; c += 128u) {
+          const float4 wv = *reinterpret_cast<const float4*>(wr + c);
+          const float4 xv = *reinterpret_cast<const float4*>(vec + c);
+          sum += wv.x * xv.x + wv.y * xv.y + wv.z * xv.z + wv.w * xv.w;
+        }
+      } else {
+        for (uint32_t c = lane; c < cols; c += 32u) sum += wr[c] * vec[c];
+      }
+      #pragma unroll
+      for (int off = 16; off > 0; off >>= 1) sum += __shfl_down(sum, off);
+      if (lane == 0u) result[r] = sum;
+    }
+    return;
+  }
   for (uint32_t r = blockIdx.x * blockDim.x + threadIdx.x; r < rows; r += gridDim.x * blockDim.x) {
     const float* wr = wm + static_cast<uint64_t>(r) * cols;
     for (uint32_t t = 0; t < batch; ++t) {

@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <span>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -384,6 +385,118 @@ ZT_TEST(hip_qwen_stage, what_the_split_matvec_costs) {
   }
 }
 
+ZT_TEST(hip_qwen_stage, what_the_split_matvec_costs_vram_cold) {
+  // The live step streams every weight once per token, so nothing stays in the 96 MB infinity
+  // cache. Cycle K weight copies totalling >= 256 MB so each launch reads VRAM, not L2 - the
+  // number the token budget actually spends on the body shapes.
+  struct Shape { std::int32_t kind; std::int64_t rows, cols; const char* name; };
+  const Shape shapes[] = {
+      {ZETHUS_OP_Q4_K_GEMV_SPLIT, 12288, 4096, "q4 gate/up"},
+      {ZETHUS_OP_Q4_K_GEMV_SPLIT, 4096, 4096, "q4 o/attn"},
+      {ZETHUS_OP_Q4_K_GEMV_SPLIT, 4096, 12288, "q4 ffn_down"},
+      {ZETHUS_OP_Q6_K_GEMV_SPLIT, 4096, 12288, "q6 ffn_down"},
+      {ZETHUS_OP_Q6_K_GEMV_SPLIT, 8192, 4096, "q6 qkv"},
+      {ZETHUS_OP_Q6_K_GEMV_SPLIT, 248320, 4096, "q6 head"},
+  };
+  for (const auto& s : shapes) {
+    const std::size_t block = s.kind == ZETHUS_OP_Q4_K_GEMV_SPLIT ? 144u : 210u;
+    const std::size_t wbytes = static_cast<std::size_t>(s.rows) * static_cast<std::size_t>(s.cols / 256) * block;
+    const int copies = static_cast<int>(std::max<std::size_t>(1, (256u * 1024u * 1024u + wbytes - 1) / wbytes));
+    Arena ar;
+    std::vector<std::size_t> i_w;
+    for (int k = 0; k < copies; ++k) i_w.push_back(ar.add(wbytes));
+    const std::size_t i_x = ar.add(static_cast<std::size_t>(s.cols) * 4);
+    const std::size_t i_o = ar.add(static_cast<std::size_t>(s.rows) * 4);
+    std::fill(ar.host.begin(), ar.host.end(), std::byte{0x3C});
+    ar.upload_all();
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = s.kind;
+    d.dtype = static_cast<zethus_dtype>(DType::F32);
+    d.rows = s.rows;
+    d.cols = s.cols;
+    for (int k = 0; k < copies; ++k) {
+      const BufferRef ops[] = {{&ar.buf, ar.off[i_w[k]]}, {&ar.buf, ar.off[i_x]}, {&ar.buf, ar.off[i_o]}};
+      ZT_REQUIRE_OK(device().ctx.op(d, ops));
+    }
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    const auto start = std::chrono::steady_clock::now();
+    const int iters = copies * (s.rows > 100000 ? 3 : 30);
+    for (int i = 0; i < iters; ++i) {
+      const BufferRef ops[] = {{&ar.buf, ar.off[i_w[i % copies]]}, {&ar.buf, ar.off[i_x]}, {&ar.buf, ar.off[i_o]}};
+      ZT_REQUIRE_OK(device().ctx.op(d, ops));
+    }
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / iters;
+    const double gbs = static_cast<double>(wbytes) / (ms * 1.0e-3) / 1.0e9;
+    // serialized form: sync every launch, the way the step graph's linear dependency chain runs
+    const auto sstart = std::chrono::steady_clock::now();
+    const int siters = copies * (s.rows > 100000 ? 2 : 10);
+    for (int i = 0; i < siters; ++i) {
+      const BufferRef ops[] = {{&ar.buf, ar.off[i_w[i % copies]]}, {&ar.buf, ar.off[i_x]}, {&ar.buf, ar.off[i_o]}};
+      ZT_REQUIRE_OK(device().ctx.op(d, ops));
+      ZT_REQUIRE_OK(device().ctx.synchronize());
+    }
+    const double sms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sstart).count() / siters;
+    std::printf("    [hip_qwen_stage] cold %s %lldx%lld (x%d copies): %.3f ms/launch, %.0f GB/s VRAM; serialized %.3f ms\n", s.name,
+                static_cast<long long>(s.rows), static_cast<long long>(s.cols), copies, ms, gbs, sms);
+    ZT_CHECK(ms < 50.0);
+  }
+}
+
+ZT_TEST(hip_qwen_stage, the_dense_gemm_matches_the_host) {
+  // F32_GEMM carries the ssm_alpha/ssm_beta projections (32 x hidden); at decode batch=1 the
+  // kernel must still agree with the host's double accumulation.
+  const struct { std::int64_t rows, cols, batch; } cases[] = {{32, 4096, 1}, {32, 1024, 3}, {64, 256, 1}, {7, 512, 1}};
+  XorShift rng{777};
+  for (const auto& c : cases) {
+    const std::size_t nw = static_cast<std::size_t>(c.rows * c.cols), nx = static_cast<std::size_t>(c.cols * c.batch),
+                      ny = static_cast<std::size_t>(c.rows * c.batch);
+    std::vector<float> w(nw), x(nx), want(ny);
+    for (auto& v : w) v = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 1000.0f;
+    for (auto& v : x) v = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 1000.0f;
+    const auto d = qwen_desc(ZETHUS_OP_F32_GEMM, c.rows, c.cols, c.batch, 0, 0.0);
+    host_run(d, {w.data(), x.data(), want.data()});
+    Arena ar;
+    ar.fill(ar.add(nw * 4), w);
+    const std::size_t i_w = ar.off.size() - 1;
+    ar.fill(ar.add(nx * 4), x);
+    const std::size_t i_x = ar.off.size() - 1;
+    const std::size_t i_y = ar.add(ny * 4);
+    ar.upload_all();
+    const BufferRef ops[] = {{&ar.buf, ar.off[i_w]}, {&ar.buf, ar.off[i_x]}, {&ar.buf, ar.off[i_y]}};
+    ZT_REQUIRE_OK(device().ctx.op(d, ops));
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    const double miss = worst_rel(ar.read(i_y, ny), want);
+    std::printf("    [hip_qwen_stage] dense %lldx%lld batch %lld: worst relative miss %.3e\n",
+                static_cast<long long>(c.rows), static_cast<long long>(c.cols), static_cast<long long>(c.batch), miss);
+    ZT_CHECK(miss < 1.0e-4);
+  }
+}
+
+ZT_TEST(hip_qwen_stage, what_the_dense_gemv_costs) {
+  // the decode-shape ssm projection: 32 x 4096 F32, batch 1, 48 calls per token
+  const std::int64_t rows = 32, cols = 4096;
+  const std::size_t nw = static_cast<std::size_t>(rows * cols);
+  std::vector<float> w(nw, 0.001f), x(static_cast<std::size_t>(cols), 0.25f);
+  Arena ar;
+  ar.fill(ar.add(nw * 4), w);
+  const std::size_t i_w = ar.off.size() - 1;
+  ar.fill(ar.add(x.size() * 4), x);
+  const std::size_t i_x = ar.off.size() - 1;
+  const std::size_t i_y = ar.add(static_cast<std::size_t>(rows) * 4);
+  ar.upload_all();
+  const auto d = qwen_desc(ZETHUS_OP_F32_GEMM, rows, cols, 1, 0, 0.0);
+  const BufferRef ops[] = {{&ar.buf, ar.off[i_w]}, {&ar.buf, ar.off[i_x]}, {&ar.buf, ar.off[i_y]}};
+  for (int i = 0; i < 20; ++i) ZT_REQUIRE_OK(device().ctx.op(d, ops));
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < 300; ++i) ZT_REQUIRE_OK(device().ctx.op(d, ops));
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 300.0;
+  std::printf("    [hip_qwen_stage] dense gemv 32x4096 batch1: %.4f ms/launch (48/token = %.2f ms)\n", ms, ms * 48.0);
+  ZT_CHECK(ms < 50.0);
+}
+
 ZT_TEST(hip_qwen_stage, what_a_graph_node_costs) {
   // 200 trivial adds (4096 floats each): direct submission vs one captured graph replayed. The decode
   // step is ~470 such nodes; if a replayed node costs tens of microseconds, node count - not kernel
@@ -520,11 +633,305 @@ ZT_TEST(hip_qwen_stage, what_the_fused_stages_cost_at_decode) {
     for (int i = 0; i < iters; ++i) ZT_REQUIRE_OK(device().ctx.op(s.d, s.ops));
     ZT_REQUIRE_OK(device().ctx.synchronize());
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / iters;
+    // isolated latency: sync every call, the way the step graph's dependency chain runs them
+    const auto sstart = std::chrono::steady_clock::now();
+    const int siters = 100;
+    for (int i = 0; i < siters; ++i) {
+      ZT_REQUIRE_OK(device().ctx.op(s.d, s.ops));
+      ZT_REQUIRE_OK(device().ctx.synchronize());
+    }
+    const double sms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sstart).count() / siters;
     token_ms += ms * s.per_token;
-    std::printf("    [hip_qwen_stage] %s T=1: %.4f ms x %d/token = %.2f ms/token\n", s.name, ms, s.per_token, ms * s.per_token);
+    std::printf("    [hip_qwen_stage] %s T=1: %.4f ms x %d/token = %.2f ms/token; isolated %.4f ms (x%d = %.2f)\n", s.name, ms,
+                s.per_token, ms * s.per_token, sms, s.per_token, sms * s.per_token);
     ZT_CHECK(ms < 50.0);
   }
   std::printf("    [hip_qwen_stage] fused+elementwise subtotal: %.2f ms/token\n", token_ms);
+  // the same sequence as ONE captured graph, replayed tight-loop: the dependency chain pays each
+  // kernel's full latency (no overlap between calls), which is what the live step graph does
+  std::uint64_t fg = 0;
+  if (device().ctx.graph_begin().ok()) {
+    for (const auto& s : stages)
+      for (int i = 0; i < s.per_token; ++i) ZT_REQUIRE_OK(device().ctx.op(s.d, s.ops));
+    ZT_REQUIRE_OK(device().ctx.graph_end(&fg));
+    ZT_REQUIRE_OK(device().ctx.graph_play(fg));
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    const auto gstart = std::chrono::steady_clock::now();
+    const int greps = 50;
+    for (int i = 0; i < greps; ++i) ZT_REQUIRE_OK(device().ctx.graph_play(fg));
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    std::printf("    [hip_qwen_stage] fused chain graphed (2x real counts): %.2f ms/replay -> %.2f ms/token at real counts\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gstart).count() / greps,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gstart).count() / greps / 2.0);
+    ZT_REQUIRE_OK(device().ctx.graph_destroy(fg));
+  }
+}
+
+ZT_TEST(hip_qwen_stage, what_a_realistic_step_graph_costs) {
+  // Reproduce the decode step's GEMV stream at the REAL per-token counts (the captured graph's kind
+  // tally: 474 ops, ~5 GB of weights). Every call reads its OWN weight copy, nothing L2-resident,
+  // with a small-op stand-in after each, as one linear chain.
+  struct G { std::int32_t kind; std::int64_t rows, cols, count; };
+  const G groups[] = {{ZETHUS_OP_Q4_K_GEMV_SPLIT, 12288, 4096, 64}, {ZETHUS_OP_Q4_K_GEMV_SPLIT, 4096, 4096, 56},
+                      {ZETHUS_OP_Q4_K_GEMV_SPLIT, 32, 4096, 48},    {ZETHUS_OP_Q4_K_GEMV_SPLIT, 4096, 12288, 16},
+                      {ZETHUS_OP_Q6_K_GEMV_SPLIT, 4096, 12288, 16}, {ZETHUS_OP_Q4_K_GEMV_SPLIT, 8192, 4096, 20},
+                      {ZETHUS_OP_Q6_K_GEMV_SPLIT, 8192, 4096, 12},  {ZETHUS_OP_Q4_K_GEMV_SPLIT, 1024, 4096, 12},
+                      {ZETHUS_OP_Q6_K_GEMV_SPLIT, 1024, 4096, 4},   {ZETHUS_OP_Q6_K_GEMV_SPLIT, 248320, 4096, 1}};
+  constexpr int kGroups = 10;
+  constexpr int kGemv = 64 + 56 + 48 + 16 + 16 + 20 + 12 + 12 + 4 + 1;
+  // Z845_SEPARATE_BUFFERS: each weight copy in its own device allocation, like the live engine's
+  // per-tensor hipMallocs, instead of islands in arenas (page/TLB locality hypothesis).
+  const bool separate = std::getenv("Z845_SEPARATE_BUFFERS") != nullptr;
+  std::vector<Arena> ars;
+  ars.reserve(kGroups);
+  std::vector<Arena> wsep;
+  wsep.reserve(kGemv);
+  std::vector<std::vector<std::size_t>> iw(kGroups);
+  std::vector<std::size_t> ix(kGroups), io(kGroups);
+  for (int g = 0; g < kGroups; ++g) {
+    const std::size_t block = groups[g].kind == ZETHUS_OP_Q4_K_GEMV_SPLIT ? 144u : 210u;
+    const std::size_t wbytes = static_cast<std::size_t>(groups[g].rows) * static_cast<std::size_t>(groups[g].cols / 256) * block;
+    ars.emplace_back();
+    Arena& ar = ars.back();
+    for (int k = 0; k < groups[g].count; ++k) {
+      if (separate) {
+        wsep.emplace_back();
+        iw[g].push_back(wsep.back().add(wbytes));
+      } else {
+        iw[g].push_back(ar.add(wbytes));
+      }
+    }
+    ix[g] = ar.add(static_cast<std::size_t>(groups[g].cols) * 4);
+    io[g] = ar.add(static_cast<std::size_t>(groups[g].rows) * 4);
+    std::fill(ar.host.begin(), ar.host.end(), std::byte{0x3C});
+    if (std::getenv("Z845_RANDOM_FILL") != nullptr) {
+      XorShift rng{static_cast<std::uint64_t>(g) * 7919u + 13u};
+      for (auto& b : ar.host) b = static_cast<std::byte>(rng.next() >> 13);
+    }
+    ar.upload_all();
+  }
+  if (separate) {
+    for (auto& w : wsep) {
+      std::fill(w.host.begin(), w.host.end(), std::byte{0x3C});
+      w.upload_all();
+    }
+  }
+  auto wref = [&](int g, int k) -> BufferRef {
+    if (separate) {
+      std::size_t n = 0;
+      for (int j = 0; j < g; ++j) n += static_cast<std::size_t>(groups[j].count);
+      return {&wsep[n + static_cast<std::size_t>(k)].buf, wsep[n + static_cast<std::size_t>(k)].off[0]};
+    }
+    return {&ars[g].buf, ars[g].off[iw[g][static_cast<std::size_t>(k)]]};
+  };
+  Arena small;
+  small.add(4096 * 4);
+  const std::size_t i_a = small.off.size() - 1;
+  small.add(4096 * 4);
+  const std::size_t i_b = small.off.size() - 1;
+  std::fill(small.host.begin(), small.host.end(), std::byte{0x3C});
+  small.upload_all();
+  zethus_op_desc add_d = host::make_op_desc();
+  add_d.kind = ZETHUS_OP_ADD;
+  add_d.dtype = static_cast<zethus_dtype>(DType::F32);
+  add_d.rows = 1;
+  add_d.cols = 4096;
+  const BufferRef add_ops[] = {{&small.buf, small.off[i_a]}, {&small.buf, small.off[i_b]}, {&small.buf, small.off[i_a]}};
+  // Z845_INTERLEAVE: replace the ADD stand-ins with the REAL fused stages (GDN conv/heads, attention
+  // prep/core, row_norm, add, silu) at their per-token counts - the live graph interleaves these
+  // between the GEMVs, and each boundary drains a big kernel into a low-occupancy one.
+  const bool interleave = std::getenv("Z845_INTERLEAVE") != nullptr;
+  std::vector<std::pair<zethus_op_desc, std::vector<BufferRef>>> fused;
+  Arena far;  // outlives the block: the fused BufferRefs point into its device buffer
+  if (interleave) {
+    XorShift rng{11};
+    const std::int64_t heads = 32, dim = 128, qheads = 16, hdim = 256, cap = 4096;
+    far.add(8192 * 4);
+    const std::size_t i_qkv = far.off.size() - 1;
+    far.add(heads * dim * 4);
+    const std::size_t i_z = far.off.size() - 1;
+    far.add(heads * 4);
+    const std::size_t i_ga = far.off.size() - 1;
+    far.add(heads * 4);
+    const std::size_t i_gb = far.off.size() - 1;
+    far.add(heads * 2 * 4);
+    const std::size_t i_ssm = far.off.size() - 1;
+    far.add(dim * 4);
+    const std::size_t i_ssn = far.off.size() - 1;
+    far.add(heads * dim * dim * 4);
+    const std::size_t i_rec = far.off.size() - 1;
+    far.add(heads * dim * 4);
+    const std::size_t i_gout = far.off.size() - 1;
+    far.add(8192 * 4 * 4);
+    const std::size_t i_cw = far.off.size() - 1;
+    far.add(8192 * 3 * 4);
+    const std::size_t i_ch = far.off.size() - 1;
+    far.add(qheads * hdim * 2 * 4);
+    const std::size_t i_qg = far.off.size() - 1;
+    far.add((qheads / 4) * hdim * 4);
+    const std::size_t i_k = far.off.size() - 1;
+    far.add((qheads / 4) * hdim * 4);
+    const std::size_t i_v = far.off.size() - 1;
+    far.add(hdim * 2 * 4);
+    const std::size_t i_qkw = far.off.size() - 1;
+    far.add(static_cast<std::size_t>(cap) * (qheads / 4) * hdim * 4);
+    const std::size_t i_kc = far.off.size() - 1;
+    far.add(static_cast<std::size_t>(cap) * (qheads / 4) * hdim * 4);
+    const std::size_t i_vc = far.off.size() - 1;
+    far.add(qheads * hdim * 4);
+    const std::size_t i_at = far.off.size() - 1;
+    far.add(4096 * 4);
+    const std::size_t i_x = far.off.size() - 1;
+    far.add(4096 * 4);
+    const std::size_t i_y = far.off.size() - 1;
+    far.add(12288 * 4);
+    const std::size_t i_sa = far.off.size() - 1;
+    far.add(12288 * 4);
+    const std::size_t i_sb = far.off.size() - 1;
+    far.add(8);
+    const std::size_t i_pos = far.off.size() - 1;
+    for (auto& x : far.host) x = static_cast<std::byte>((rng.next() >> 13) & 0x3C);
+    { const std::vector<float> posv = {100.0f, 0.0f}; far.fill(i_pos, posv); }
+    far.upload_all();
+    auto fdesc = [](std::int32_t kind, std::int64_t rows, std::int64_t cols, std::int64_t h, std::int64_t hd, double eps) {
+      zethus_op_desc d = host::make_op_desc();
+      d.kind = kind;
+      d.dtype = static_cast<zethus_dtype>(DType::F32);
+      d.rows = rows; d.cols = cols; d.heads = h; d.head_dim = hd; d.eps = eps;
+      return d;
+    };
+    auto push = [&](zethus_op_desc d, std::vector<BufferRef> ops, int count) {
+      for (int i = 0; i < count; ++i) fused.emplace_back(d, ops);
+    };
+    push(fdesc(ZETHUS_OP_QWEN_GDN_CONV, 1, 8192, 0, dim, 1e-6),
+         {{&far.buf, far.off[i_qkv]}, {&far.buf, far.off[i_cw]}, {&far.buf, far.off[i_ch]}}, 12);
+    push(fdesc(ZETHUS_OP_QWEN_GDN_HEADS, 1, 0, heads, dim, 1e-5),
+         {{&far.buf, far.off[i_qkv]}, {&far.buf, far.off[i_z]}, {&far.buf, far.off[i_ga]}, {&far.buf, far.off[i_gb]},
+          {&far.buf, far.off[i_ssm]}, {&far.buf, far.off[i_ssn]}, {&far.buf, far.off[i_rec]}, {&far.buf, far.off[i_gout]}}, 12);
+    push(fdesc(ZETHUS_OP_QWEN_ATTN_PREP, 1, cap, qheads, hdim, 1e-6),
+         {{&far.buf, far.off[i_qg]}, {&far.buf, far.off[i_k]}, {&far.buf, far.off[i_v]}, {&far.buf, far.off[i_qkw]},
+          {&far.buf, far.off[i_kc]}, {&far.buf, far.off[i_vc]}, {&far.buf, far.off[i_pos]}}, 4);
+    push(fdesc(ZETHUS_OP_QWEN_ATTN_CORE, 1, cap, qheads, hdim, 0.0),
+         {{&far.buf, far.off[i_qg]}, {&far.buf, far.off[i_kc]}, {&far.buf, far.off[i_vc]}, {&far.buf, far.off[i_at]},
+          {&far.buf, far.off[i_pos]}}, 4);
+    zethus_op_desc norm = fdesc(ZETHUS_OP_ROW_NORM, 1, 4096, 0, 0, 1e-6);
+    norm.aux_dtype = static_cast<zethus_dtype>(DType::F32);
+    norm.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT;
+    push(norm, {{&far.buf, far.off[i_x]}, {&far.buf, far.off[i_y]}, {&far.buf, far.off[i_ssn]}}, 32);
+    push(fdesc(ZETHUS_OP_ADD, 1, 4096, 0, 0, 0.0),
+         {{&far.buf, far.off[i_x]}, {&far.buf, far.off[i_y]}, {&far.buf, far.off[i_x]}}, 32);
+    push(fdesc(ZETHUS_OP_SILU_MUL, 1, 12288, 0, 0, 0.0),
+         {{&far.buf, far.off[i_sa]}, {&far.buf, far.off[i_sb]}, {&far.buf, far.off[i_sa]}}, 16);
+  }
+  std::vector<zethus_op_desc> descs;
+  for (int g = 0; g < kGroups; ++g) {
+    zethus_op_desc d = host::make_op_desc();
+    d.kind = groups[g].kind;
+    d.dtype = static_cast<zethus_dtype>(DType::F32);
+    d.rows = groups[g].rows;
+    d.cols = groups[g].cols;
+    for (int k = 0; k < groups[g].count; ++k) descs.push_back(d);
+  }
+  auto submit = [&](bool with_adds) {
+    std::size_t n = 0;
+    for (int g = 0; g < kGroups; ++g)
+      for (int k = 0; k < groups[g].count; ++k, ++n) {
+        const BufferRef ops[] = {wref(g, k), {&ars[g].buf, ars[g].off[ix[g]]},
+                                 {&ars[g].buf, ars[g].off[io[g]]}};
+        ZT_REQUIRE_OK(device().ctx.op(descs[n], ops));
+        if (with_adds) {
+          if (interleave && !fused.empty()) {
+            const auto& f = fused[n % fused.size()];
+            ZT_REQUIRE_OK(device().ctx.op(f.first, f.second));
+          } else {
+            ZT_REQUIRE_OK(device().ctx.op(add_d, add_ops));
+          }
+        }
+      }
+  };
+  submit(true);  // warm every weight page once
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const int rounds = 10;
+  auto start = std::chrono::steady_clock::now();
+  for (int k = 0; k < rounds; ++k) submit(true);
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const double direct_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / rounds;
+  std::uint64_t g = 0;
+  double graph_ms = 0.0, serial_ms = 0.0;
+  if (device().ctx.graph_begin().ok()) {
+    submit(true);
+    ZT_REQUIRE_OK(device().ctx.graph_end(&g));
+    ZT_REQUIRE_OK(device().ctx.graph_play(g));
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    start = std::chrono::steady_clock::now();
+    for (int k = 0; k < rounds; ++k) ZT_REQUIRE_OK(device().ctx.graph_play(g));
+    ZT_REQUIRE_OK(device().ctx.synchronize());
+    graph_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / rounds;
+    start = std::chrono::steady_clock::now();
+    for (int k = 0; k < rounds; ++k) {
+      ZT_REQUIRE_OK(device().ctx.graph_play(g));
+      ZT_REQUIRE_OK(device().ctx.synchronize());
+    }
+    serial_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / rounds;
+    // the live token has ~2 ms of host work + upload between replays; does the idle gap downclock?
+    for (const double gap : {0.5, 2.0}) {
+      double play_ms = 0.0, sync_ms = 0.0;
+      start = std::chrono::steady_clock::now();
+      for (int k = 0; k < rounds; ++k) {
+        const auto p0 = std::chrono::steady_clock::now();
+        ZT_REQUIRE_OK(device().ctx.graph_play(g));
+        const auto p1 = std::chrono::steady_clock::now();
+        ZT_REQUIRE_OK(device().ctx.synchronize());
+        const auto p2 = std::chrono::steady_clock::now();
+        play_ms += std::chrono::duration<double, std::milli>(p1 - p0).count();
+        sync_ms += std::chrono::duration<double, std::milli>(p2 - p1).count();
+        std::this_thread::sleep_for(std::chrono::duration<double, std::milli>(gap));
+      }
+      const double work = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / rounds - gap;
+      std::printf("    [hip_qwen_stage] step stream with %.2f ms SLEEP gap: %.2f ms work (play %.2f, sync %.2f)\n", gap, work,
+                  play_ms / rounds, sync_ms / rounds);
+    }
+    for (const double gap : {2.0, 5.0, 8.0, 12.0, 50.0}) {
+      double sync_ms = 0.0;
+      const int gr = gap >= 50.0 ? 50 : rounds;  // sustained intermittent load, like the token loop
+      start = std::chrono::steady_clock::now();
+      for (int k = 0; k < gr; ++k) {
+        ZT_REQUIRE_OK(device().ctx.graph_play(g));
+        const auto s0 = std::chrono::steady_clock::now();
+        ZT_REQUIRE_OK(device().ctx.synchronize());
+        sync_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+        const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double, std::milli>(gap);
+        while (std::chrono::steady_clock::now() < until) {}  // busy-wait: sleep_for rounds up to the 15 ms timer
+      }
+      const double work = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / gr - gap;
+      std::printf("    [hip_qwen_stage] step stream with %.2f ms idle gap: %.2f ms work (sync %.2f, n=%d)\n", gap, work, sync_ms / gr, gr);
+    }
+  }
+  // The real token loop uploads the embedding row (16 KB) + position (8 B) on the SAME stream right
+  // before each replay. Does that upload-before-play inflate the replay's sync?
+  if (g != 0) {
+    Arena up;
+    up.add(4096 * 4);
+    up.add(8);
+    std::fill(up.host.begin(), up.host.end(), std::byte{0x3C});
+    up.upload_all();
+    double sync_ms = 0.0;
+    const auto ustart = std::chrono::steady_clock::now();
+    for (int k = 0; k < rounds; ++k) {
+      ZT_REQUIRE_OK(device().ctx.upload(up.buf, up.off[0], std::span<const std::byte>(up.host.data(), 4096 * 4)));
+      ZT_REQUIRE_OK(device().ctx.upload(up.buf, up.off[1], std::span<const std::byte>(up.host.data(), 8)));
+      ZT_REQUIRE_OK(device().ctx.graph_play(g));
+      const auto s0 = std::chrono::steady_clock::now();
+      ZT_REQUIRE_OK(device().ctx.synchronize());
+      sync_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+    }
+    std::printf("    [hip_qwen_stage] upload(16KB+8B)+play+sync: sync %.2f ms (total %.2f)\n", sync_ms / rounds,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ustart).count() / rounds);
+    ZT_REQUIRE_OK(device().ctx.graph_destroy(g));
+  }
+  std::printf("    [hip_qwen_stage] step stream (%d gemv + %d %s, ~5 GB, %s): direct %.2f ms, graph %.2f ms, graph+sync %.2f ms\n",
+              kGemv, kGemv, interleave ? "fused" : "add", separate ? "separate bufs" : "arenas", direct_ms, graph_ms, serial_ms);
+  ZT_CHECK(direct_ms < 100.0);
 }
 
 ZT_TEST(hip_qwen_stage, probe_one_value_through_gdn_conv) {

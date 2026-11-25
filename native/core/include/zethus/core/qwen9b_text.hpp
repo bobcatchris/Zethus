@@ -6,9 +6,11 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
@@ -39,6 +41,15 @@ struct EnhanceOutcome {
   double duration_seconds{0.0};
   std::uint32_t tokens_generated{0};
 };
+
+namespace detail {
+// Nucleus (top-p) pick over temperature-scaled logits. Orders only the nucleus prefix instead of the
+// whole vocab; advances rng exactly as a full-sort reference sampler so the chosen token is identical.
+// scratch is a reusable ranking buffer carried across decode steps to avoid a fresh multi-MB alloc.
+std::size_t nucleus_pick(std::span<const float> logits, float temp, float top_p,
+                         std::mt19937_64& rng,
+                         std::vector<std::pair<float, std::size_t>>& scratch);
+}  // namespace detail
 
 using ProgressCallback = std::function<void(std::uint32_t step, std::uint32_t total, std::string_view stage)>;
 using CancelFn = std::function<bool()>;

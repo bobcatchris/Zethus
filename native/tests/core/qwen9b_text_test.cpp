@@ -5,12 +5,15 @@
 // Host code only: zethus_qwen9b links backend_host + formats + runtime, no checkpoint, no card, no plugin.
 #include "zt_test.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -297,4 +300,81 @@ ZT_TEST(qwen9b_text, ORACLE_prefill_matches_the_real_engine) {
   // same next-token decision.
   ZT_CHECK(cos_hidden > 0.99);
   ZT_CHECK(nat_top.front().second == ref_top.front().second);
+}
+
+// Z-845 green-light guard: the fast nucleus sampler (partial sort of the top-p prefix) must pick the
+// exact same token as a reference full-sort sampler for the same logits, temperature, top-p and RNG
+// stream. The optimization removed a ~57 ms full-vocab std::sort that idled and downclocked the GPU
+// between decode steps; this asserts it changed only speed, never the sampled support or choice.
+ZT_TEST(qwen9b_text, fast_nucleus_matches_full_sort_reference) {
+  const auto reference = [](std::span<const float> logits, float temp, float top_p,
+                            std::mt19937_64& rng) -> std::size_t {
+    const std::size_t n = logits.size();
+    std::vector<std::pair<float, std::size_t>> ranked(n);
+    float mx = -INFINITY;
+    for (std::size_t i = 0; i < n; ++i) {
+      const float v = logits[i] / temp;
+      ranked[i] = {v, i};
+      if (v > mx) mx = v;
+    }
+    double total = 0.0;
+    for (std::size_t i = 0; i < n; ++i) total += std::exp(static_cast<double>(ranked[i].first) - mx);
+    std::sort(ranked.begin(), ranked.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    double mass = 0.0;
+    std::size_t cut = n;
+    for (std::size_t i = 0; i < n; ++i) {
+      mass += std::exp(static_cast<double>(ranked[i].first) - mx);
+      if (mass / total >= top_p) { cut = i + 1; break; }
+    }
+    if (cut < 1) cut = 1;
+    std::uniform_real_distribution<double> pick(0.0, mass);
+    double r = pick(rng), acc = 0.0;
+    std::size_t chosen = ranked.front().second;
+    for (std::size_t i = 0; i < cut; ++i) {
+      acc += std::exp(static_cast<double>(ranked[i].first) - mx);
+      if (r <= acc) { chosen = ranked[i].second; break; }
+    }
+    return chosen;
+  };
+
+  std::mt19937_64 gen(0x9E3779B97F4A7C15ULL);
+  std::vector<std::pair<float, std::size_t>> scratch;
+  int cases = 0;
+
+  // Peaked logits (a real LM next-token distribution): the nucleus is a tiny prefix well under k=4096,
+  // so the fast path orders only that prefix. Sweep vocabulary size, temperature and top-p.
+  for (const std::size_t n : {std::size_t{64}, std::size_t{5000}, std::size_t{248320}}) {
+    std::vector<float> logits(n);
+    std::normal_distribution<float> noise(0.0F, 2.0F);
+    for (auto& v : logits) v = noise(gen);
+    const std::size_t peak = gen() % n;
+    logits[peak] += 18.0F;  // a dominant token, as after a real forward step
+    for (const float temp : {0.85F, 1.0F, 1.3F}) {
+      for (const float top_p : {0.5F, 0.9F, 0.99F}) {
+        const std::uint64_t seed = gen();
+        std::mt19937_64 fast_rng(seed), ref_rng(seed);
+        const std::size_t fast = core::qwen9b::detail::nucleus_pick(logits, temp, top_p, fast_rng, scratch);
+        const std::size_t ref = reference(logits, temp, top_p, ref_rng);
+        ZT_REQUIRE_EQ(fast, ref);
+        ++cases;
+      }
+    }
+  }
+
+  // Flat distribution whose nucleus exceeds k=4096: forces the full-sort fallback branch. With every
+  // logit equal the prefix order is index order in both samplers, so mass, the draw and the choice agree.
+  {
+    const std::size_t n = 248320;
+    std::vector<float> logits(n, 0.0F);
+    const std::uint64_t seed = gen();
+    std::mt19937_64 fast_rng(seed), ref_rng(seed);
+    const std::size_t fast = core::qwen9b::detail::nucleus_pick(logits, 1.0F, 0.9F, fast_rng, scratch);
+    const std::size_t ref = reference(logits, 1.0F, 0.9F, ref_rng);
+    ZT_REQUIRE_EQ(fast, ref);
+    ++cases;
+  }
+
+  std::printf("fast nucleus == full-sort reference across %d cases\n", cases);
+  ZT_CHECK(cases == 28);
 }

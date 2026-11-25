@@ -424,8 +424,10 @@ class HipOpRunner final : public backend::OpRunner {
                        static_cast<const void*>(o.ptr[1]), static_cast<const void*>(o.ptr[2]), o.ptr[3], static_cast<const float*>(o.ptr[4]), static_cast<uint32_t>(rows),
                        static_cast<uint32_t>(p.heads), static_cast<uint32_t>(p.head_dim));
       case OpKind::F32Gemm:
-        // w, x, out, rows, cols, batch: one thread per output row (ABI 1.26)
-        return enqueue(ctx, function.value(), blocks_for(rows), static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
+        // w, x, out, rows, cols, batch: one thread per output row, or one warp per row at batch 1
+        return enqueue(ctx, function.value(),
+                       p.heads == 1 ? blocks_for(static_cast<std::uint64_t>(rows) * 32u) : blocks_for(rows),
+                       static_cast<const void*>(o.ptr[0]), static_cast<const void*>(o.ptr[1]),
                        o.ptr[2], static_cast<uint32_t>(rows), static_cast<uint32_t>(cols), static_cast<uint32_t>(p.heads));
       case OpKind::Q4KGemvSplit:
       case OpKind::Q6KGemvSplit:

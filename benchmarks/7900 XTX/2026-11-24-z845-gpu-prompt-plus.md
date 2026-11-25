@@ -26,6 +26,8 @@ the 210-byte Q6_K tensors to `ZETHUS_OP_Q6_K_GEMV` (ABI 1.25) or left them on th
 | 7900 XTX | full-step device, ABI 1.26 fused kinds | qwen9b Prompt+ | 48 tok | none | device | text | 11.32 | coherent, second job on the same core - weights stayed resident (run 2; load 2.07 s) |
 | 7900 XTX | full-step device, ABI 1.27 step graph | qwen9b Prompt+ | 48 tok | none | device (pos in buffer, graphed) | text | 9.16 | **coherent, verbatim 48-token text** (`z845_graph`, run 1; load 1.44 s) |
 | 7900 XTX | full-step device, ABI 1.27 step graph | qwen9b Prompt+ | 48 tok | none | device | text | 10.16 | coherent, second job same core - resident weights (run 2; load 2.16 s) |
+| 7900 XTX | full-step device, ABI 1.27 + fast nucleus | qwen9b Prompt+ | 48 tok | none | device (pos in buffer, graphed) | text | 6.43 | **coherent, verbatim 48-token text; 65.3 tok/s decode** (`z845_dev`, run 1; load 1.42 s) |
+| 7900 XTX | full-step device, ABI 1.27 + fast nucleus | qwen9b Prompt+ | 48 tok | none | device | text | 7.20 | coherent, second job same core - resident weights; 65.3 tok/s (run 2; load 1.92 s) |
 
 ## One submission per step: ABI 1.27 step graphs (2026-11-24 evening, commit `5078485b0`)
 
@@ -63,6 +65,47 @@ The gap to the 60 tok/s target (16.7 ms) is kernel bandwidth/latency, not dispat
 warps = less latency hiding) and was reverted; parity stayed green throughout, which is how a stale
 embedded code object masqueraded as a kernel regression for one build cycle - the DLL relink, not the
 source, was the fix.
+
+## Closing the gap to 60 tok/s: the sampling sort was downclocking the card (2026-11-24 night)
+
+The ABI 1.27 step graph left decode at 25.34 ms (39.5 tok/s) with ~5 ms unattributed. The attribution
+was wrong in two places, and fixing both landed the target:
+
+1. **The synthetic step model counted half the ops.** It modeled 248 matvecs; a real decode step submits
+   **474 ops** — gate and up are separate matmuls (64, not 32, across the 32 layers), plus the Q6_K body
+   tensors. Corrected to the real per-kind counts (`hip_qwen_stage_test.cpp`,
+   `what_a_realistic_step_graph_costs`), the synthetic reproduces the live graph bench exactly:
+   13.81 ms vs 13.8 ms. The graph itself was never the missing 5 ms.
+
+2. **The host sampler idled the GPU between steps.** Nucleus sampling did a full `std::sort` of all
+   248,320 temperature-scaled logits every token — ~57 ms of host CPU work with the card idle. RDNA3
+   drops clocks after ~50 ms idle, so the next step's 13.6 ms graph stretched to 18.7 ms. A synthetic
+   idle-gap sweep nails it: 2/5/8/12 ms gaps keep sync at 13.3-13.4 ms; a 50 ms gap (50 rounds) pushes
+   sync to 18.76 ms — the live 18.73 ms exactly. The "unattributed 5 ms" was a downclock penalty paid
+   on the GPU because the host sorted too long.
+
+**The fix** (`detail::nucleus_pick`, `native/core/src/qwen9b_text.cpp`): order only the nucleus prefix.
+The top-p mass sits in a tiny fraction of the vocab, so `nth_element` to k=4096 + `sort` of that prefix
+replaces the full-vocab sort; the softmax denominator is summed in index order (double rounding differs
+only in the last bits, far below the cut threshold). A flat distribution whose nucleus exceeds k falls
+back to a full sort, keeping that case exact. The ranking buffer is reused across tokens.
+
+Measured on the final build (`Temp/z845/bench_66_final.log`, `core_serve.log`, 2 jobs x 48 = 96 steps):
+**sample 8.59 ms, sync 13.75 ms, upload 0.69 ms, step mean 15.33 ms = 65.3 tok/s** (an earlier window
+read 15.05 ms = 66.4 tok/s; run-to-run variance, both above the 60 target). Job walls 6.43 / 7.20 s;
+both answers are the host baseline's verbatim 48-token text; the second job uploaded embedding rows only
+(residency holds). Spill stays under the 256 MiB floor — the resident arenas are unchanged from the
+stage-D run (11.7-13.5 MB shared, `VRAM_SHARED_LIMIT_MB = 0.0` respected) and the sampler's ranking
+buffer is unpinned host RAM, not GPU shared memory.
+
+**CI-linked guard (red-light/green-light):** `qwen9b_text.fast_nucleus_matches_full_sort_reference`
+asserts the fast picker chooses the identical token to a reference full-sort nucleus across 28 cases —
+vocab 64 / 5000 / 248320, temp 0.85 / 1.0 / 1.3, top-p 0.5 / 0.9 / 0.99, plus the flat-distribution
+fallback — same RNG stream. The optimization changed speed, never the sampled support or choice.
+
+Ruled out with measurements along the way: data values / denormals (random byte fill, no change),
+allocation locality (separate per-weight buffers, no change), upload-before-play ordering, attention
+position scaling (~0.2 ms), and a `hipDeviceScheduleSpin` flag (reverted — no effect on the idle gap).
 
 ## The whole-step device forward (stage D, 2026-11-24 late)
 

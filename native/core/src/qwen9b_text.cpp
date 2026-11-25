@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <map>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -893,8 +895,18 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
   const double upload_ms = step_time ? std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - up_t0).count() : 0.0;
 
   const std::uint32_t H = cfg.hidden_size;
+  bool capturing = false;
+  std::uint64_t captured_ops = 0;
+  std::map<std::string, int> captured_kinds;
   auto run = [&](const zethus_op_desc& desc, std::initializer_list<host::BufferRef> rs) -> Status {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: cancelled inside the device step");
+    if (capturing) {
+      ++captured_ops;
+      char key[96];
+      std::snprintf(key, sizeof(key), "k%d %lldx%lld h%lld", desc.kind, static_cast<long long>(desc.rows),
+                    static_cast<long long>(desc.cols), static_cast<long long>(desc.heads));
+      ++captured_kinds[key];
+    }
     std::vector<host::BufferRef> v(rs);
     return impl.context->op(desc, v);
   };
@@ -968,7 +980,6 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
       *open = false;
     }
   };
-  bool capturing = false;
   if (capture) {
     if (Status g = impl.context->graph_begin(); g.ok()) capturing = true;  // a backend without capture just runs the direct sequence
   }
@@ -1114,6 +1125,22 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
     if (ended.ok() && handle != 0) {
       if (Status p = impl.context->graph_play(handle); p.ok()) {
         impl.dev->step_graph = handle;
+        if (std::getenv("ZETHUS_QWEN9B_GRAPH_KINDS") != nullptr) {
+          for (const auto& kv : captured_kinds)
+            std::fprintf(stderr, "[q9b graph kinds] %s x%d\n", kv.first.c_str(), kv.second);
+        }
+        if (const char* gb = std::getenv("ZETHUS_QWEN9B_GRAPH_BENCH"); gb != nullptr && *gb != '\0') {
+          // diagnostic: tight-loop replay of the REAL captured step (mutates the recurrent state,
+          // so this job's text is not meaningful). Isolates graph execution from the token loop.
+          const int reps = std::max(1, std::atoi(gb));
+          (void)impl.context->synchronize();
+          const auto gb0 = std::chrono::steady_clock::now();
+          for (int i = 0; i < reps; ++i) (void)impl.context->graph_play(handle);
+          (void)impl.context->synchronize();
+          std::fprintf(stderr, "[q9b graph bench] %d replays: %.2f ms/replay (%llu ops captured)\n", reps,
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - gb0).count() / reps,
+                       static_cast<unsigned long long>(captured_ops));
+        }
       } else {
         (void)impl.context->graph_destroy(handle);
       }
@@ -1599,6 +1626,55 @@ Result<TextEmbedding> Qwen9bEngine::encode_text(std::string_view prompt,
   return encode_ids(enc->ids, {}, cancel);
 }
 
+namespace detail {
+std::size_t nucleus_pick(std::span<const float> logits, float temp, float top_p,
+                         std::mt19937_64& rng,
+                         std::vector<std::pair<float, std::size_t>>& ranked) {
+  const std::size_t n = logits.size();
+  const auto cmp = [](const auto& a, const auto& b) { return a.first > b.first; };
+  ranked.resize(n);
+  float mx = -INFINITY;
+  for (std::size_t i = 0; i < n; ++i) {
+    const float v = logits[i] / temp;
+    ranked[i] = {v, i};
+    if (v > mx) mx = v;
+  }
+  // Softmax denominator over the whole vocab, summed in index order. The double rounding versus a
+  // sorted-order sum differs only in the last bits, far below the top-p cut threshold.
+  double total = 0.0;
+  for (std::size_t i = 0; i < n; ++i) total += std::exp(static_cast<double>(ranked[i].first) - mx);
+  // Order only the nucleus prefix. The top-p mass sits in a tiny fraction of the vocab, so a full
+  // sort of 248k logits idled the GPU ~57 ms per token and downclocked it before the next step.
+  const std::size_t k = std::min<std::size_t>(n, 4096);
+  std::nth_element(ranked.begin(), ranked.begin() + (k - 1), ranked.end(), cmp);
+  std::sort(ranked.begin(), ranked.begin() + k, cmp);
+  double mass = 0.0;
+  std::size_t cut = k;
+  for (std::size_t i = 0; i < k; ++i) {
+    mass += std::exp(static_cast<double>(ranked[i].first) - mx);
+    if (mass / total >= top_p) { cut = i + 1; break; }
+  }
+  if (mass / total < top_p) {  // a flat distribution whose nucleus exceeds k: keep the full order exact
+    std::sort(ranked.begin(), ranked.end(), cmp);
+    mass = 0.0;
+    cut = n;
+    for (std::size_t i = 0; i < n; ++i) {
+      mass += std::exp(static_cast<double>(ranked[i].first) - mx);
+      if (mass / total >= top_p) { cut = i + 1; break; }
+    }
+  }
+  if (cut < 1) cut = 1;
+  std::uniform_real_distribution<double> pick(0.0, mass);
+  double r = pick(rng), acc = 0.0;
+  std::size_t chosen = ranked.front().second;
+  for (std::size_t i = 0; i < cut; ++i) {
+    acc += std::exp(static_cast<double>(ranked[i].first) - mx);
+    if (r <= acc) { chosen = ranked[i].second; break; }
+  }
+  return chosen;
+}
+}  // namespace detail
+
 Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
                                                    std::string_view mode,
                                                    std::string_view family,
@@ -1735,6 +1811,7 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
 
   std::vector<std::int64_t> generated;
   generated.reserve(max_new_tokens);
+  std::vector<std::pair<float, std::size_t>> ranked;  // reused across tokens to avoid a fresh multi-MB alloc each step
   for (std::uint32_t step_i = 0; step_i < max_new_tokens; ++step_i) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
     if (on_progress) on_progress(step_i + 1, max_new_tokens, "enhancing");
@@ -1754,33 +1831,12 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
     // Nucleus sampling at the reference temperature: sort by temperature-scaled logit, take the
     // smallest prefix whose probability mass reaches top-p, draw from it (prompt_plus.py's
     // temperature/top-p pairs; the exact RNG stream differs from the engine's, the support matches).
-    std::vector<std::pair<float, std::size_t>> ranked;
-    ranked.reserve(logits.size());
-    for (std::size_t i = 0; i < logits.size(); ++i)
-      ranked.emplace_back(logits[i] / sample_temp, i);
-    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-    const float mx = ranked.front().first;
-    std::vector<double> prob(ranked.size());
-    double total = 0.0;
-    for (std::size_t i = 0; i < ranked.size(); ++i) {
-      prob[i] = std::exp(static_cast<double>(ranked[i].first) - mx);
-      total += prob[i];
-    }
-    double mass = 0.0;
-    std::size_t cut = ranked.size();
-    for (std::size_t i = 0; i < ranked.size(); ++i) {
-      mass += prob[i];
-      if (mass / total >= sample_top_p) { cut = i + 1; break; }
-    }
-    if (cut < 1) cut = 1;
-    std::uniform_real_distribution<double> pick(0.0, mass);
-    double r = pick(rng), acc = 0.0;
-    std::size_t chosen = ranked.front().second;
-    for (std::size_t i = 0; i < cut; ++i) {
-      acc += prob[i];
-      if (r <= acc) { chosen = ranked[i].second; break; }
-    }
+    const auto sample_t0 = std::chrono::steady_clock::now();
+    const std::size_t chosen = detail::nucleus_pick(logits, sample_temp, sample_top_p, rng, ranked);
     const auto token = static_cast<std::int64_t>(chosen);
+    if (std::getenv("ZETHUS_QWEN9B_STEP_TIME"))
+      std::fprintf(stderr, "[q9b sample] %.2f ms (vocab %zu)\n",
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sample_t0).count(), logits.size());
     if (token == eos_text || token == eos_im_end) break;
     generated.push_back(token);
     std::vector<float> next;
