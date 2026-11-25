@@ -270,12 +270,18 @@ kernels get postponed.
   `eede5bc52` (profile names kinds 31–39), `41a870772` (Q6_K admitted, kernel proven), `6fa134ce6`,
   `e21fe2ae0`, `6b89a584b`, `ca6b756b1`. **Nothing is pushed. Only the owner moves a card to Done.**
 
-## 7. Open question for the owner
+## 7. Open question for the owner — RESOLVED 2026-11-24
 
-Which enhancer model is the requirement — the 9B (`Qwen3.5-9B … Q4_K_M.gguf`, 5.78 GB, what runs now) or
-the 4B already on disk (`ckpts/encoders/Qwen3_5_4B_Abliterated/Qwen3.5-4B-Abliterated-text-Q4_K_M.gguf`,
-2.72 GB, wired as `QWEN35_VARIANT_4B` in
-[`backend/engine/shared/prompt_enhancer/assets.py`](file:///S:/Zethus/backend/engine/shared/prompt_enhancer/assets.py))?
-The 4B is ~2× faster per token at any implementation and half the VRAM. If a previous ~60 tok/s number came
-from the 4B on the worker path, say so and it becomes the reference to reproduce on the 9B. Ask before
-assuming — the acceptance test is tokens/s **with the text the owner expects**.
+**Owner decision: the acceptance model is the Qwen3.8 9B** —
+`ckpts/encoders/Qwen3_5_9B_Abliterated/Qwen3.8-9B-Uncensored-Heretic-Q4_K_M.gguf` (5.78 GB, vocab
+248320, `QWEN38_9B_TEXT_GGUF_FILENAME` in
+[`backend/engine/shared/prompt_enhancer/assets.py`](file:///S:/Zethus/backend/engine/shared/prompt_enhancer/assets.py)).
+The directory name `Qwen3_5_9B_Abliterated` is stale — the file inside is the Qwen3.8 9B, and that is
+the model the native device path was measured on: **65.3 tok/s decode (15.33 ms/step, n=96), verbatim
+48-token coherence x2** (commit `0240e2b39`, `benchmarks/7900 XTX/2026-11-24-z845-gpu-prompt-plus.md`).
+The 60 tok/s target is met against the acceptance model, so no 4B reference run is required.
+
+Not the acceptance model: the 4B on disk
+(`ckpts/encoders/Qwen3_5_4B_Abliterated/Qwen3.5-4B-Abliterated-text-Q4_K_M.gguf`, 2.72 GB,
+`QWEN35_VARIANT_4B`) is a different family (Qwen3.5, not 3.8) and was not requested. The Qwen3.8 **27B**
+(`QWEN38_27B_*` in assets.py) is filename-only — no 27B gguf is present on M4 — and is out of scope.
