@@ -274,3 +274,16 @@ ZT_TEST(dit2d_block, qwen21_block_runs_finite) {
   ZT_CHECK(max_abs > 0.0);
   (void)reference(w, Vec(x.begin(), x.end()), kT);  // the float64 mirror of the same graph (documentation)
 }
+
+ZT_TEST(dit2d_block, qwen21_source_marks_every_slot_with_convrot_group_256) {
+  const std::vector<Tensor> tensors = fixture_tensors();
+  const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_block_convrot_fixture.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  auto src = qwen21_block_source(file.value(), BlockDims{.hidden = kD, .heads = kH, .head_dim = kD2, .ffn = kF}, 0);
+  for (const h3::LinearSlot slot : {h3::LinearSlot::Qkv, h3::LinearSlot::Out, h3::LinearSlot::Fc1, h3::LinearSlot::Fc2}) {
+    Result<ltx25::QuantizedLinear> q = src->linear_quantized(slot);
+    ZT_REQUIRE_OK(q);
+    ZT_CHECK_EQ(q.value().rotation_group, 256u);
+  }
+}

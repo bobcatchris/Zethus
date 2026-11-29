@@ -83,6 +83,10 @@ class DitBlock {
   explicit DitBlock(std::unique_ptr<Impl> impl);
 };
 
+// Opens the Qwen21 checkpoint weight source for `block_index` (shared by block creation and tests).
+std::unique_ptr<zethus::h3::BlockWeightSource> qwen21_block_source(const SafetensorsFile& file, const BlockDims& dims,
+                                                                   std::uint32_t block_index);
+
 // The native Krea 2 block (GQA + attention gate + pre/post norms): an H3Block whose runs are
 // Attention::Provided through a KreaAttentionProvider.
 Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file,

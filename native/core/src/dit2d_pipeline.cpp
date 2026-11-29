@@ -57,7 +57,7 @@ std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std
 
 Result<media::RgbaImage> to_image(const wan22::VaeTensor& rgb, std::uint32_t width, std::uint32_t height) {
   const std::size_t pixels = static_cast<std::size_t>(width) * height;
-  if (rgb.shape.c < 3 || rgb.shape.t != 1 || rgb.values.size() < 3 * pixels) {
+  if (rgb.shape.c < 3 || rgb.shape.t != 1 || rgb.shape.h != height || rgb.shape.w != width || rgb.values.size() < 3 * pixels) {
     return make_error(Errc::Corrupt, "dit2d: the VAE did not return one [3, H, W] frame");
   }
   media::RgbaImage img;
@@ -200,7 +200,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   }
   const bool cfg = !job.negative_text_hidden.empty() && job.guide_scale > 1.0F;
 
-  const std::uint32_t gh = plan_res->width / 16, gw = plan_res->height / 16;
+  const std::uint32_t gh = plan_res->height / 16, gw = plan_res->width / 16;
   if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
   const std::size_t tokens = static_cast<std::size_t>(gh) * gw;
   std::optional<models::AdapterStack> stack;

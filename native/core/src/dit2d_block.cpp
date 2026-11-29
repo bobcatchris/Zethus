@@ -42,6 +42,7 @@ Result<ltx25::QuantizedLinear> read_q8(const SafetensorsFile& file, const std::s
   v.q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(wb.value().data()), w->dims[0] * w->dims[1]);
   v.out_features = static_cast<std::uint32_t>(w->dims[0]);
   v.in_features = static_cast<std::uint32_t>(w->dims[1]);
+  v.rotation_group = 256;
   const std::string s_name = name + ".weight_scale";
   const TensorInfo* s = file.index().find(s_name);
   if (s == nullptr || s->dtype != DType::F32 || s->rank != 2 || s->dims[0] != v.out_features || s->dims[1] != 1) {
@@ -158,6 +159,11 @@ class Qwen21Source final : public BlockWeightSource {
 };
 
 }  // namespace
+
+std::unique_ptr<BlockWeightSource> qwen21_block_source(const SafetensorsFile& file, const BlockDims& dims,
+                                                       std::uint32_t block_index) {
+  return std::make_unique<Qwen21Source>(file, dims, block_index);
+}
 
 struct DitBlock::Impl {
   Impl(host::Context& context, H3Block block_, const BlockDims& dims_)
