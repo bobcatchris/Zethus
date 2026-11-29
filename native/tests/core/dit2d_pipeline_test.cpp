@@ -216,3 +216,46 @@ ZT_TEST(dit2d_pipeline, cfg_runs_both_guidance_legs) {
   ZT_REQUIRE_OK(res);
   ZT_CHECK_EQ(res->steps_executed, 2u);
 }
+
+ZT_TEST(dit2d_pipeline, callbacks_report_phases_steps_and_vram) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 5;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+
+  std::vector<std::string> phases;
+  std::vector<std::uint32_t> steps;
+  std::vector<double> vrams;
+  core::dit2d::PipelineCallbacks cb;
+  cb.phase = [&](const char* name) { phases.emplace_back(name); };
+  cb.step = [&](std::uint32_t step, std::uint32_t total, double /*step_s*/) {
+    ZT_CHECK_EQ(total, 2u);
+    steps.push_back(step);
+  };
+  cb.vram = [&](double mb) { vrams.push_back(mb); };
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, nullptr, cb);
+  ZT_REQUIRE_OK(res);
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "cold_load") != phases.end());
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "vae_decode") != phases.end());
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "export") != phases.end());
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "end_to_end") != phases.end());
+  ZT_CHECK_EQ(steps, (std::vector<std::uint32_t>{1u, 2u}));
+  ZT_CHECK(!vrams.empty());
+}

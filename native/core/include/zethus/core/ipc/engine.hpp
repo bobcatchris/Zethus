@@ -53,6 +53,7 @@
 #include "zethus/core/h3_clip_decode.hpp"
 #include "zethus/core/h3_pictures.hpp"
 #include "zethus/core/h3_text.hpp"
+#include "zethus/core/ltx25_pipeline.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
 #include "zethus/models/adapters.hpp"
@@ -272,6 +273,23 @@ inline constexpr std::string_view kPictureStageName = "ltx.picture_encode";
 
 // Whether the core encodes the pictures of `family`'s clips itself (the LTX 2.5 families, whose video VAE encoder it carries: ltx25_video_encoder.hpp).
 bool has_core_picture_stage(std::string_view family);
+
+struct Ltx25CoreTextReceipt {
+  std::uint32_t tokens{0};
+  std::string token_ids_sha256;
+  double seconds{0.0};
+  double made_seconds{0.0};
+  double layer_load_seconds{0.0};
+  double layer_run_seconds{0.0};
+};
+
+// Returns the active text summary for an LTX 2.5 job, preferring the core-encoded text when present.
+const ltx25::StagedText* select_ltx25_text_summary(const std::optional<ltx25::StagedText>& core_staged,
+                                                   const ltx25::StagedText* file_staged) noexcept;
+
+// Formats the `staged_text` JSON value for an LTX 2.5 completion receipt without dereferencing a null pointer.
+std::string format_ltx25_staged_text_receipt(const ltx25::StagedText* text_ptr,
+                                             const std::optional<Ltx25CoreTextReceipt>& core_facts);
 
 class JobEngine {
  public:

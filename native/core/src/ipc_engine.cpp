@@ -2029,6 +2029,42 @@ Result<CoreText> encode_core_text(host::Context& context, const std::filesystem:
 
 }  // namespace
 
+const ltx25::StagedText* select_ltx25_text_summary(const std::optional<ltx25::StagedText>& core_staged,
+                                                   const ltx25::StagedText* file_staged) noexcept {
+  return core_staged.has_value() ? &*core_staged : file_staged;
+}
+
+std::string format_ltx25_staged_text_receipt(const ltx25::StagedText* text_ptr,
+                                             const std::optional<Ltx25CoreTextReceipt>& core_facts) {
+  json::Writer w(false);
+  w.begin_object();
+  if (core_facts.has_value()) {
+    w.key("source").value("core_gemma4");
+    w.key("encoder_tokens").value(core_facts->tokens);
+    w.key("token_ids_sha256").value(core_facts->token_ids_sha256);
+    w.key("encoder_ms").raw(json_number(rounded(core_facts->seconds * 1000.0, 1000.0)));
+    w.key("encoder_made_ms").raw(json_number(rounded(core_facts->made_seconds * 1000.0, 1000.0)));
+    w.key("encoder_load_ms").raw(json_number(rounded(core_facts->layer_load_seconds * 1000.0, 1000.0)));
+    w.key("encoder_run_ms").raw(json_number(rounded(core_facts->layer_run_seconds * 1000.0, 1000.0)));
+  } else {
+    w.key("source").value("staged_file");
+  }
+  if (text_ptr != nullptr) {
+    w.key("hidden_states").begin_object();
+    w.key("shape").begin_array().value(text_ptr->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
+    w.key("staged_rows").value(text_ptr->real_tokens);
+    w.key("all_finite").value(true);
+    w.key("abs_max").raw(json_number(static_cast<double>(text_ptr->abs_max)));
+    w.end_object();
+    w.key("attention_mask").begin_object();
+    w.key("tokens").value(text_ptr->tokens);
+    w.key("prompt_tokens").value(static_cast<std::uint64_t>(std::count(text_ptr->mask.begin(), text_ptr->mask.end(), std::uint8_t{1})));
+    w.end_object();
+  }
+  w.end_object();
+  return w.str();
+}
+
 void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<void(Event)>& finish,
                            const std::function<void(const std::string&)>& fail,
                            const std::function<std::optional<Clock::time_point>()>& cancelled_at,
@@ -2442,7 +2478,8 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     note(strf("job %s core_text tokens=%u ids_sha256=%s layers_s=%.3f load_s=%.3f total_s=%.3f", job->id.c_str(), core_text_facts.tokens,
               core_text_facts.token_ids_sha256.c_str(), core_text_facts.layer_run_seconds, core_text_facts.layer_load_seconds, core_text_facts.seconds));
   }
-  pjob.text = text.has_value() ? &text.value() : text_ptr;
+  text_ptr = select_ltx25_text_summary(text, text_ptr);
+  pjob.text = text_ptr;
 
   const ltx25::StageLayerCounts layers_before = ltx25::stage_layer_counts();
   Result<ltx25::PipelineResult> done = runner->run(pjob, callbacks);
@@ -2635,30 +2672,18 @@ void JobEngine::run_family(const std::shared_ptr<Job>& job, const std::function<
     w.end_object();
   }
   w.end_object();
-  w.key("staged_text").begin_object();
+  std::optional<Ltx25CoreTextReceipt> staged_receipt;
   if (core_text) {
-    // what the core's own encoder did (no file was staged): the prompt's tokens, and where its time went
-    w.key("source").value("core_gemma4");
-    w.key("encoder_tokens").value(core_text_facts.tokens);
-    w.key("token_ids_sha256").value(core_text_facts.token_ids_sha256);
-    w.key("encoder_ms").raw(json_number(rounded(core_text_facts.seconds * 1000.0, 1000.0)));
-    w.key("encoder_made_ms").raw(json_number(rounded(core_text_facts.made_seconds * 1000.0, 1000.0)));
-    w.key("encoder_load_ms").raw(json_number(rounded(core_text_facts.layer_load_seconds * 1000.0, 1000.0)));
-    w.key("encoder_run_ms").raw(json_number(rounded(core_text_facts.layer_run_seconds * 1000.0, 1000.0)));
-  } else {
-    w.key("source").value("staged_file");
+    staged_receipt = Ltx25CoreTextReceipt{
+        core_text_facts.tokens,
+        core_text_facts.token_ids_sha256,
+        core_text_facts.seconds,
+        core_text_facts.made_seconds,
+        core_text_facts.layer_load_seconds,
+        core_text_facts.layer_run_seconds,
+    };
   }
-  w.key("hidden_states").begin_object();
-  w.key("shape").begin_array().value(text_ptr->tokens).value(ltx25::kTextSourceDim).value(ltx25::kTextLayers).end_array();
-  w.key("staged_rows").value(text_ptr->real_tokens);
-  w.key("all_finite").value(true);
-  w.key("abs_max").raw(json_number(static_cast<double>(text_ptr->abs_max)));
-  w.end_object();
-  w.key("attention_mask").begin_object();
-  w.key("tokens").value(text_ptr->tokens);
-  w.key("prompt_tokens").value(static_cast<std::uint64_t>(std::count(text_ptr->mask.begin(), text_ptr->mask.end(), std::uint8_t{1})));
-  w.end_object();
-  w.end_object();
+  w.key("staged_text").raw(format_ltx25_staged_text_receipt(text_ptr, staged_receipt));
   write_family_adapters(w, spec.loras, adapters ? &adapters->stack() : nullptr);
   w.key("features").begin_object();
   w.key("prompt_enhancer_applied").value(false);
@@ -4177,7 +4202,49 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
     return cancelled_at().has_value();
   };
 
-  const Result<core::dit2d::PipelineOutcome> res = pipe.run(pjob, cancel_fn);
+  std::uint32_t current_step = 0;
+  std::uint32_t total_steps = spec.steps != 0 ? spec.steps : fam_spec->steps;
+  const auto publish_progress = [&](std::uint32_t step, std::uint32_t total, const char* phase_name,
+                                    std::optional<double> step_s) {
+    StepProgress progress;
+    progress.step = step;
+    progress.total_steps = total;
+    progress.step_time_s = step_s;
+    progress.phase = phase_name;
+    progress.status = phase_name;
+    progress.pass_no = 1;
+    Event event;
+    event.name = "step_progress";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(progress);
+    publish(job->owner, std::move(event));
+  };
+
+  core::dit2d::PipelineCallbacks callbacks;
+  callbacks.phase = [&](const char* phase_name) {
+    publish_progress(current_step, total_steps, phase_name, std::nullopt);
+  };
+  callbacks.step = [&](std::uint32_t step, std::uint32_t total, double step_s) {
+    current_step = step;
+    total_steps = total;
+    publish_progress(step, total, "denoise", rounded(step_s, 1e6));
+  };
+  callbacks.vram = [&](double dedicated_mb) {
+    VramSample sample;
+    sample.vram_dedicated_mb = rounded(dedicated_mb, 10.0);
+    if (!description_.device) sample.vram_shared_mb = 0.0;
+    Event event;
+    event.name = "vram";
+    event.job_id = job->id;
+    event.ts_unix_ns = unix_time_ns();
+    event.mode = "native";
+    event.body = std::move(sample);
+    publish(job->owner, std::move(event));
+  };
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(pjob, cancel_fn, callbacks);
   if (!res) {
     if (res.error().code == Errc::Cancelled) {
       finish_cancelled(cancelled_at().value_or(Clock::now()));

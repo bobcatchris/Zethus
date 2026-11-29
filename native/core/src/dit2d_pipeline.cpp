@@ -81,7 +81,16 @@ Dit2dPipeline::Dit2dPipeline(PipelineFiles files, models::dit2d::FamilySpec spec
 
 Dit2dPipeline::~Dit2dPipeline() = default;
 
-Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelFn& cancel) {
+Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelFn& cancel,
+                                           const PipelineCallbacks& callbacks) {
+  const auto emit_phase = [&](const char* name) {
+    if (callbacks.phase) callbacks.phase(name);
+  };
+  const auto emit_vram = [&](const host::Context& context) {
+    if (!callbacks.vram) return;
+    const double mb = static_cast<double>(context.allocation_stats().live_bytes) / (1024.0 * 1024.0);
+    callbacks.vram(mb);
+  };
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "dit2d: canceled before execution started");
   }
@@ -95,6 +104,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before the text stage");
 
   const auto begun = std::chrono::steady_clock::now();
+  emit_phase("cold_load");
   Result<host::Plugin> plugin = load_plugin(files_);
   if (!plugin) return std::move(plugin).take_error();
   Result<host::Context> ctx = plugin.value().create_context(0);
@@ -113,6 +123,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (files_.text_encoder.empty()) {
       return make_error(Errc::Unsupported, "dit2d: token ids present but no text encoder checkpoint is configured");
     }
+    emit_phase("text_encode");
     const std::span<const std::int32_t> ids(job.token_ids.data(), job.token_ids.size());
     const bool krea_family = !is_qwen21(spec_.id);
     if (krea_family) {
@@ -218,12 +229,16 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   Result<QwenVaeDecoder> vae = QwenVaeDecoder::create(ctx.value(), vae_file.value(), gh, gw);
   if (!vae) return std::move(vae).take_error();
 
+  emit_vram(ctx.value());
   Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
   if (!latent) return std::move(latent).take_error();
   const std::vector<double> sigmas = ladder_for(spec_.id, plan_res->steps, tokens);
   if (sigmas.size() < 2) return make_error(Errc::Corrupt, "dit2d: the family's sigma ladder is empty");
+  const std::uint32_t total_steps = static_cast<std::uint32_t>(sigmas.size() - 1);
+  emit_phase("denoise");
   for (std::size_t step = 0; step + 1 < sigmas.size(); ++step) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
+    const auto step_begun = std::chrono::steady_clock::now();
     const double t = sigmas[step];
     auto predict = [&](const std::vector<float>& states) -> Result<std::vector<float>> {
       if (krea) return krea_dit.value().run(latent.value(), states, t, gh, gw);
@@ -239,10 +254,16 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       }
     }
     models::dit2d::euler_update(*latent, *velocity, t, sigmas[step + 1]);
+    const double step_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_begun).count();
+    if (callbacks.step) callbacks.step(static_cast<std::uint32_t>(step + 1), total_steps, step_s);
+    emit_vram(ctx.value());
   }
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
+  emit_phase("vae_decode");
   Result<wan22::VaeTensor> rgb = vae.value().decode(latent.value());
   if (!rgb) return std::move(rgb).take_error();
+  emit_vram(ctx.value());
+  emit_phase("export");
   Result<media::RgbaImage> img = to_image(rgb.value(), plan_res->width, plan_res->height);
   if (!img) return std::move(img).take_error();
   Result<std::vector<std::uint8_t>> png = media::encode_png(img.value(), /*keep_alpha=*/false);
@@ -256,11 +277,12 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     out.flush();
     if (!out) return make_error(Errc::Io, "dit2d: writing '" + job.output_file.string() + "' failed");
   }
+  emit_phase("end_to_end");
 
   PipelineOutcome outcome;
   outcome.served_width = plan_res->width;
   outcome.served_height = plan_res->height;
-  outcome.steps_executed = static_cast<std::uint32_t>(sigmas.size() - 1);
+  outcome.steps_executed = total_steps;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = ctx.value().allocation_stats().peak_live_bytes;
   outcome.format = "png";

@@ -61,6 +61,12 @@ struct PipelineOutcome {
 
 using CancelFn = std::function<bool()>;
 
+struct PipelineCallbacks {
+  std::function<void(const char* name)> phase;
+  std::function<void(std::uint32_t step, std::uint32_t total, double step_seconds)> step;
+  std::function<void(double dedicated_mb)> vram;
+};
+
 class Dit2dPipeline {
  public:
   Dit2dPipeline(PipelineFiles files, models::dit2d::FamilySpec spec);
@@ -69,7 +75,8 @@ class Dit2dPipeline {
   const models::dit2d::FamilySpec& spec() const noexcept { return spec_; }
   const PipelineFiles& files() const noexcept { return files_; }
 
-  Result<PipelineOutcome> run(const PipelineJob& job, const CancelFn& cancel = nullptr);
+  Result<PipelineOutcome> run(const PipelineJob& job, const CancelFn& cancel = nullptr,
+                              const PipelineCallbacks& callbacks = {});
 
  private:
   PipelineFiles files_;

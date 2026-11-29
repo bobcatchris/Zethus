@@ -4252,3 +4252,41 @@ ZT_TEST(ipc_engine, dit2d_accepts_optional_raw_payload_refs_and_refuses_empty_on
   }
   ZT_CHECK(f.engine.wait_idle(kLong));
 }
+
+ZT_TEST(ipc_engine, ltx25_core_text_receipt_selects_encoded_text_and_tolerates_null) {
+  std::optional<ltx25::StagedText> core_encoded;
+  ltx25::StagedText sample;
+  sample.tokens = 128;
+  sample.real_tokens = 6;
+  sample.abs_max = 3.5F;
+  sample.mask.assign(128, 0);
+  std::fill(sample.mask.end() - 6, sample.mask.end(), std::uint8_t{1});
+  core_encoded = sample;
+
+  const ltx25::StagedText* chosen = select_ltx25_text_summary(core_encoded, nullptr);
+  ZT_REQUIRE(chosen == &*core_encoded);
+
+  Ltx25CoreTextReceipt facts;
+  facts.tokens = 6;
+  facts.token_ids_sha256 = std::string(64, 'a');
+  facts.seconds = 1.25;
+  facts.made_seconds = 0.5;
+  facts.layer_load_seconds = 0.4;
+  facts.layer_run_seconds = 0.35;
+
+  const std::string json_text = format_ltx25_staged_text_receipt(chosen, facts);
+  const Result<json::Value> parsed = json::parse(json_text);
+  ZT_REQUIRE_OK(parsed);
+  ZT_CHECK_EQ(zt::rig::string_at(*parsed, {"source"}), std::string("core_gemma4"));
+  ZT_CHECK_EQ(whole_number(*parsed, {"encoder_tokens"}), 6u);
+  ZT_CHECK_EQ(whole_number(*parsed, {"hidden_states", "staged_rows"}), 6u);
+  ZT_CHECK_EQ(whole_number(*parsed, {"attention_mask", "tokens"}), 128u);
+  ZT_CHECK_EQ(whole_number(*parsed, {"attention_mask", "prompt_tokens"}), 6u);
+
+  // Guard: passing nullptr must still emit valid JSON without crashing.
+  const std::string null_safe = format_ltx25_staged_text_receipt(nullptr, facts);
+  const Result<json::Value> parsed_null = json::parse(null_safe);
+  ZT_REQUIRE_OK(parsed_null);
+  ZT_CHECK_EQ(zt::rig::string_at(*parsed_null, {"source"}), std::string("core_gemma4"));
+  ZT_CHECK(zt::rig::at_path(*parsed_null, {"hidden_states"}) == nullptr);
+}
