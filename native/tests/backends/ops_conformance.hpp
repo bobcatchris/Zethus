@@ -3022,7 +3022,7 @@ inline void op_sampler_check_rules(Fixture& f) {
     reject([](zethus_op_desc& b) { b.rows = std::numeric_limits<std::int64_t>::max(); b.cols = 1; });
   }
   auto unknown = host::make_op_desc();
-  unknown.kind = ZETHUS_OP_Q6_K_GEMV + 1;
+  unknown.kind = ZETHUS_OP_Q6_K_GEMV_SPLIT + 1;
   expect_check(f, unknown, kUnsupportedStatus, "first unassigned sampler opcode");
 }
 

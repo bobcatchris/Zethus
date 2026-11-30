@@ -157,22 +157,22 @@ ZT_TEST(wan22_family, the_family_declares_the_engines_contract) {
   ZT_CHECK_EQ(f.frame_min, 5u);
   ZT_CHECK_EQ(f.audio_sample_rate, 0u);
   ZT_CHECK_EQ(f.min_abi, std::string("1.18"));  // DIV_ROWS and FINITE_ROWS: the VAE de-scaling and the finite guards
-  ZT_CHECK((f.attention_modes == std::vector<std::string>{"sdpa"}));
+  ZT_CHECK((f.attention_modes == std::vector<std::string>{"sdpa", "flash"}));
   ZT_CHECK((f.cache_modes == std::vector<std::string>{"none"}));
   ZT_CHECK(f.golden_workloads.empty());  // none exists yet: the family cannot be qualified past build_verified
   // what the implemented F32 pipeline runs, value for value: the dense blocks, the device int8 decode
-  // (so no gemm.int8), the causal-VAE conv stack, and the ABI 1.18 row operations
+  // (so no gemm.int8), the causal-VAE conv stack, flash attention, and the ABI 1.18 row operations
   const std::vector<std::string> wanted{"gemm",           "op.row_norm",      "op.bias_add",       "op.gelu_tanh",
                                         "op.softmax_rows", "op.heads_split",   "op.heads_merge",    "op.gated_residual",
                                         "op.add",          "op.depth_to_space", "op.conv",          "op.conv_transpose",
                                         "op.mul",          "op.convert_rows",  "op.dequant_int8",   "op.div_rows",
-                                        "op.finite_rows"};
+                                        "op.finite_rows",  "op.flash_attn"};
   ZT_CHECK(f.backend_capabilities == wanted);
   const auto offers = [&f](const char* capability) {
     return std::find(f.backend_capabilities.begin(), f.backend_capabilities.end(), capability) != f.backend_capabilities.end();
   };
   ZT_CHECK(!offers("gemm.int8"));      // the quanto int8 pairs decode on the device into BF16/F32 weights
-  ZT_CHECK(!offers("op.flash_attn"));  // the attention is the dense composition, not a fused kernel
+  ZT_CHECK(offers("op.flash_attn"));
 
   // the quantization of the three components it loads, in file order, all quanto int8 weight-only
   const std::span<const wan22::FileSpec> files = wan22::files();

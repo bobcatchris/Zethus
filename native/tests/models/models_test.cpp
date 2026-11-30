@@ -599,7 +599,7 @@ ZT_TEST(manifest, json_round_trips_exactly) {
   ZT_CHECK_EQ(f.quant[0].second, std::string("int8_convrot"));
   ZT_CHECK_EQ(f.min_abi, std::string("1.2"));
   ZT_CHECK_EQ(f.golden_workloads.size(), 11u);
-  ZT_CHECK_EQ(f.attention_modes.size(), 1u);
+  ZT_CHECK_EQ(f.attention_modes.size(), 2u);
   ZT_CHECK_EQ(f.cache_modes.size(), 1u);
 
   // and a manifest that declares none of the group parses with none of it

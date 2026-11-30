@@ -1,0 +1,6 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "minimax_h3_image_hybrid",
+  "lora_compatible": false,
+  "note": "MiniMax H3 Image Hybrid (W4A8) is a 100% in-core still-image route; LoRA adapters are not supported on this route."
+}

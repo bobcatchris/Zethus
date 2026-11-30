@@ -243,6 +243,15 @@ struct PingCmd {
   std::uint64_t nonce{0};
 };
 
+struct UpscaleSpec {
+  std::string mode;
+  std::string input_path;
+  std::optional<PayloadRef> input;
+  double fps{0.0};
+  std::string format;
+  double scale{0.0};
+};
+
 struct EnhancePromptSpec {
   std::string prompt;
   std::string mode;
@@ -252,7 +261,7 @@ struct EnhancePromptSpec {
   std::string generation_kind;
 };
 
-// A command of the protocol that this core does not implement (upscale, benchmark). Only
+// A command of the protocol that this core does not implement (benchmark). Only
 // its identity is kept: the core refuses it by name instead of guessing at a body it will not act on.
 struct UnimplementedCommand {
   std::uint32_t field{0};
@@ -260,7 +269,9 @@ struct UnimplementedCommand {
 
 struct Command {
   // monostate: the Command message carried no body at all.
-  std::variant<std::monostate, GenerateSpec, CancelCmd, SettingsCmd, ShutdownCmd, PingCmd, EnhancePromptSpec, UnimplementedCommand> body;
+  std::variant<std::monostate, GenerateSpec, CancelCmd, SettingsCmd, UpscaleSpec, EnhancePromptSpec, ShutdownCmd, PingCmd,
+               UnimplementedCommand>
+      body;
 };
 
 // "generate", "cancel", "settings", "upscale", "enhance_prompt", "benchmark", "shutdown", "ping"; "unknown".

@@ -179,12 +179,7 @@
     {
       "family": "h3_fasth3_omni",
       "capability_cell": "windows+gfx1100",
-      "mode": "hybrid",
-      "hybrid_components": [
-        "text_encoder",
-        "video_vae",
-        "audio_vae"
-      ],
+      "mode": "native",
       "accepts": {
         "kind": "h3_staged",
         "image_refs": true
@@ -774,7 +769,8 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {
-        "kind": "dit2d"
+        "kind": "dit2d",
+        "adapters": true
       },
       "qualification": "e2e_verified",
       "reason": "krea_noct: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001236.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -784,7 +780,8 @@
       "capability_cell": "windows+gfx1100",
       "mode": "native",
       "accepts": {
-        "kind": "dit2d"
+        "kind": "dit2d",
+        "adapters": true
       },
       "qualification": "e2e_verified",
       "reason": "krea2_turbo: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012637.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -795,6 +792,7 @@
       "mode": "native",
       "accepts": {
         "kind": "dit2d",
+        "adapters": true,
         "cfg": true,
         "negative": true
       },

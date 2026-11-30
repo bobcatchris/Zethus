@@ -315,7 +315,7 @@ ZT_TEST(h3_video_vae_encoder, the_noise_tape_is_the_engines) {
 ZT_TEST(h3_video_vae_encoder, the_noise_tape_refuses_what_has_nothing_to_draw) {
   ZT_CHECK_ERR(draw_noise_tape(1, 0, 4, 4, 5, 0), Errc::InvalidArgument);
   ZT_CHECK_ERR(draw_noise_tape(1, 2, 4, 4, 0, 0), Errc::InvalidArgument);
-  ZT_CHECK_ERR(draw_noise_tape(1, 2, 4, 4, 5, 3), Errc::InvalidArgument);
+  ZT_CHECK_ERR(draw_noise_tape(1, 2, 4, 4, 5, 12), Errc::InvalidArgument);  // max 11 (2 clip + 9 refs)
   Result<NoiseTape> a = draw_noise_tape(1, 2, 4, 4, 5, 2);
   Result<NoiseTape> b = draw_noise_tape(1, 2, 4, 4, 5, 2);
   ZT_REQUIRE_OK(a);

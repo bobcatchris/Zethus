@@ -362,6 +362,38 @@ Result<PingCmd> decode_ping(std::span<const std::uint8_t> bytes) {
   return out;
 }
 
+std::vector<std::uint8_t> encode_upscale(const UpscaleSpec& c) {
+  wire::Writer w;
+  w.put_string(1, c.mode).put_string(2, c.input_path);
+  if (c.input) w.put_message(3, encode_payload_ref(*c.input));
+  w.put_double(4, c.fps).put_string(5, c.format).put_double(6, c.scale);
+  return std::move(w).take();
+}
+
+Result<UpscaleSpec> decode_upscale(std::span<const std::uint8_t> bytes) {
+  UpscaleSpec out;
+  Status st = for_each_field(bytes, [&](const wire::Field& f) -> Status {
+    switch (f.number) {
+      case 1: return take(wire::as_string(f), &out.mode);
+      case 2: return take(wire::as_string(f), &out.input_path);
+      case 3: {
+        Result<std::span<const std::uint8_t>> body = wire::as_message(f);
+        if (!body) return std::move(body).take_error();
+        Result<PayloadRef> ref = decode_payload_ref(*body);
+        if (!ref) return std::move(ref).take_error();
+        out.input = std::move(ref).value();
+        return {};
+      }
+      case 4: return take(wire::as_double(f), &out.fps);
+      case 5: return take(wire::as_string(f), &out.format);
+      case 6: return take(wire::as_double(f), &out.scale);
+      default: return {};
+    }
+  });
+  if (!st) return std::move(st).take_error();
+  return out;
+}
+
 std::vector<std::uint8_t> encode_enhance_prompt(const EnhancePromptSpec& c) {
   wire::Writer w;
   w.put_string(1, c.prompt).put_string(2, c.mode);
@@ -692,6 +724,8 @@ std::vector<std::uint8_t> encode_command(const Command& m) {
     w.put_message(2, encode_cancel(*cancel));
   } else if (const auto* settings = std::get_if<SettingsCmd>(&m.body)) {
     w.put_message(3, encode_settings(*settings));
+  } else if (const auto* upscale = std::get_if<UpscaleSpec>(&m.body)) {
+    w.put_message(4, encode_upscale(*upscale));
   } else if (const auto* enhance = std::get_if<EnhancePromptSpec>(&m.body)) {
     w.put_message(5, encode_enhance_prompt(*enhance));
   } else if (const auto* shutdown = std::get_if<ShutdownCmd>(&m.body)) {
@@ -730,6 +764,12 @@ Result<Command> decode_command(std::span<const std::uint8_t> bytes) {
         out.body = std::move(v).value();
         return {};
       }
+      case 4: {
+        Result<UpscaleSpec> v = decode_upscale(*body);
+        if (!v) return std::move(v).take_error();
+        out.body = std::move(v).value();
+        return {};
+      }
       case 5: {
         Result<EnhancePromptSpec> v = decode_enhance_prompt(*body);
         if (!v) return std::move(v).take_error();
@@ -748,7 +788,7 @@ Result<Command> decode_command(std::span<const std::uint8_t> bytes) {
         out.body = std::move(v).value();
         return {};
       }
-      default:  // upscale, benchmark
+      default:  // benchmark
         out.body = UnimplementedCommand{f.number};
         return {};
     }

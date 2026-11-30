@@ -177,9 +177,9 @@ ZT_TEST(dequant_w4a8, what_the_kernels_do_not_compute_is_unsupported_not_malform
     d.aux_dtype = type;
     ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "codebook");
   }
-  // The kind past DEQUANT_W4A8 (35, ABI 1.20) is not assigned yet.
+  // Any kind past the last assigned op (ZETHUS_OP_Q6_K_GEMV_SPLIT) is unknown.
   zethus_op_desc d = w4a8_desc(2, 64);
-  d.kind = 36;
+  d.kind = ZETHUS_OP_Q6_K_GEMV_SPLIT + 1;
   ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "not an operation this backend knows");
 }
 

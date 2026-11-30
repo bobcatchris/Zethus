@@ -379,7 +379,7 @@ ZT_TEST(ipc_server, a_frame_over_the_limit_is_rejected_and_the_control_session_e
 ZT_TEST(ipc_server, a_command_this_core_does_not_implement_is_rejected_by_name) {
   Rig rig;
   Client client(*rig.server);
-  for (const std::uint32_t field : {4u, 5u, 6u}) {
+  for (const std::uint32_t field : {6u}) {
     ZT_REQUIRE_OK(client.send_command(unimplemented_command(field)));
     Received got = client.control.receive();
     ZT_REQUIRE(is_kind(got, MessageKind::Reject));
@@ -460,11 +460,11 @@ ZT_TEST(ipc_server, event_frames_carry_the_job_and_count_up_from_the_hello_ok) {
 ZT_TEST(ipc_server, settings_the_core_does_not_run_are_rejected_and_the_one_it_does_is_queued) {
   Rig rig;
   Client client(*rig.server);
-  ZT_REQUIRE_OK(client.send_command(settings_command(1)));
+  ZT_REQUIRE_OK(client.send_command(settings_command(3)));
   Received got = client.control.receive();
   ZT_REQUIRE(is_kind(got, MessageKind::Reject));
   ZT_CHECK_EQ(reject_of(got).code, code_of(RejectCode::CapabilityMissing));
-  ZT_CHECK(contains(reject_of(got).detail, "Profile 4"));
+  ZT_CHECK(contains(reject_of(got).detail, "not a profile"));
 
   ZT_REQUIRE_OK(client.send_command(settings_command(0, "sage")));
   Received attention = client.control.receive();
@@ -506,10 +506,10 @@ ZT_TEST(ipc_server, a_resident_bank_budget_is_queued_and_acknowledged_with_the_s
   ZT_CHECK_EQ(kept->as_number().u64, 10500u);  // the profile did not take the budget with it
 
   // a refused request does not touch what is queued
-  ZT_REQUIRE_OK(client.send_command(settings_command(1, {}, 2048)));
+  ZT_REQUIRE_OK(client.send_command(settings_command(3, {}, 2048)));
   Received refused = client.control.receive();
   ZT_REQUIRE(is_kind(refused, MessageKind::Reject));
-  ZT_CHECK(contains(reject_of(refused).detail, "Profile 4"));
+  ZT_CHECK(contains(reject_of(refused).detail, "not a profile"));
 }
 
 // ---------------------------------------------------------------------------------------------- generate
@@ -945,4 +945,31 @@ ZT_TEST(ipc_server, a_client_that_connects_and_vanishes_leaves_no_session_behind
     b.close();
   }
   ZT_CHECK(eventually([&] { return rig.server->session_count(Role::Control) == 0 && rig.server->session_count(Role::Events) == 0; }));
+}
+
+ZT_TEST(ipc_server, upscale_refuses_unsupported_mode_and_missing_input_cleanly) {
+  Rig rig;
+  Client client(*rig.server);
+
+  UpscaleSpec image2x;
+  image2x.mode = "image2x";
+  image2x.scale = 2.0;
+  Command c1;
+  c1.body = image2x;
+  ZT_REQUIRE_OK(client.send_command(std::move(c1), "up-img2x"));
+  const std::vector<Event> e1 = client.read_until("job_released", "up-img2x");
+  ZT_CHECK_EQ(names_of(e1), (std::vector<std::string>{"job_rejected", "job_released"}));
+
+  UpscaleSpec empty_fast4x;
+  empty_fast4x.mode = "fast4x";
+  empty_fast4x.scale = 4.0;
+  Command c2;
+  c2.body = empty_fast4x;
+  ZT_REQUIRE_OK(client.send_command(std::move(c2), "up-empty"));
+  const std::vector<Event> e2 = client.read_until("job_released", "up-empty");
+  ZT_CHECK_EQ(names_of(e2), (std::vector<std::string>{"job_rejected", "job_released"}));
+
+  ZT_CHECK(client.control.receive(100ms).outcome == Received::Outcome::TimedOut);
+  ZT_REQUIRE_OK(client.send_command(ping_command(99)));
+  ZT_CHECK_EQ(count_named(client.read_until("pong"), "pong"), 1u);
 }

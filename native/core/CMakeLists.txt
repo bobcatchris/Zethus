@@ -156,6 +156,11 @@ target_include_directories(zethus_qwen_vl PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/in
 target_link_libraries(zethus_qwen_vl PUBLIC zethus_backend_host zethus_formats zethus_runtime)
 zethus_target_defaults(zethus_qwen_vl)
 
+add_library(zethus_mosr STATIC src/mosr_upscaler.cpp)
+target_include_directories(zethus_mosr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(zethus_mosr PUBLIC zethus_ltx25 zethus_backend_host zethus_formats zethus_media zethus_runtime Threads::Threads)
+zethus_target_defaults(zethus_mosr)
+
 add_library(zethus_ipc STATIC
     src/ipc_wire.cpp
     src/ipc_messages.cpp
@@ -180,7 +185,7 @@ else()
   target_sources(zethus_ipc PRIVATE src/ipc_pipe_stub.cpp src/os_gpu_memory_stub.cpp)
 endif()
 target_include_directories(zethus_ipc PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_vae_cli zethus_h3_veda zethus_h3_vsa zethus_dit2d zethus_qwen9b zethus_qwen_vl zethus_models zethus_formats
+target_link_libraries(zethus_ipc PUBLIC zethus_backend_host zethus_ltx25 zethus_wan22_block zethus_h3 zethus_h3_vae_cli zethus_h3_veda zethus_h3_vsa zethus_dit2d zethus_qwen9b zethus_qwen_vl zethus_mosr zethus_models zethus_formats
                                         zethus_tokenizers zethus_media zethus_runtime zethus_build_info Threads::Threads)
 zethus_target_defaults(zethus_ipc)
 

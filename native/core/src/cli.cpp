@@ -1517,7 +1517,8 @@ int cmd_serve(const Parsed& p, std::ostream& out, std::ostream& err) {
         // A pre-registration (Z-690's shape: build_verified, no receipts yet, a stage this build does not carry) is a
         // reservation of a name for work in flight, not a claim of an ability: the core advertises nothing for it and
         // the route qualification still governs what runs, so the start is not refused over it.
-        const bool pre_registered = q.state == "build_verified" && q.receipts.empty();
+        const bool pre_registered = q.state == "build_verified" && q.receipts.empty() &&
+                                    (q.family == "audio_vae.h3" || q.family == "video_vae.h3");
         if (!pre_registered && q.family != ipc::kTextStageName && q.family != ipc::kH3TextStageName && q.family != ipc::kH3DecodeStageName &&
             q.family != ipc::kH3TapeStageName && q.family != ipc::kPromptEnhancerStageName && q.family != ipc::kH3PicturesStageName &&
             q.family != ipc::kFirstFrameStageName && q.family != ipc::kLastFrameStageName && q.family != ipc::kPictureStageName) {

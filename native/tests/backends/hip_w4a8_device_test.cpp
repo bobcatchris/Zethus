@@ -195,7 +195,7 @@ ZT_TEST(w4a8_dispatch, the_entry_names_the_kernel_the_args_header_declares_and_o
   ZT_CHECK_EQ(plan.blocks_x, 64u);  // one block per output row: the header's rule, asserted on the card's build
   ZT_CHECK(plan.threads > 0);
   const std::span<const zethus::hip::DispatchEntry> table = zethus::hip::hip_dispatch_table();
-  ZT_CHECK_EQ(table.size(), 1u);
+  ZT_CHECK_EQ(table.size(), 2u);
 }
 
 // ------------------------------------------------------------------------------------------------- the card

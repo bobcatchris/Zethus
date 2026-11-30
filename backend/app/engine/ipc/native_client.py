@@ -442,6 +442,61 @@ class ZethusCoreClient:
             raise JobRejected(job_id, last.get("reason") or last.get("error") or "rejected by core")
         raise JobFailed(job_id, last.get("error") or "enhance_prompt failed on the native core")
 
+    def run_upscale(self, job: dict, *, emit=None, cancel_flag=None,
+                    timeout_s: float | None = None) -> dict:
+        """Send ``upscale`` to the native core and relay events until released."""
+        job_id = str(job.get("job_id") or f"zethus_up_{int(time.time() * 1000)}")
+        input_ref = None
+        if job.get("image_b64"):
+            raw = _b64_to_bytes(job["image_b64"])
+            if raw:
+                input_ref = {"inline_bytes": raw}
+        elif job.get("image_path"):
+            input_ref = {"path": str(job["image_path"])}
+        spec: dict = {
+            "mode": str(job.get("mode") or "fast4x"),
+            "input_path": str(job.get("input_path") or ""),
+            "fps": float(job.get("fps") or 0.0),
+            "format": str(job.get("format") or "png"),
+            "scale": float(job.get("scale") or 4.0),
+        }
+        if input_ref is not None:
+            spec["input"] = input_ref
+        self._send_command("upscale", spec, job_id=job_id)
+        watcher = None
+        if cancel_flag is not None:
+            watcher = threading.Thread(target=self._cancel_watcher,
+                                       args=(job_id, cancel_flag), daemon=True)
+            watcher.start()
+
+        outcome: dict = {}
+
+        def relay(evt: dict):
+            if emit is not None:
+                emit(evt)
+
+        def terminal(evt: dict) -> bool:
+            if evt.get("job_id") == job_id and evt.get("event") in (
+                    "job_completed", "job_failed", "job_cancelled", "job_rejected"):
+                outcome.update(evt)
+            return evt.get("job_id") == job_id and evt.get("event") == "job_released"
+
+        self.pump_until(terminal, emit=relay, timeout_s=timeout_s or 1800.0,
+                        timeout_message=f"core upscale job {job_id}")
+        last = outcome or {"event": "job_failed", "job_id": job_id,
+                           "error": "core released the job without a terminal event"}
+        kind = last.get("event")
+        if kind == "job_completed":
+            payload = dict(last.get("result") or {})
+            if not payload.get("output_file"):
+                raise JobFailed(job_id, "core completed upscale without output_file")
+            return payload
+        if kind == "job_cancelled":
+            raise JobCancelled(job_id, last.get("cancel_latency_ms"))
+        if kind == "job_rejected":
+            raise JobRejected(job_id, last.get("reason") or last.get("error") or "rejected by core")
+        raise JobFailed(job_id, last.get("error") or "upscale failed on the native core")
+
     def _cancel_watcher(self, job_id: str, cancel_flag: threading.Event):
         """Wake when the gateway's cancel plumbing sets the flag, and put the
         cancel command straight onto the idle control channel (the pump keeps

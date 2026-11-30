@@ -1,0 +1,6 @@
+{
+  "schema": "zethus.native.adapters/1",
+  "family": "ph3_image",
+  "lora_compatible": false,
+  "note": "P-H3 Image is a 100% in-core still-image route; LoRA adapters are not supported on this route."
+}

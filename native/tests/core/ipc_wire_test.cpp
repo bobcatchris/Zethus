@@ -1043,8 +1043,20 @@ ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_
   ZT_CHECK_EQ(enh.family, std::string("krea2_turbo"));
   ZT_CHECK_EQ(enh.generation_kind, std::string("image"));
 
-  // upscale (4) and benchmark (6) arrive with bodies this core does not parse.
-  for (std::uint32_t field : {4u, 6u}) {
+  Command up;
+  up.body = UpscaleSpec{"fast4x", "", PayloadRef{std::nullopt, std::nullopt, "pic.png"}, 0.0, "png", 2.0};
+  const Result<Command> up_back = decode_command(encode_command(up));
+  ZT_REQUIRE_OK(up_back);
+  ZT_REQUIRE(std::holds_alternative<UpscaleSpec>(up_back->body));
+  const auto& up_s = std::get<UpscaleSpec>(up_back->body);
+  ZT_CHECK_EQ(up_s.mode, std::string("fast4x"));
+  ZT_REQUIRE(up_s.input.has_value());
+  ZT_CHECK_EQ(up_s.input->path, std::string("pic.png"));
+  ZT_CHECK_EQ(up_s.format, std::string("png"));
+  ZT_CHECK_NEAR(up_s.scale, 2.0, 1e-6);
+
+  // benchmark (6) arrives with a body this core does not parse.
+  for (std::uint32_t field : {6u}) {
     wire::Writer w;
     w.put_message(field, wire::Writer().put_string(1, "anything"));
     const Result<Command> other = decode_command(w.bytes());

@@ -491,6 +491,9 @@ void Server::on_control_frame(Channel& channel, std::uint64_t owner, const Envel
   } else if (GenerateSpec* generate = std::get_if<GenerateSpec>(&command.body)) {
     log("GENERATE " + (envelope.job_id.empty() ? std::string("(no job id)") : envelope.job_id) + " model '" + generate->model_id + "'");
     engine_.submit(owner, envelope.job_id, std::move(*generate));
+  } else if (UpscaleSpec* upscale = std::get_if<UpscaleSpec>(&command.body)) {
+    log("UPSCALE " + (envelope.job_id.empty() ? std::string("(no job id)") : envelope.job_id) + " mode '" + upscale->mode + "'");
+    engine_.submit_upscale(owner, envelope.job_id, std::move(*upscale));
   } else if (EnhancePromptSpec* enhance = std::get_if<EnhancePromptSpec>(&command.body)) {
     log("ENHANCE_PROMPT " + (envelope.job_id.empty() ? std::string("(no job id)") : envelope.job_id) + " family '" + enhance->family + "'");
     engine_.submit_enhance_prompt(owner, envelope.job_id, std::move(*enhance));

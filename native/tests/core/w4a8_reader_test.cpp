@@ -253,14 +253,18 @@ ZT_TEST(w4a8_reader, forms_the_reader_does_not_handle_are_refused_by_name) {
     ZT_REQUIRE_OK(file);
     ZT_CHECK_ERR_MSG(ltx25::read_linear_w4a8(file.value(), "w"), Errc::Unsupported, "group");
   }
-  {  // no rotation of the input
+  {  // explicit convrot: false is refused; absent convrot is accepted with the ConvRot default group (256)
     Result<SafetensorsFile> file =
         SafetensorsFile::open(write_safetensors("w4a8_norot.safetensors", record_with(R"({"format": "asym_w4a8_int8", "group_size": 16, "convrot": false})")));
     ZT_REQUIRE_OK(file);
     ZT_CHECK_ERR_MSG(ltx25::read_linear_w4a8(file.value(), "w"), Errc::Unsupported, "ConvRot");
     Result<SafetensorsFile> absent = SafetensorsFile::open(write_safetensors("w4a8_norot2.safetensors", record_with(R"({"format": "asym_w4a8_int8"})")));
     ZT_REQUIRE_OK(absent);
-    ZT_CHECK_ERR_MSG(ltx25::read_linear_w4a8(absent.value(), "w"), Errc::Unsupported, "ConvRot");
+    ZT_CHECK_ERR_MSG(ltx25::read_linear_w4a8(absent.value(), "w"), Errc::InvalidArgument, "256");
+    Result<SafetensorsFile> implicit64 =
+        SafetensorsFile::open(write_safetensors("w4a8_implicit64.safetensors", record_with(R"({"format": "asym_w4a8_int8", "convrot_groupsize": 64})")));
+    ZT_REQUIRE_OK(implicit64);
+    ZT_REQUIRE_OK(ltx25::read_linear_w4a8(implicit64.value(), "w"));
   }
   {  // a rotation group the layer's width does not divide (128 columns, group 256)
     Result<SafetensorsFile> file = SafetensorsFile::open(write_safetensors(

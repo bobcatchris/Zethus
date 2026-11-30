@@ -25,6 +25,7 @@
 #include "zethus/core/ltx25_gemma.hpp"
 #include "zethus/core/ltx25_picture_stage.hpp"
 #include "zethus/core/ltx25_pipeline.hpp"
+#include "zethus/core/mosr_upscaler.hpp"
 #include "zethus/core/wan22_pipeline.hpp"
 #include "zethus/core/dit2d_pipeline.hpp"
 #include "zethus/core/qwen9b_text.hpp"
@@ -51,6 +52,45 @@ using Clock = std::chrono::steady_clock;
 
 double seconds_of(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
 double rounded(double value, double scale) { return std::round(value * scale) / scale; }
+
+std::filesystem::path resolve_mosr_weights(const std::filesystem::path& checkpoint_root) {
+  std::error_code ec;
+  for (const auto& candidate : {checkpoint_root / "upscalers" / core::upscale::kMosrWeightsFile,
+                                checkpoint_root / core::upscale::kMosrWeightsFile}) {
+    if (std::filesystem::is_regular_file(candidate, ec)) return candidate;
+  }
+  return {};
+}
+
+bool is_picture_path(const std::filesystem::path& path) {
+  std::string ext = path.extension().string();
+  for (char& ch : ext) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+  return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".bmp";
+}
+
+Result<std::vector<std::uint8_t>> read_binary_file(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  if (!in) return make_error(Errc::Io, "cannot open file '" + path.string() + "'");
+  const std::streamsize size = in.tellg();
+  if (size <= 0) return make_error(Errc::InvalidArgument, "input file '" + path.string() + "' is empty");
+  in.seekg(0, std::ios::beg);
+  std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+  if (!in.read(reinterpret_cast<char*>(bytes.data()), size)) {
+    return make_error(Errc::Io, "failed reading '" + path.string() + "'");
+  }
+  return bytes;
+}
+
+Status write_binary_file(const std::filesystem::path& path, std::span<const std::uint8_t> bytes) {
+  std::error_code ec;
+  std::filesystem::create_directories(path.parent_path(), ec);
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out) return make_error(Errc::Io, "cannot open '" + path.string() + "' for writing");
+  out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+  out.flush();
+  if (!out) return make_error(Errc::Io, "writing '" + path.string() + "' failed");
+  return {};
+}
 
 // ------------------------------------------------------------------------------------ model resolution
 
@@ -485,10 +525,12 @@ Capabilities JobEngine::capabilities() const {
   if (prompt_enhancer_carried) {
     add(std::string(kPromptEnhancerStageName), qualification_for(kPromptEnhancerStageName));
   }
-  add("commands", prompt_enhancer_carried
-          ? "generate,cancel,settings,ping,shutdown,enhance_prompt"
-          : "generate,cancel,settings,ping,shutdown");
-  add("unsupported_commands", "upscale,benchmark");
+  const bool upscale_carried = !resolve_mosr_weights(config_.checkpoint_root).empty();
+  std::string cmds = "generate,cancel,settings,ping,shutdown";
+  if (upscale_carried) cmds += ",upscale";
+  if (prompt_enhancer_carried) cmds += ",enhance_prompt";
+  add("commands", std::move(cmds));
+  add("unsupported_commands", upscale_carried ? "benchmark" : "upscale,benchmark");
   add("conformance_model_ids", "mock,conformance");
   bool core_text_advertised = false;
   bool core_h3_text_advertised = false;
@@ -1374,17 +1416,8 @@ void JobEngine::submit(std::uint64_t owner, std::string job_id, GenerateSpec spe
   worker_ = std::move(started);
 }
 
-void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, EnhancePromptSpec spec) {
-  if (job_id.empty()) job_id = new_job_id();
-  if (!plugin_) {
-    reject(owner, job_id, "the engine has no backend loaded");
-    return;
-  }
-  if (spec.prompt.empty()) {
-    reject(owner, job_id, "prompt is required for prompt enhancement");
-    return;
-  }
-
+void JobEngine::launch_worker_job(std::uint64_t owner, const std::string& job_id,
+                                   const std::function<void(const std::shared_ptr<Job>&)>& runner) {
   auto job = std::make_shared<Job>();
   job->id = job_id;
   job->owner = owner;
@@ -1416,9 +1449,7 @@ void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, E
 
   std::thread started;
   try {
-    started = std::thread([this, job, spec = std::move(spec)]() mutable {
-      run_enhance_prompt(job, std::move(spec));
-    });
+    started = std::thread([job, runner]() { runner(job); });
   } catch (...) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -1430,6 +1461,282 @@ void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, E
   }
   std::lock_guard<std::mutex> lock(mutex_);
   worker_ = std::move(started);
+}
+
+void JobEngine::submit_upscale(std::uint64_t owner, std::string job_id, UpscaleSpec spec) {
+  if (job_id.empty()) job_id = new_job_id();
+  if (!plugin_) {
+    reject(owner, job_id, "the engine has no backend loaded");
+    return;
+  }
+  const std::string mode = spec.mode.empty() ? "fast4x" : spec.mode;
+  if (mode == "image2x") {
+    reject(owner, job_id, "image2x requires Wan2.1_VAE_upscale2x_imageonly_real_v1.safetensors which is not present");
+    return;
+  }
+  if (mode != "fast4x") {
+    reject(owner, job_id, "native upscale mode '" + mode + "' is not supported yet (supported: fast4x)");
+    return;
+  }
+  if (!spec.input && spec.input_path.empty()) {
+    reject(owner, job_id, "fast4x upscale requires input image or input_path");
+    return;
+  }
+  launch_worker_job(owner, job_id, [this, s = std::move(spec)](const std::shared_ptr<Job>& job) mutable {
+    run_upscale(job, std::move(s));
+  });
+}
+
+void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, EnhancePromptSpec spec) {
+  if (job_id.empty()) job_id = new_job_id();
+  if (!plugin_) {
+    reject(owner, job_id, "the engine has no backend loaded");
+    return;
+  }
+  if (spec.prompt.empty()) {
+    reject(owner, job_id, "prompt is required for prompt enhancement");
+    return;
+  }
+  launch_worker_job(owner, job_id, [this, s = std::move(spec)](const std::shared_ptr<Job>& job) mutable {
+    run_enhance_prompt(job, std::move(s));
+  });
+}
+
+void JobEngine::run_upscale(const std::shared_ptr<Job>& job, UpscaleSpec spec) {
+  const auto begun = Clock::now();
+  bool slot_freed = false;
+
+  const auto release_slot = [&] {
+    if (!slot_freed) {
+      slot_freed = true;
+      publish(job->owner, make_outcome_event("job_released", job->id, R"({"lock_released":true})"));
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_.reset();
+      idle_cv_.notify_all();
+    }
+  };
+  const auto finish = [&](Event terminal) {
+    {
+      std::lock_guard<std::mutex> job_lock(job->mutex);
+      job->finished = true;
+    }
+    publish(job->owner, std::move(terminal));
+    release_slot();
+  };
+  const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
+  const auto fail = [&](const std::string& message) {
+    const double wall_s = wall();
+    json::Writer rest(false);
+    rest.begin_object().key("error").value(message).key("wall_s").raw(json_number(wall_s)).end_object();
+    finish(make_outcome_event("job_failed", job->id, rest.str(), message, 0.0, 0.0, wall_s));
+  };
+  const auto finish_cancelled = [&](Clock::time_point flagged) {
+    const double wall_s = wall();
+    const double latency_ms = rounded(seconds_of(Clock::now() - flagged) * 1000.0, 100.0);
+    json::Writer rest(false);
+    rest.begin_object()
+        .key("cancel_latency_ms").raw(json_number(latency_ms))
+        .key("wall_s").raw(json_number(wall_s))
+        .key("reason").value(job->cancel_reason)
+        .end_object();
+    finish(make_outcome_event("job_cancelled", job->id, rest.str(), {}, latency_ms, 0.0, wall_s));
+  };
+
+  try {
+    {
+      json::Writer w(false);
+      w.begin_object();
+      w.key("dispatch_ms").raw(json_number(rounded(seconds_of(begun - job->accepted_at) * 1000.0, 10.0)));
+      w.key("kind").value("upscale");
+      w.key("mode").value("fast4x");
+      w.key("execution_mode").value("native");
+      w.key("engine").value("zethus-core");
+      w.key("backend").value(config_.backend);
+      w.end_object();
+      publish(job->owner, make_outcome_event("job_started", job->id, w.str()));
+    }
+
+    auto cancel_fn = [job]() -> bool {
+      std::lock_guard<std::mutex> lock(job->mutex);
+      return job->cancel_requested;
+    };
+    if (cancel_fn()) {
+      finish_cancelled(job->cancel_at);
+      return;
+    }
+
+    const std::filesystem::path weights = resolve_mosr_weights(config_.checkpoint_root);
+    if (weights.empty()) {
+      fail(std::string("missing weights: ") + core::upscale::kMosrWeightsFile);
+      return;
+    }
+
+    Result<host::Context> ctx = plugin_->create_context(0);
+    if (!ctx) {
+      fail("the backend could not create a context for upscale: " + ctx.error().message);
+      return;
+    }
+
+    Result<core::upscale::MosrModel> model = core::upscale::MosrModel::load(*ctx, weights);
+    if (!model) {
+      fail("failed to load MoSR upscaler: " + model.error().message);
+      return;
+    }
+
+    const double requested_scale = spec.scale > 0.0 ? spec.scale : static_cast<double>(core::upscale::kMosrScale);
+    std::vector<std::uint8_t> src_bytes;
+    bool is_still = false;
+    std::filesystem::path video_in;
+    if (spec.input) {
+      if (spec.input->inline_bytes && !spec.input->inline_bytes->empty()) {
+        src_bytes = *spec.input->inline_bytes;
+        is_still = true;
+      } else if (!spec.input->path.empty()) {
+        Result<std::vector<std::uint8_t>> loaded = read_binary_file(spec.input->path);
+        if (!loaded) {
+          fail(loaded.error().message);
+          return;
+        }
+        src_bytes = std::move(loaded).value();
+        is_still = true;
+      }
+    }
+    if (!is_still && !spec.input_path.empty() && is_picture_path(spec.input_path)) {
+      Result<std::vector<std::uint8_t>> loaded = read_binary_file(spec.input_path);
+      if (!loaded) {
+        fail(loaded.error().message);
+        return;
+      }
+      src_bytes = std::move(loaded).value();
+      is_still = true;
+    } else if (!is_still && !spec.input_path.empty()) {
+      video_in = spec.input_path;
+    }
+    if (!is_still && video_in.empty()) {
+      fail("fast4x upscale requires a picture or video input");
+      return;
+    }
+
+    const auto emit_vram = [&](double* out_ded = nullptr) {
+      VramSample sample;
+      if (!description_.device) {
+        sample.vram_dedicated_mb = 0.0;
+        sample.vram_shared_mb = 0.0;
+        if (out_ded) *out_ded = 0.0;
+      } else if (config_.gpu_memory) {
+        if (const std::optional<OsGpuMemory> os = config_.gpu_memory->read()) {
+          sample.vram_dedicated_mb = rounded(os->local_mb, 10.0);
+          sample.vram_shared_process_mb = rounded(os->shared_mb, 10.0);
+          if (out_ded) *out_ded = *sample.vram_dedicated_mb;
+        }
+      }
+      Event ve;
+      ve.name = "vram";
+      ve.job_id = job->id;
+      ve.ts_unix_ns = unix_time_ns();
+      ve.mode = "native";
+      ve.body = std::move(sample);
+      publish(job->owner, std::move(ve));
+    };
+    emit_vram();
+
+    const auto progress_begun = Clock::now();
+    auto on_progress = [&](int step, int total) {
+      const double elapsed = std::max(1e-6, seconds_of(Clock::now() - progress_begun));
+      const double per_step = elapsed / static_cast<double>(std::max(1, step));
+      double ded_mb = 0.0;
+      emit_vram(&ded_mb);
+      Event p;
+      p.name = "step_progress";
+      p.job_id = job->id;
+      p.ts_unix_ns = unix_time_ns();
+      p.mode = "native";
+      StepProgress sp;
+      sp.step = static_cast<std::uint32_t>(step);
+      sp.total_steps = static_cast<std::uint32_t>(total);
+      sp.step_time_s = rounded(per_step, 1000.0);
+      sp.eta_seconds = rounded(per_step * static_cast<double>(std::max(0, total - step)), 100.0);
+      sp.phase = "upscale";
+      sp.status = "upscaling";
+      if (!description_.device) {
+        sp.vram_dedicated_mb = 0.0;
+        sp.vram_shared_mb = 0.0;
+      } else if (ded_mb > 0.0) {
+        sp.vram_dedicated_mb = ded_mb;
+      }
+      p.body = std::move(sp);
+      publish(job->owner, std::move(p));
+    };
+
+    json::Writer result_w(false);
+    result_w.begin_object();
+    result_w.key("result").begin_object();
+    result_w.key("family").value("fast_4x_upscale");
+    result_w.key("mode").value("fast4x");
+
+    if (is_still) {
+      Result<core::upscale::MosrModel::StillOutcome> out =
+          model->upscale_still_bytes(*ctx, src_bytes, requested_scale, cancel_fn, on_progress);
+      if (!out) {
+        if (out.error().code == Errc::Cancelled || cancel_fn()) {
+          finish_cancelled(job->cancel_at);
+        } else {
+          fail("upscale failed: " + out.error().message);
+        }
+        return;
+      }
+      const std::filesystem::path out_file = config_.output_dir / "images" / (job->id + ".png");
+      if (Status ws = write_binary_file(out_file, out->png_bytes); !ws.ok()) {
+        fail(ws.error().message);
+        return;
+      }
+      result_w.key("frames").raw("1");
+      result_w.key("fps").raw("0");
+      result_w.key("width").value(out->width);
+      result_w.key("height").value(out->height);
+      result_w.key("codec").value("png");
+      result_w.key("format").value("png");
+      result_w.key("output_file").value(out_file.string());
+      result_w.key("file_size_bytes").raw(std::to_string(out->png_bytes.size()));
+      result_w.key("scale").raw(json_number(out->applied_scale));
+      result_w.key("credit").value(out->credit);
+    } else {
+      const std::string use_codec = (spec.format == "prores") ? "prores" : "h264";
+      const std::string ext = (use_codec == "prores") ? ".mov" : ".mp4";
+      const std::filesystem::path out_file = config_.output_dir / "videos" / (job->id + ext);
+      Result<core::upscale::MosrModel::VideoOutcome> out = model->upscale_video_file(
+          *ctx, video_in, out_file, config_.ffmpeg, requested_scale, spec.fps, use_codec, cancel_fn, on_progress);
+      if (!out) {
+        if (out.error().code == Errc::Cancelled || cancel_fn()) {
+          finish_cancelled(job->cancel_at);
+        } else {
+          fail("upscale failed: " + out.error().message);
+        }
+        return;
+      }
+      result_w.key("frames").value(out->frames);
+      result_w.key("fps").raw(json_number(out->fps));
+      result_w.key("width").value(out->width);
+      result_w.key("height").value(out->height);
+      result_w.key("codec").value(out->codec);
+      result_w.key("format").value(out->codec);
+      result_w.key("output_file").value(out->output_file.string());
+      result_w.key("file_size_bytes").raw(std::to_string(out->file_size_bytes));
+      result_w.key("scale").raw(json_number(out->applied_scale));
+      result_w.key("credit").value(out->credit);
+    }
+
+    const double wall_s = wall();
+    result_w.key("execution_mode").value("native");
+    result_w.key("engine").value("zethus-core");
+    result_w.end_object();
+    result_w.end_object();
+    finish(make_outcome_event("job_completed", job->id, result_w.str(), {}, 0.0, 0.0, wall_s));
+  } catch (const std::exception& e) {
+    fail(std::string("upscale exception: ") + e.what());
+  } catch (...) {
+    fail("upscale exception: unknown");
+  }
 }
 
 void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromptSpec spec) {
@@ -1607,7 +1914,7 @@ Result<SettingsRequest> JobEngine::queue_settings(const SettingsRequest& request
   // Z-820 O4: the profile ids the engine runs, not a Profile-4-only lock: 0 is the request's auto (the engine's own default per
   // kind), 1 is the image profile, 2 and 4 are the video profiles (the standing set). The pipelines clamp their ceilings to the
   // device's own tier (vram_tier.hpp decode_tile_peak_bytes), so a lower-tier card's request is admitted and tiled, not refused here.
-  if (request.memory_profile > 4) {
+  if (request.memory_profile == 3 || request.memory_profile > 4) {
     return make_error(
         Errc::Unsupported,
         strf("memory_profile %u is not a profile this core runs (0 auto, 1 image, 2 and 4 video)", request.memory_profile));

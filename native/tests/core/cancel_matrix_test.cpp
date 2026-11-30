@@ -761,15 +761,21 @@ ZT_TEST(cancel_matrix_ltx25, cold_load_asks_before_every_layer_and_after_the_loa
                  {{"while the joint model's weights load", "cold_load", "text_encode", false}, {"after the cold load", "cold_load", "text_encode", false}});
 }
 
-// DECLARED ROW: the LTX text encode is UNINTERRUPTIBLE, worst case 2.1 s (Z-488: the card gauge read one poll in 1,708.8 to 2,111.9 ms). It has no ask inside it; its
-// one ask is the pipeline's, after it.
-// If an ask is added inside the stage this test goes red on purpose: edit the list, and add the new place to the rows.
+// DECLARED ROW: the LTX text encode now polls between projection/connector steps and after the text encode.
+// If asks change inside the stage this test goes red on purpose: edit the list, and add the new place to the rows.
 ZT_TEST(cancel_matrix_ltx25, the_text_encode_has_one_ask_and_it_is_after_the_stage_declared_uninterruptible_z488) {
   LtxRig rig;
   const Seen counting = rig.counting();
   const std::vector<std::string> inside = sites_in_phase(counting.asks, "text_encode");
-  MATRIX_EXPECT(inside == std::vector<std::string>{"after the text encode"}, "the asks made in the text_encode phase are " + sites_text(inside) + ", not the one 'after the text encode' (a new ask inside the stage? then this row is edited, Z-488)");
-  check_ltx_rows("text_encode", rig, counting, {{"after the text encode", "text_encode", "denoise", false}});
+  const std::vector<std::string> expected{
+      "between the text encode's steps", "between the text encode's steps", "between the text encode's steps",
+      "between the text encode's steps", "between the text encode's steps", "between the text encode's steps",
+      "between the text encode's steps", "after the text encode",
+  };
+  MATRIX_EXPECT(inside == expected, "the asks made in the text_encode phase are " + sites_text(inside));
+  check_ltx_rows("text_encode", rig, counting,
+                 {{"between the text encode's steps", "text_encode", "denoise", false},
+                  {"after the text encode", "text_encode", "denoise", false}});
 }
 
 ZT_TEST(cancel_matrix_ltx25, a_denoise_step_boundary_is_asked_and_a_yes_there_ends_before_the_decode) {

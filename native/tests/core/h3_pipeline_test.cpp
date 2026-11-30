@@ -758,8 +758,14 @@ ZT_TEST(h3_pipeline, the_tape_the_core_made_reads_as_the_staged_files_do_and_is_
   refuses("a keyframe latent of another size", [](NativeTape& t) { t.keyframes[0].latent.pop_back(); }, "the target's grid is");
   refuses("a keyframe noise of another size", [](NativeTape& t) { t.keyframes[1].noise.push_back(1.0F); }, "the target's grid is");
   refuses("a keyframe latent with a NaN", [](NativeTape& t) { t.keyframes[0].latent[3] = std::numeric_limits<float>::quiet_NaN(); }, "not finite");
-  // the files of a job that is not given a tape are still required
-  ZT_CHECK_ERR_MSG(read_staged_job(none, dims.text_dim, &text), Errc::InvalidArgument, "video noise file is not named");
+  // when noise files are omitted on a staged call, the generator draws the tape natively; a named path that is missing fails
+  Result<StagedJob> omitted = read_staged_job(none, dims.text_dim, &text);
+  ZT_REQUIRE_OK(omitted);
+  ZT_CHECK(omitted->video_noise.empty());
+  ZT_CHECK(omitted->audio_noise.empty());
+  StagedFiles missing = none;
+  missing.video_noise = fresh_dir("missing_noise") / "missing_video_noise.safetensors";
+  ZT_CHECK_ERR(read_staged_job(missing, dims.text_dim, &text), Errc::NotFound);
 }
 
 // A run on the core's own text and tape is the run on the staged files, bit for bit, with no file of the job anywhere but the place its latents go: that has to be named.

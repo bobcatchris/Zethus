@@ -734,12 +734,63 @@ class EngineWorker:
         }
 
     def _real_upscale_job(self, job: dict, flag: threading.Event) -> dict:
+        from pathlib import Path
         from . import exporter
         job_id = job["job_id"]
         mode = job.get("mode", "spatial")
         if mode not in ("spatial", "temporal", "image2x", "fast4x"):
             raise ValueError(f"unknown upscale mode {mode!r}")
         input_path = job.get("input_path")
+        is_still = bool(job.get("image_b64") or job.get("image_path") or
+                        (input_path and Path(str(input_path)).suffix.lower() in config.PICTURE_SUFFIXES))
+        if mode == "fast4x":
+            from .ipc import ZethusCoreClient
+            client = None
+            try:
+                client = ZethusCoreClient.connect(timeout_s=0.5)
+            except Exception:
+                client = None
+            if client is not None:
+                commands = client.capabilities.get("commands", "").split(",")
+                if "upscale" in commands:
+                    native_job = dict(job)
+                    if not is_still and input_path:
+                        resolved_in = _resolve_outputs_path(input_path)
+                        native_job["input_path"] = str(resolved_in)
+                        if not native_job.get("fps"):
+                            native_job["fps"] = exporter.probe_video(resolved_in)["fps"]
+                        if native_job.get("format") not in ("h264", "prores"):
+                            native_job["format"] = "h264"
+                    try:
+                        res = client.run_upscale(native_job, emit=self.emit, cancel_flag=flag)
+                    finally:
+                        client.close()
+                    out_path = Path(str(res["output_file"]))
+                    is_video_out = out_path.suffix.lower() in (".mp4", ".mov", ".webm")
+                    url = f"/outputs/videos/{out_path.name}" if is_video_out else f"/outputs/images/{out_path.name}"
+                    frames_out = int(res.get("frames", 1))
+                    fps_out = float(res.get("fps", 0.0))
+                    duration_s = round(frames_out / fps_out, 2) if (is_video_out and fps_out > 0.0) else 0.0
+                    return {
+                        "family": res.get("family", "fast_4x_upscale"),
+                        "mode": mode,
+                        "frames": frames_out,
+                        "fps": fps_out,
+                        "width": int(res["width"]),
+                        "height": int(res["height"]),
+                        "codec": res.get("codec", "h264" if is_video_out else "png"),
+                        "duration_s": duration_s,
+                        "input": input_path or job.get("image_path"),
+                        "output_file": str(out_path),
+                        "video_url": url,
+                        "image_url": None if is_video_out else url,
+                        "file_size_bytes": int(res.get("file_size_bytes") or out_path.stat().st_size),
+                        "scale": res.get("scale"),
+                        "credit": res.get("credit"),
+                        "execution_mode": res.get("execution_mode", "native"),
+                        "engine": res.get("engine", "zethus-core"),
+                    }
+                client.close()
         def decode_frames():
             return exporter.decode_video_frames(_resolve_outputs_path(input_path))
         fps = job.get("fps")

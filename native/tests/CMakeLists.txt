@@ -629,6 +629,13 @@ if(ZETHUS_ENABLE_HIP)
       GPU
       TIMEOUT 900)
 
+  zethus_add_test(mosr_upscaler_hip_test
+      SOURCES models/mosr_upscaler_hip_test.cpp
+      LIBS zethus_mosr zethus_ipc zethus_backend_host zethus_media zethus_formats zethus_runtime
+      DEPENDS zethus_backend_hip
+      GPU
+      TIMEOUT 120)
+
   zethus_add_test(hip_gpu_test
       SOURCES backends/hip_gpu_test.cpp
       LIBS zethus_backend_host zethus_formats

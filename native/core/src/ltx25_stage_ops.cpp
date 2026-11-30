@@ -2386,18 +2386,11 @@ Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string
   // the standby names the entries, and the activation moves them onto the layer. What does not fit goes into the
   // standby's buffers as before. The fields move together, after both stages have succeeded.
   const bool rows_cacheable = int8_rows_cache_enabled();  // the diagnostic can keep the rows streaming
-  {
-    static const bool async_cache = [] {
-      const char* gate = std::getenv("ZETHUS_INT8_ASYNC_CACHE");
-      return gate != nullptr && gate[0] == '1';
-    }();
-    if (!async_cache) {
-      // the streaming-ahead path keeps the proven standby buffers: the resident cache is filled by the sync refills
-      // instead, whose uploads the products of their own block follow directly
-      return make_error(Errc::Unsupported, what + ": the int8 standby streams through its buffers (the resident cache is filled by the sync refill)");
-    }
-  }
-  {
+  static const bool async_cache = [] {
+    const char* gate = std::getenv("ZETHUS_INT8_ASYNC_CACHE");
+    return gate != nullptr && gate[0] == '1';
+  }();
+  if (async_cache) {
     Result<std::optional<std::size_t>> rows = rows_cacheable ? q6k_cache_stage_async(std::as_bytes(w.q), after_mark)
                                                              : Result<std::optional<std::size_t>>(std::optional<std::size_t>{});
     if (!rows) return fail(std::move(rows).take_error());

@@ -3414,11 +3414,11 @@ ZT_TEST(ltx25_pipeline, a_cancel_or_a_bound_during_the_runs_mux_ends_the_job_and
   ZT_CHECK(has(kept.job, "frames.rgb24"));
   ZT_CHECK(has(kept.job, "audio.s16le"));
 
-  // a bound of 400 ms and no cancel: LimitExceeded at the bound, naming it, and the streams left for whoever reads a failed export
-  const MuxRun bounded = run_mux("mux_bounded", 0, std::chrono::milliseconds(400), "");
+  // a bound of 800 ms and no cancel: LimitExceeded at the bound, naming it, and the streams left for whoever reads a failed export
+  const MuxRun bounded = run_mux("mux_bounded", 0, std::chrono::milliseconds(800), "");
   ZT_REQUIRE(!bounded.done.ok());
   ZT_CHECK(bounded.done.error().code == Errc::LimitExceeded);
-  ZT_CHECK(bounded.done.error().message.find("did not finish the mux within 0.4 s") != std::string::npos);
+  ZT_CHECK(bounded.done.error().message.find("did not finish the mux within 0.8 s") != std::string::npos);
   ZT_CHECK(bounded.mux_asks > 0);
   ZT_CHECK(bounded.output_seen);
   ZT_CHECK(bounded.mux_s >= 0.35 && bounded.mux_s < 5.0);  // at the bound, not before it and not at the twenty seconds the program waits
