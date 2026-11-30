@@ -80,3 +80,52 @@ ZT_TEST(dit2d_qwen_vae, decodes_a_finite_image_on_the_mock_backend) {
   ZT_CHECK(finite);
   ZT_CHECK(norm > 0.0);
 }
+
+ZT_TEST(dit2d_qwen_vae, vertical_latent_stripes_stay_vertical_after_unpatchify) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwenVae);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t kGh = 2, kGw = 2;
+  Result<QwenVaeDecoder> decoder = QwenVaeDecoder::create(ctx, file.value(), kGh, kGw);
+  ZT_REQUIRE_OK(decoder);
+
+  // Build pure vertical latent stripes in the Krea2 patch layout: [h*w, c*ph*pw] where first=ph, second=pw.
+  // Each channel takes +1.0 on even latent columns (second == 0) and -1.0 on odd columns (second == 1),
+  // invariant across rows (first). Swapping first/second turns vertical stripes into horizontal ones.
+  std::vector<float> latent(static_cast<std::size_t>(kGh) * kGw * 64, 0.0F);
+  for (std::uint32_t y = 0; y < kGh; ++y) {
+    for (std::uint32_t x = 0; x < kGw; ++x) {
+      float* patch = latent.data() + (static_cast<std::size_t>(y) * kGw + x) * 64;
+      for (std::size_t c = 0; c < 16; ++c) {
+        for (std::size_t ph = 0; ph < 2; ++ph) {
+          for (std::size_t pw = 0; pw < 2; ++pw) {
+            patch[c * 4 + ph * 2 + pw] = (pw == 0) ? 1.5F : -1.5F;
+          }
+        }
+      }
+    }
+  }
+
+  Result<wan22::VaeTensor> out = decoder.value().decode(latent);
+  ZT_REQUIRE_OK(out);
+  const std::size_t H = out.value().shape.h;
+  const std::size_t W = out.value().shape.w;
+  ZT_REQUIRE_EQ(H, std::size_t(32));
+  ZT_REQUIRE_EQ(W, std::size_t(32));
+
+  double horiz_grad = 0.0;
+  double vert_grad = 0.0;
+  for (std::size_t c = 0; c < out.value().shape.c; ++c) {
+    const float* plane = out.value().values.data() + c * H * W;
+    for (std::size_t y = 4; y + 5 < H; ++y) {
+      for (std::size_t x = 4; x + 5 < W; ++x) {
+        const double dx = plane[y * W + (x + 1)] - plane[y * W + x];
+        const double dy = plane[(y + 1) * W + x] - plane[y * W + x];
+        horiz_grad += dx * dx;
+        vert_grad += dy * dy;
+      }
+    }
+  }
+  ZT_CHECK(horiz_grad > vert_grad * 4.0);
+}

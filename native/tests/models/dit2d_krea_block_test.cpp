@@ -205,3 +205,108 @@ ZT_TEST(dit2d_krea, block_runs_finite) {
   ZT_CHECK(finite);
   ZT_CHECK(norm > 0.0);
 }
+
+ZT_TEST(dit2d_krea, rope_table_uses_32_48_48_axes) {
+  constexpr std::uint32_t L = 1, GH = 2, GW = 3;
+  Result<std::vector<float>> rope = krea2_rope_table(L, GH, GW);
+  ZT_REQUIRE_OK(rope);
+  // Token at (L=1 + y=1, x=2 -> index L + 1*3 + 2 = 6): pos = (0, 1, 2), axes = [32, 48, 48] (pairs: 16, 24, 24).
+  const std::size_t tok = L + 1 * GW + 2;
+  const float* base = rope.value().data() + tok * 64 * 2;
+  // Pair 0 (axis 0, pos 0) -> angle 0 -> (1, 0)
+  ZT_CHECK(std::fabs(base[0] - 1.0F) < 1e-6F);
+  ZT_CHECK(std::fabs(base[1] - 0.0F) < 1e-6F);
+  // Pair 16 (start of spatial row axis 1, i=0 -> angle = 1.0) -> (cos(1), sin(1))
+  ZT_CHECK(std::fabs(base[16 * 2] - std::cos(1.0F)) < 1e-5F);
+  ZT_CHECK(std::fabs(base[16 * 2 + 1] - std::sin(1.0F)) < 1e-5F);
+  // Pair 40 (start of spatial col axis 2, i=0 -> angle = 2.0) -> (cos(2), sin(2))
+  ZT_CHECK(std::fabs(base[40 * 2] - std::cos(2.0F)) < 1e-5F);
+  ZT_CHECK(std::fabs(base[40 * 2 + 1] - std::sin(2.0F)) < 1e-5F);
+}
+
+ZT_TEST(dit2d_krea, zero_centered_norm_with_zero_scale_updates_stream) {
+  std::vector<Tensor> tensors;
+  push_i8(tensors, t("attn.wq"), kHidden, kHidden, 1);
+  push_i8(tensors, t("attn.wk"), kKvHeads * kHeadDim, kHidden, 2);
+  push_i8(tensors, t("attn.wv"), kKvHeads * kHeadDim, kHidden, 3);
+  push_i8(tensors, t("attn.wo"), kHidden, kHidden, 4);
+  push_i8(tensors, t("attn.gate"), kHidden, kHidden, 5);
+  push_i8(tensors, t("mlp.gate"), kFFN, kHidden, 6);
+  push_i8(tensors, t("mlp.up"), kFFN, kHidden, 7);
+  push_i8(tensors, t("mlp.down"), kHidden, kFFN, 8);
+  auto push_zeros = [&](const std::string& name, std::uint32_t n) {
+    std::vector<float> zeros(n, 0.0F);
+    tensors.push_back({name, "F32", {n},
+                       std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(zeros.data()),
+                                                 reinterpret_cast<const std::uint8_t*>(zeros.data()) + zeros.size() * 4)});
+  };
+  push_zeros(t("attn.qknorm.qnorm.scale"), kHeadDim);
+  push_zeros(t("attn.qknorm.knorm.scale"), kHeadDim);
+  push_zeros(t("prenorm.scale"), kHidden);
+  push_zeros(t("postnorm.scale"), kHidden);
+
+  const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_krea_zero_scale.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<DitBlock> block = krea2_turbo_block(ctx, file.value(), 0, DType::F32);
+  ZT_REQUIRE_OK(block);
+
+  constexpr std::uint32_t T = 2;
+  XVec x(static_cast<std::size_t>(T) * kHidden);
+  for (std::size_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
+  DitBlockIO io{&x, T};
+  Result<DitBlockResult> got = block.value().run(io);
+  ZT_REQUIRE_OK(got);
+
+  double max_delta = 0.0;
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    max_delta = std::max(max_delta, std::abs(static_cast<double>(got.value().x[i]) - x[i]));
+  }
+  ZT_CHECK(max_delta > 1e-3);
+}
+
+ZT_TEST(dit2d_krea, quanto_and_convrot_sources_set_expected_rotation_group) {
+  auto push_quanto = [](std::vector<Tensor>& out, const std::string& stem, std::uint32_t rows, std::uint32_t cols) {
+    std::vector<std::int8_t> q(static_cast<std::size_t>(rows) * cols, 1);
+    std::vector<std::uint16_t> scale(rows, 0x3C00u);  // 0.0078125-ish / valid finite BF16
+    out.push_back({stem + ".weight._data", "I8", {rows, cols},
+                   std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(q.data()),
+                                             reinterpret_cast<const std::uint8_t*>(q.data()) + q.size())});
+    out.push_back({stem + ".weight._scale", "BF16", {rows, 1},
+                   std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(scale.data()),
+                                             reinterpret_cast<const std::uint8_t*>(scale.data()) + scale.size() * 2)});
+  };
+
+  std::vector<Tensor> quanto_tensors;
+  push_quanto(quanto_tensors, t("attn.wq"), kHidden, kHidden);
+  push_quanto(quanto_tensors, t("attn.wk"), kKvHeads * kHeadDim, kHidden);
+  push_quanto(quanto_tensors, t("attn.wv"), kKvHeads * kHeadDim, kHidden);
+  push_quanto(quanto_tensors, t("attn.wo"), kHidden, kHidden);
+  push_quanto(quanto_tensors, t("attn.gate"), kHidden, kHidden);
+  push_quanto(quanto_tensors, t("mlp.gate"), kFFN, kHidden);
+  push_quanto(quanto_tensors, t("mlp.up"), kFFN, kHidden);
+  push_quanto(quanto_tensors, t("mlp.down"), kHidden, kFFN);
+  const std::filesystem::path qpath = write_safetensors(zt::scratch_dir() / "dit2d_krea_quanto_rot.safetensors", quanto_tensors);
+  Result<SafetensorsFile> qfile = SafetensorsFile::open(qpath);
+  ZT_REQUIRE_OK(qfile);
+  auto qsrc = krea_block_source(qfile.value(), kKrea2, 0);
+  for (const h3::LinearSlot slot :
+       {h3::LinearSlot::Qkv, h3::LinearSlot::Out, h3::LinearSlot::Fc1, h3::LinearSlot::Fc2, h3::LinearSlot::Gate}) {
+    Result<ltx25::QuantizedLinear> lin = qsrc->linear_quantized(slot);
+    ZT_REQUIRE_OK(lin);
+    ZT_CHECK_EQ(lin.value().rotation_group, 0u);
+  }
+
+  const std::vector<Tensor> convrot_tensors = fixture_tensors();
+  const std::filesystem::path cpath = write_safetensors(zt::scratch_dir() / "dit2d_krea_convrot_rot.safetensors", convrot_tensors);
+  Result<SafetensorsFile> cfile = SafetensorsFile::open(cpath);
+  ZT_REQUIRE_OK(cfile);
+  auto csrc = krea_block_source(cfile.value(), kKrea2, 0);
+  for (const h3::LinearSlot slot :
+       {h3::LinearSlot::Qkv, h3::LinearSlot::Out, h3::LinearSlot::Fc1, h3::LinearSlot::Fc2, h3::LinearSlot::Gate}) {
+    Result<ltx25::QuantizedLinear> lin = csrc->linear_quantized(slot);
+    ZT_REQUIRE_OK(lin);
+    ZT_CHECK_EQ(lin.value().rotation_group, 256u);
+  }
+}

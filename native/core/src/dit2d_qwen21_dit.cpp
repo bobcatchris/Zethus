@@ -160,6 +160,7 @@ struct Qwen21DiT::Impl {
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
   std::unique_ptr<DitBlock> block;  // one resident block, streamed across the family
+  mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
 
   Qwen21AttentionState attention;
@@ -289,8 +290,9 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   io.segments = std::span<const h3::Segment>(segments, 2);
   io.rope = &rope.value();
   for (std::uint32_t i = 0; i < im.block_total; ++i) {
-    if (i != 0) {
+    if (i != im.loaded_block) {
       if (Status s = im.block->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
+      im.loaded_block = i;
       if (im.adapters != nullptr) {
         if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
       }

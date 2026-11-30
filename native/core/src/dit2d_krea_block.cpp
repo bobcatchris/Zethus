@@ -56,7 +56,7 @@ Result<ltx25::QuantizedLinear> read_krea_linear(const SafetensorsFile& file, con
   ltx25::QuantizedLinear v;
   v.out_features = rows;
   v.in_features = cols;
-  v.rotation_group = 256;
+  v.rotation_group = quanto ? 0u : 256u;
   v.q = std::span<const std::int8_t>(reinterpret_cast<const std::int8_t*>(wb.value().data()),
                                      static_cast<std::size_t>(rows) * cols);
   const std::string scale_name = quanto ? stem + ".weight._scale" : stem + ".weight_scale";
@@ -157,14 +157,21 @@ class KreaSource final : public BlockWeightSource {
   }
 
   Result<std::vector<float>> vector(VectorSlot slot) override {
-    switch (slot) {
-      case VectorSlot::QNorm: return read_vec(file_, t("attn.qknorm.qnorm.scale"));
-      case VectorSlot::KNorm: return read_vec(file_, t("attn.qknorm.knorm.scale"));
-      case VectorSlot::Norm1: return read_vec(file_, t("prenorm.scale"));
-      case VectorSlot::Norm2: return read_vec(file_, t("postnorm.scale"));
-      default:
-        return make_error(Errc::Unsupported, "dit2d(Krea): the Krea block has no other vector");
+    // Krea's RMSNorm is zero-centered (norm(x) * (1 + scale)), while H3Block scales by weight directly.
+    Result<std::vector<float>> out = [&]() -> Result<std::vector<float>> {
+      switch (slot) {
+        case VectorSlot::QNorm: return read_vec(file_, t("attn.qknorm.qnorm.scale"));
+        case VectorSlot::KNorm: return read_vec(file_, t("attn.qknorm.knorm.scale"));
+        case VectorSlot::Norm1: return read_vec(file_, t("prenorm.scale"));
+        case VectorSlot::Norm2: return read_vec(file_, t("postnorm.scale"));
+        default:
+          return make_error(Errc::Unsupported, "dit2d(Krea): the Krea block has no other vector");
+      }
+    }();
+    if (out) {
+      for (float& x : out.value()) x += 1.0F;
     }
+    return out;
   }
 
  private:
@@ -183,6 +190,7 @@ class KreaSource final : public BlockWeightSource {
       if (!ke) return std::move(ke).take_error();
       Result<ExpandedKV> ve = expand_kv(v.value(), dims_.heads, dims_.kv_heads, dims_.head_dim);
       if (!ve) return std::move(ve).take_error();
+      fused_qkv_rotation_ = q.value().rotation_group;
       fused_qkv_.assign(q.value().q.begin(), q.value().q.end());
       fused_qkv_.insert(fused_qkv_.end(), ke.value().q.begin(), ke.value().q.end());
       fused_qkv_.insert(fused_qkv_.end(), ve.value().q.begin(), ve.value().q.end());
@@ -193,7 +201,7 @@ class KreaSource final : public BlockWeightSource {
     ltx25::QuantizedLinear fused;
     fused.out_features = 3 * dims_.hidden;
     fused.in_features = dims_.hidden;
-    fused.rotation_group = 256;
+    fused.rotation_group = fused_qkv_rotation_;
     fused.q = std::span<const std::int8_t>(fused_qkv_);
     fused.scale = fused_qkv_scale_;
     return fused;
@@ -206,6 +214,7 @@ class KreaSource final : public BlockWeightSource {
       if (!gate) return std::move(gate).take_error();
       Result<ltx25::QuantizedLinear> up = read_krea_linear(file_, t("mlp.up"), dims_.ffn, dims_.hidden);
       if (!up) return std::move(up).take_error();
+      fused_fc1_rotation_ = gate.value().rotation_group;
       fused_fc1_.insert(fused_fc1_.end(), gate.value().q.begin(), gate.value().q.end());
       fused_fc1_.insert(fused_fc1_.end(), up.value().q.begin(), up.value().q.end());
       fused_fc1_scale_.insert(fused_fc1_scale_.end(), gate.value().scale.begin(), gate.value().scale.end());
@@ -214,7 +223,7 @@ class KreaSource final : public BlockWeightSource {
     ltx25::QuantizedLinear fused;
     fused.out_features = 2 * dims_.ffn;
     fused.in_features = dims_.hidden;
-    fused.rotation_group = 256;
+    fused.rotation_group = fused_fc1_rotation_;
     fused.q = std::span<const std::int8_t>(fused_fc1_);
     fused.scale = fused_fc1_scale_;
     return fused;
@@ -223,6 +232,7 @@ class KreaSource final : public BlockWeightSource {
   const SafetensorsFile& file_;
   BlockDims dims_;
   std::uint32_t block_;
+  mutable std::uint32_t fused_qkv_rotation_{0}, fused_fc1_rotation_{0};
   mutable std::vector<std::int8_t> fused_qkv_, fused_fc1_;
   mutable std::vector<float> fused_qkv_scale_, fused_fc1_scale_;
 };
@@ -401,7 +411,7 @@ class KreaAttentionProvider : public AttentionProvider {
 
 Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
                                             double theta) {
-  constexpr std::array<std::uint32_t, 3> kAxes{116, 6, 6};
+  constexpr std::array<std::uint32_t, 3> kAxes{32, 48, 48};
   constexpr std::uint32_t kPairs = 64;
   if (grid_h == 0 || grid_w == 0) {
     return make_error(Errc::InvalidArgument, "dit2d(Krea): an empty image grid");
@@ -431,6 +441,11 @@ Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint
 }
 
 std::unique_ptr<AttentionProvider> make_krea_attention_provider() { return std::make_unique<KreaAttentionProvider>(); }
+
+std::unique_ptr<BlockWeightSource> krea_block_source(const SafetensorsFile& file, const BlockDims& dims,
+                                                     std::uint32_t block_index) {
+  return std::make_unique<KreaSource>(file, dims, block_index);
+}
 
 float krea_gate_multiplier(float logit) noexcept {
   // sigmoid, evaluated in double then rounded once (the worker's sigmoid_(gate) on BF16/F32).

@@ -287,3 +287,76 @@ ZT_TEST(dit2d_block, qwen21_source_marks_every_slot_with_convrot_group_256) {
     ZT_CHECK_EQ(q.value().rotation_group, 256u);
   }
 }
+
+namespace {
+
+class RmsMirrorNormProvider final : public h3::NormProvider {
+ public:
+  Status modulate(const h3::NormCall& call) override {
+    const std::size_t count = static_cast<std::size_t>(call.tokens) * call.hidden;
+    std::vector<float> buf(count);
+    if (Status s = call.context->download(*call.src, 0,
+                                          std::span<std::byte>(reinterpret_cast<std::byte*>(buf.data()), count * 4));
+        !s.ok()) {
+      return s;
+    }
+    const std::size_t D = call.hidden;
+    const std::size_t stride = 6 * D;
+    for (const h3::Segment& seg : call.segments) {
+      const float* scale_row = call.modulation.empty()
+                                   ? nullptr
+                                   : call.modulation.data() + static_cast<std::size_t>(seg.row) * stride +
+                                         static_cast<std::size_t>(call.scale_chunk) * D;
+      const float* shift_row = call.modulation.empty()
+                                   ? nullptr
+                                   : call.modulation.data() + static_cast<std::size_t>(seg.row) * stride +
+                                         static_cast<std::size_t>(call.shift_chunk) * D;
+      for (std::uint32_t t = 0; t < seg.rows; ++t) {
+        float* row = buf.data() + static_cast<std::size_t>(seg.first + t) * D;
+        double sum_sq = 0.0;
+        for (std::size_t j = 0; j < D; ++j) sum_sq += static_cast<double>(row[j]) * row[j];
+        const double inv = 1.0 / std::sqrt(sum_sq / static_cast<double>(D) + static_cast<double>(call.eps));
+        for (std::size_t j = 0; j < D; ++j) {
+          const double sc = scale_row != nullptr ? (1.0 + static_cast<double>(scale_row[j])) : 1.0;
+          const double sh = shift_row != nullptr ? static_cast<double>(shift_row[j]) : 0.0;
+          row[j] = static_cast<float>(static_cast<double>(row[j]) * inv * sc + sh);
+        }
+      }
+    }
+    return call.context->upload(*call.dst, 0,
+                                std::span<const std::byte>(reinterpret_cast<const std::byte*>(buf.data()), count * 4));
+  }
+};
+
+}  // namespace
+
+ZT_TEST(dit2d_block, norm_provider_invalidates_convrot_activation_cache_between_phases) {
+  const std::vector<Tensor> tensors = fixture_tensors();
+  const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_block_norm_cache_fixture.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  const BlockDims dims{.hidden = kD, .heads = kH, .head_dim = kD2, .ffn = kF};
+
+  XVec x(kT * kD);
+  for (std::uint32_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
+  DitBlockIO io{&x, kT};
+
+  Result<DitBlock> baseline = DitBlock::create(ctx, file.value(), dims, 0, DType::F32);
+  ZT_REQUIRE_OK(baseline);
+  Result<DitBlockResult> expected = baseline.value().run(io);
+  ZT_REQUIRE_OK(expected);
+
+  Result<DitBlock> delegated = DitBlock::create(ctx, file.value(), dims, 0, DType::F32);
+  ZT_REQUIRE_OK(delegated);
+  delegated.value().set_norm_provider(std::make_unique<RmsMirrorNormProvider>());
+  Result<DitBlockResult> got = delegated.value().run(io);
+  ZT_REQUIRE_OK(got);
+
+  ZT_REQUIRE_EQ(got.value().x.size(), expected.value().x.size());
+  double max_diff = 0.0;
+  for (std::size_t i = 0; i < got.value().x.size(); ++i) {
+    max_diff = std::max(max_diff, std::abs(static_cast<double>(got.value().x[i]) - expected.value().x[i]));
+  }
+  ZT_CHECK(max_diff < 1e-4);
+}

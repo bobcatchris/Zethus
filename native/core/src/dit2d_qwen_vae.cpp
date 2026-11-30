@@ -246,7 +246,7 @@ Result<VaeTensor> QwenVaeDecoder::decode(const std::vector<float>& latent_tokens
       for (std::size_t c = 0; c < 16; ++c) {
         for (std::size_t first = 0; first < 2; ++first) {
           for (std::size_t second = 0; second < 2; ++second) {
-            z[(c * vh + y * 2 + second) * vw + x * 2 + first] = patch[c * 4 + first * 2 + second];
+            z[(c * vh + y * 2 + first) * vw + x * 2 + second] = patch[c * 4 + first * 2 + second];
           }
         }
       }

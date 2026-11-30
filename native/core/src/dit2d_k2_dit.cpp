@@ -327,6 +327,7 @@ struct K2DiT::Impl {
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
   std::unique_ptr<DitBlock> block;  // one resident K2 block, streamed across the family
+  mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
 
@@ -457,7 +458,9 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   matvec(im.tmlp0, tv.data(), 1, tm.data());
   for (std::uint32_t j = 0; j < kFeatures; ++j) tm[j] = gelu_tanh(tm[j]);
   matvec(im.tmlp2, tm.data(), 1, tm.data());
-  matvec(im.tproj, tm.data(), 1, tvec.data());
+  std::vector<float> tm_proj(kFeatures);
+  for (std::uint32_t j = 0; j < kFeatures; ++j) tm_proj[j] = gelu_tanh(tm[j]);
+  matvec(im.tproj, tm_proj.data(), 1, tvec.data());
 
   // 4. first: Linear(64, 6144, bias) on the patchified latent; stream = cat(context, img).
   std::vector<float> img(static_cast<std::size_t>(T) * kFeatures);
@@ -496,10 +499,12 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
   for (std::size_t i = 0; i < im.block_total; ++i) {
-    if (i != 0) {
-      if (Status s = krea2_reload_block(*im.block, *im.file, static_cast<std::uint32_t>(i)); !s.ok()) return std::move(s).take_error();
+    const std::uint32_t idx = static_cast<std::uint32_t>(i);
+    if (idx != im.loaded_block) {
+      if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
+      im.loaded_block = idx;
       if (im.adapters != nullptr) {
-        if (Status s = im.block->set_adapters(*im.adapters, static_cast<std::uint32_t>(i)); !s.ok()) return std::move(s).take_error();
+        if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
       }
     }
     std::vector<float> mod(tvec.size());

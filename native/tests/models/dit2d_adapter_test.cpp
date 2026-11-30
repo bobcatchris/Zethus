@@ -48,11 +48,11 @@ std::filesystem::path adapter_file(float strength) {
   Tensor a{"transformer_blocks.0.img_mlp.out.lora_A.weight", "F32", {2, 12288}, std::vector<std::uint8_t>(2 * 12288 * 4)};
   Tensor b{"transformer_blocks.0.img_mlp.out.lora_B.weight", "F32", {4096, 2}, std::vector<std::uint8_t>(4096 * 2 * 4)};
   for (std::size_t i = 0; i < a.bytes.size() / 4; ++i) {
-    const float v = 0.05F * static_cast<float>((i % 13) - 6) * strength;
+    const float v = 0.05F * static_cast<float>(static_cast<int>(i % 13) - 6) * strength;
     std::memcpy(a.bytes.data() + i * 4, &v, 4);
   }
   for (std::size_t i = 0; i < b.bytes.size() / 4; ++i) {
-    const float v = 0.05F * static_cast<float>((i % 11) - 5) * strength;
+    const float v = 0.05F * static_cast<float>(static_cast<int>(i % 11) - 5) * strength;
     std::memcpy(b.bytes.data() + i * 4, &v, 4);
   }
   return write_safetensors(zt::scratch_dir() / ("dit2d_lora_" + std::to_string(static_cast<int>(strength * 100)) + ".safetensors"),
@@ -142,11 +142,11 @@ ZT_TEST(dit2d_adapter, a_fused_qkv_adapter_applies_and_strength_zero_is_a_noop) 
     Tensor b{"transformer_blocks.0.attn.to_q.lora_B.weight", "F32", {4096, 2},
              std::vector<std::uint8_t>(4096 * 2 * 4)};
     for (std::size_t i = 0; i < a.bytes.size() / 4; ++i) {
-      const float v = 0.01F * static_cast<float>((i % 13) - 6) * strength;
+      const float v = 0.01F * static_cast<float>(static_cast<int>(i % 13) - 6) * strength;
       std::memcpy(a.bytes.data() + i * 4, &v, 4);
     }
     for (std::size_t i = 0; i < b.bytes.size() / 4; ++i) {
-      const float v = 0.01F * static_cast<float>((i % 11) - 5) * strength;
+      const float v = 0.01F * static_cast<float>(static_cast<int>(i % 11) - 5) * strength;
       std::memcpy(b.bytes.data() + i * 4, &v, 4);
     }
     return write_safetensors(zt::scratch_dir() / ("dit2d_lora_q_" + std::to_string(static_cast<int>(strength * 100)) + ".safetensors"), {a, b});

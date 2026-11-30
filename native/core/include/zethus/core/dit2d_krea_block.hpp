@@ -29,6 +29,10 @@ Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint
 // gate applied on the host to the merged output. Exposed so a host test can pin it.
 std::unique_ptr<zethus::h3::AttentionProvider> make_krea_attention_provider();
 
+// Opens the Krea 2 checkpoint weight source for `block_index` (shared by block creation and tests).
+std::unique_ptr<zethus::h3::BlockWeightSource> krea_block_source(const SafetensorsFile& file, const BlockDims& dims,
+                                                                   std::uint32_t block_index);
+
 // The native Krea 2 block: an H3Block (AdaLN off, gate on) whose runs are
 // Attention::Provided through a KreaAttentionProvider.
 // Streams another Krea block's weights into a resident block, in place.

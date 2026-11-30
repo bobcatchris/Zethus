@@ -271,3 +271,38 @@ ZT_TEST(dit2d_qwen21_dit, run_finite_on_the_mock_backend) {
   ZT_CHECK(finite);
   ZT_CHECK(norm > 0.0);
 }
+
+ZT_TEST(dit2d_qwen21_dit, run_twice_with_streaming_blocks_matches_fresh_model) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+
+  constexpr std::uint32_t T = 4, L = 3;
+  std::vector<float> latent1(static_cast<std::size_t>(T) * 64, 0.01F);
+  std::vector<float> latent2(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < latent2.size(); ++i) latent2[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  std::vector<float> text(static_cast<std::size_t>(L) * 4096, 0.01F);
+
+  std::vector<float> got_reused;
+  {
+    Result<Qwen21DiT> dit = Qwen21DiT::create(ctx, file.value(), /*block_count=*/2);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run(latent1, text, /*height=*/2, /*width=*/2, /*t=*/0.8));
+    Result<std::vector<float>> out2 = dit.value().run(latent2, text, /*height=*/2, /*width=*/2, /*t=*/0.4);
+    ZT_REQUIRE_OK(out2);
+    got_reused = std::move(out2).value();
+  }
+
+  Result<Qwen21DiT> fresh = Qwen21DiT::create(ctx, file.value(), /*block_count=*/2);
+  ZT_REQUIRE_OK(fresh);
+  Result<std::vector<float>> expected = fresh.value().run(latent2, text, /*height=*/2, /*width=*/2, /*t=*/0.4);
+  ZT_REQUIRE_OK(expected);
+
+  ZT_REQUIRE_EQ(got_reused.size(), expected.value().size());
+  double max_diff = 0.0;
+  for (std::size_t i = 0; i < got_reused.size(); ++i) {
+    max_diff = std::max(max_diff, std::abs(static_cast<double>(got_reused[i]) - expected.value()[i]));
+  }
+  ZT_CHECK(max_diff < 1e-4);
+}
