@@ -45,7 +45,8 @@ void run_family(const char* transformer, std::uint32_t text_width, const char* f
 
   core::dit2d::PipelineFiles files;
   files.transformer = kRoot / transformer;
-  files.vae = kRoot / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.vae = kRoot / "ckpts" / "qwen_2_1" /
+              (std::string_view(family).starts_with("qwen21") ? "qwen_image_21_vae.safetensors" : "qwen_vae.safetensors");
   files.plugin_dir = ZETHUS_BIN_DIR;
   files.backend = "hip";
   core::dit2d::Dit2dPipeline pipe(files, *spec);
@@ -97,7 +98,7 @@ ZT_TEST(dit2d_gpu, qwen21_encodes_a_real_prompt_on_the_device) {
 
   core::dit2d::PipelineFiles files;
   files.transformer = kRoot / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
-  files.vae = kRoot / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.vae = kRoot / "ckpts" / "qwen_2_1" / "qwen_image_21_vae.safetensors";
   files.text_encoder = kRoot / "ckpts" / "encoders" / "Qwen3-VL-8B-Instruct" / "Qwen3-VL-8B-Instruct_bf16.safetensors";
   files.plugin_dir = ZETHUS_BIN_DIR;
   files.backend = "hip";
@@ -210,7 +211,7 @@ ZT_TEST(dit2d_gpu, qwen21_production_geometry_with_cfg_and_lora) {
 
   core::dit2d::PipelineFiles files;
   files.transformer = kRoot / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
-  files.vae = kRoot / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.vae = kRoot / "ckpts" / "qwen_2_1" / "qwen_image_21_vae.safetensors";
   files.checkpoint_root = kRoot / "ckpts" / "qwen_2_1";
   files.plugin_dir = ZETHUS_BIN_DIR;
   files.backend = "hip";

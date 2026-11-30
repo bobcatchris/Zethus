@@ -20,6 +20,8 @@ using namespace zethus::core::dit2d;
 
 const std::filesystem::path kQwenVae =
     std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+const std::filesystem::path kQwen21Vae =
+    std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "qwen_2_1" / "qwen_image_21_vae.safetensors";
 
 struct MockDevice {
   MockDevice() {
@@ -128,4 +130,35 @@ ZT_TEST(dit2d_qwen_vae, vertical_latent_stripes_stay_vertical_after_unpatchify) 
     }
   }
   ZT_CHECK(horiz_grad > vert_grad * 4.0);
+}
+
+ZT_TEST(dit2d_qwen_vae, decodes_qwen21_64_channel_vae_matching_reference) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21Vae);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<QwenVaeDecoder> decoder = QwenVaeDecoder::create(ctx, file.value(), /*grid_h=*/1, /*grid_w=*/1);
+  ZT_REQUIRE_OK(decoder);
+
+  std::vector<float> latent(64);
+  for (std::size_t i = 0; i < 64; ++i) latent[i] = 0.02F * (static_cast<float>(i % 7) - 3.0F);
+  Result<wan22::VaeTensor> out = decoder.value().decode(latent);
+  ZT_REQUIRE_OK(out);
+  ZT_REQUIRE_EQ(out.value().shape.c, std::size_t(3));
+  ZT_REQUIRE_EQ(out.value().shape.t, std::size_t(1));
+  ZT_REQUIRE_EQ(out.value().shape.h, std::size_t(16));
+  ZT_REQUIRE_EQ(out.value().shape.w, std::size_t(16));
+  ZT_REQUIRE_EQ(out.value().values.size(), std::size_t(3 * 1 * 16 * 16));
+
+  // Pinned against PyTorch AutoencoderKLQwenImage21 on the same 1x1 latent input.
+  constexpr std::size_t kPixels = 16 * 16;
+  const std::size_t pts[4] = {0 * 16 + 0, 0 * 16 + 15, 8 * 16 + 8, 15 * 16 + 15};
+  const float want_r[4] = {0.058668F, 0.00099F, -0.034759F, 0.077037F};
+  const float want_g[4] = {0.00444F, 0.028016F, 0.218584F, -0.043341F};
+  const float want_b[4] = {-0.215201F, -0.163413F, -0.300266F, -0.09198F};
+  for (int i = 0; i < 4; ++i) {
+    ZT_CHECK(std::fabs(out.value().values[0 * kPixels + pts[i]] - want_r[i]) < 5e-4F);
+    ZT_CHECK(std::fabs(out.value().values[1 * kPixels + pts[i]] - want_g[i]) < 5e-4F);
+    ZT_CHECK(std::fabs(out.value().values[2 * kPixels + pts[i]] - want_b[i]) < 5e-4F);
+  }
 }
