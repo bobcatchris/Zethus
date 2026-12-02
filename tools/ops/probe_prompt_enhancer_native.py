@@ -26,8 +26,10 @@ def main() -> int:
     q9 = (ROOT / "native" / "core" / "src" / "qwen9b_text.cpp").read_text(encoding="utf-8")
     q9_test = (ROOT / "native" / "tests" / "core" / "qwen9b_text_test.cpp").read_text(encoding="utf-8")
     check("B  native core advertises enhance_prompt only with the checkpoint, pinned by the oracle test",
-          'add("commands", prompt_enhancer_carried' in engine
-          and '"generate,cancel,settings,ping,shutdown,enhance_prompt"' in engine
+          (('add("commands", prompt_enhancer_carried' in engine
+            and '"generate,cancel,settings,ping,shutdown,enhance_prompt"' in engine)
+           or ('if (prompt_enhancer_carried) cmds += ",enhance_prompt";' in engine
+               and 'add("commands", std::move(cmds));' in engine))
           and '"generate,cancel,settings,ping,shutdown"' in engine)
     check("B  the advertisement rides the prompt.enhancer claim (receipts ladder)",
           "qualification_for(kPromptEnhancerStageName)" in engine)

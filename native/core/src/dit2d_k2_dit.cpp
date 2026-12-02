@@ -384,8 +384,8 @@ struct K2DiT::Impl {
 
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
-  std::unique_ptr<DitBlock> block;  // holds all resident weight sets on one shared scratch pool when they fit
-  bool all_resident{false};
+  std::unique_ptr<DitBlock> block;  // holds resident weight sets on one shared scratch pool; last slot streams any tail
+  std::uint32_t resident_count{1};  // number of resident weight sets in `block` (1 = streaming only)
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
   mutable std::vector<float> cached_context_in;
@@ -461,14 +461,19 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   impl->block = std::make_unique<DitBlock>(std::move(b).value());
   impl->loaded_block = 0;
   // All blocks share ONE scratch set via H3Block::make_resident, so only 1x weight size per block is needed.
-  if (block_count > 1 && resident_budget_bytes > 0 && per_block > 0 &&
-      before_b0 + static_cast<std::uint64_t>(block_count) * per_block <= resident_budget_bytes) {
-    Status s = impl->block->make_resident(
-        block_count, [&](std::uint32_t idx) { return krea_block_source(file, kKrea2, idx); });
-    if (s.ok()) {
-      impl->all_resident = true;
-    } else if (s.error().code != Errc::OutOfMemory) {
-      return std::move(s).take_error();
+  // Fit as many blocks as the VRAM budget allows (all 28 when they fit, or a partial bank + 1 streaming tail slot).
+  if (block_count > 1 && resident_budget_bytes > before_b0 && per_block > 0) {
+    const std::uint32_t fit = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(block_count, (resident_budget_bytes - before_b0) / per_block));
+    if (fit > 1) {
+      Status s = impl->block->make_resident(
+          fit, [&](std::uint32_t idx) { return krea_block_source(file, kKrea2, idx); });
+      if (s.ok()) {
+        impl->resident_count = fit;
+        impl->loaded_block = fit - 1;
+      } else if (s.error().code != Errc::OutOfMemory) {
+        return std::move(s).take_error();
+      }
     }
   }
   for (std::uint32_t i = 0; i < block_count; ++i) {
@@ -487,7 +492,7 @@ K2DiT::K2DiT(K2DiT&&) noexcept = default;
 K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 
 std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
-std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->all_resident ? impl_->block_total : 1u; }
+std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resident_count; }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w) const {
@@ -578,18 +583,25 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
+  const bool all_resident = im.resident_count == im.block_total;
+  const std::uint32_t pinned_count = all_resident ? im.block_total : (im.resident_count > 1 ? im.resident_count - 1 : 0);
   for (std::size_t i = 0; i < im.block_total; ++i) {
     const std::uint32_t idx = static_cast<std::uint32_t>(i);
-    if (im.all_resident) {
+    if (idx < pinned_count) {
       if (Status s = im.block->use_resident(idx); !s.ok()) return std::move(s).take_error();
       if (im.adapters != nullptr) {
         if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
       }
-    } else if (idx != im.loaded_block) {
-      if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
-      im.loaded_block = idx;
-      if (im.adapters != nullptr) {
-        if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+    } else {
+      if (im.resident_count > 1) {
+        if (Status s = im.block->use_resident(im.resident_count - 1); !s.ok()) return std::move(s).take_error();
+      }
+      if (idx != im.loaded_block) {
+        if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
+        im.loaded_block = idx;
+        if (im.adapters != nullptr) {
+          if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+        }
       }
     }
     std::vector<float> mod(tvec.size());
