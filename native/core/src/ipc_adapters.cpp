@@ -63,9 +63,19 @@ const std::vector<std::string>& dit2d_adapter_layers(std::string_view family) {
   static const std::vector<std::string> qwen = build("transformer_blocks.", 32,
       std::vector<const char*>{"attn.to_q", "attn.to_k", "attn.to_v", "attn.to_out.0",
                                 "img_mlp.gate_layer", "img_mlp.proj", "img_mlp.out"});
-  static const std::vector<std::string> krea = build("blocks.", 28,
-      std::vector<const char*>{"attn.wq", "attn.wk", "attn.wv", "attn.wo", "attn.gate",
-                                "mlp.gate", "mlp.up", "mlp.down"});
+  static const std::vector<std::string> krea = [] {
+    const std::vector<const char*> suffixes{"attn.wq", "attn.wk", "attn.wv", "attn.wo", "attn.gate",
+                                            "mlp.gate", "mlp.up", "mlp.down"};
+    std::vector<std::string> list = build("blocks.", 28, suffixes);
+    for (const char* tf_prefix : {"txtfusion.layerwise_blocks.", "txtfusion.refiner_blocks."}) {
+      for (std::uint32_t b = 0; b < 2; ++b) {
+        const std::string p = std::string(tf_prefix) + std::to_string(b) + ".";
+        for (const char* const s : suffixes) list.push_back(p + s);
+      }
+    }
+    std::sort(list.begin(), list.end());
+    return list;
+  }();
   return family.starts_with("krea") ? krea : qwen;
 }
 
@@ -124,7 +134,7 @@ std::size_t applied_adapters(const models::AdapterStack& stack) noexcept {
   return count;
 }
 
-void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, const models::AdapterStack* stack) {
+void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, std::span<const models::AdapterOutcome> outcomes) {
   w.key("adapters").begin_array();
   for (std::size_t i = 0; i < loras.size(); ++i) {
     const LoraSpec& adapter = loras[i];
@@ -134,8 +144,8 @@ void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, 
     w.key("path").value(adapter.path);
     w.key("rank").value(adapter.rank);
     w.key("alpha").raw(json_number(adapter.alpha));
-    if (stack != nullptr && i < stack->outcomes().size()) {
-      const models::AdapterOutcome& outcome = stack->outcomes()[i];
+    if (i < outcomes.size()) {
+      const models::AdapterOutcome& outcome = outcomes[i];
       w.key("applied").value(outcome.applied != 0);
       w.key("modules").value(static_cast<std::uint64_t>(outcome.modules));
       w.key("applied_modules").value(static_cast<std::uint64_t>(outcome.applied));
@@ -153,18 +163,28 @@ void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, 
   w.end_array();
 }
 
-void write_loras_applied(json::Writer& w, const std::vector<LoraSpec>& loras, const models::AdapterStack* stack) {
+void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, const models::AdapterStack* stack) {
+  const std::span<const models::AdapterOutcome> outcomes =
+      stack != nullptr ? std::span<const models::AdapterOutcome>(stack->outcomes()) : std::span<const models::AdapterOutcome>{};
+  write_family_adapters(w, loras, outcomes);
+}
+
+void write_loras_applied(json::Writer& w, const std::vector<LoraSpec>& loras, std::span<const models::AdapterOutcome> outcomes) {
   w.key("loras_applied").begin_array();
-  if (stack != nullptr) {
-    for (std::size_t i = 0; i < loras.size() && i < stack->outcomes().size(); ++i) {
-      if (stack->outcomes()[i].applied == 0) continue;
-      w.begin_object();
-      w.key("name").value(loras[i].name.empty() ? path_to_utf8(path_from_utf8(loras[i].path).filename()) : loras[i].name);
-      w.key("strength").raw(json_number(loras[i].strength));
-      w.end_object();
-    }
+  for (std::size_t i = 0; i < loras.size() && i < outcomes.size(); ++i) {
+    if (outcomes[i].applied == 0) continue;
+    w.begin_object();
+    w.key("name").value(loras[i].name.empty() ? path_to_utf8(path_from_utf8(loras[i].path).filename()) : loras[i].name);
+    w.key("strength").raw(json_number(loras[i].strength));
+    w.end_object();
   }
   w.end_array();
+}
+
+void write_loras_applied(json::Writer& w, const std::vector<LoraSpec>& loras, const models::AdapterStack* stack) {
+  const std::span<const models::AdapterOutcome> outcomes =
+      stack != nullptr ? std::span<const models::AdapterOutcome>(stack->outcomes()) : std::span<const models::AdapterOutcome>{};
+  write_loras_applied(w, loras, outcomes);
 }
 
 }  // namespace zethus::ipc

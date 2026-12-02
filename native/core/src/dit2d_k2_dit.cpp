@@ -111,6 +111,57 @@ Result<Lin> read_lin(const SafetensorsFile& file, const std::string& name, bool 
   return l;
 }
 
+Result<std::vector<float>> decode_factor_f32(std::span<const std::byte> raw, DType dt, std::size_t count) {
+  std::vector<float> out(count);
+  if (dt == DType::F32) {
+    if (raw.size() < count * 4) return make_error(Errc::Corrupt, "dit2d(K2): adapter F32 factor truncated");
+    std::memcpy(out.data(), raw.data(), count * 4);
+  } else if (dt == DType::BF16) {
+    if (raw.size() < count * 2) return make_error(Errc::Corrupt, "dit2d(K2): adapter BF16 factor truncated");
+    const auto* src = reinterpret_cast<const std::uint16_t*>(raw.data());
+    for (std::size_t i = 0; i < count; ++i) out[i] = bf16_to_f32(src[i]);
+  } else if (dt == DType::F16) {
+    if (raw.size() < count * 2) return make_error(Errc::Corrupt, "dit2d(K2): adapter F16 factor truncated");
+    const auto* src = reinterpret_cast<const std::uint16_t*>(raw.data());
+    for (std::size_t i = 0; i < count; ++i) out[i] = f16_to_f32(src[i]);
+  } else {
+    return make_error(Errc::Unsupported, "dit2d(K2): unsupported adapter factor dtype");
+  }
+  return out;
+}
+
+Status apply_host_adapters(Lin& dst, std::string_view module, const models::AdapterStack* adapters) {
+  if (adapters == nullptr) return {};
+  const std::span<const models::AdapterFactors> layers = adapters->layers(module);
+  for (const models::AdapterFactors& f : layers) {
+    if (f.out_features != dst.w.rows || f.in_features != dst.w.cols) {
+      return make_error(Errc::InvalidArgument,
+                        strf("dit2d(K2): adapter for %.*s has shape %ux%u, want %ux%u",
+                             static_cast<int>(module.size()), module.data(),
+                             f.out_features, f.in_features, dst.w.rows, dst.w.cols));
+    }
+    const std::size_t a_count = static_cast<std::size_t>(f.rank) * f.in_features;
+    const std::size_t b_count = static_cast<std::size_t>(f.out_features) * f.rank;
+    Result<std::vector<float>> a = decode_factor_f32(f.a, f.storage, a_count);
+    if (!a) return std::move(a).take_error();
+    Result<std::vector<float>> b = decode_factor_f32(f.b, f.storage, b_count);
+    if (!b) return std::move(b).take_error();
+    const float scale = static_cast<float>(f.factor);
+    const std::uint32_t R = f.rank;
+    const std::uint32_t C = dst.w.cols;
+    for (std::uint32_t r = 0; r < dst.w.rows; ++r) {
+      float* wr = dst.w.v.data() + static_cast<std::size_t>(r) * C;
+      const float* br = b.value().data() + static_cast<std::size_t>(r) * R;
+      for (std::uint32_t k = 0; k < R; ++k) {
+        const float bk = br[k] * scale;
+        const float* ak = a.value().data() + static_cast<std::size_t>(k) * C;
+        for (std::uint32_t c = 0; c < C; ++c) wr[c] += bk * ak[c];
+      }
+    }
+  }
+  return {};
+}
+
 // y = x @ W^T (+ b); x is [n, W.cols], y is [n, W.rows].
 void matvec(const Lin& l, const float* x, std::uint32_t n, float* y) {
   for (std::uint32_t i = 0; i < n; ++i) {
@@ -227,9 +278,16 @@ void text_fusion_block(const TextFusionBlockW& b, float* x, std::uint32_t n) {
   for (std::size_t i = 0; i < y.size(); ++i) x[i] += y[i];
 }
 
-Result<TextFusionBlockW> read_text_fusion_block(const SafetensorsFile& file, const std::string& stem) {
+Result<TextFusionBlockW> read_text_fusion_block(const SafetensorsFile& file, const std::string& stem,
+                                                const models::AdapterStack* adapters) {
   TextFusionBlockW b;
-  auto lin = [&](const std::string& name) -> Result<Lin> { return read_lin(file, stem + name, false); };
+  auto lin = [&](const std::string& name) -> Result<Lin> {
+    const std::string full = stem + name;
+    Result<Lin> l = read_lin(file, full, false);
+    if (!l) return std::move(l).take_error();
+    if (Status s = apply_host_adapters(l.value(), full, adapters); !s.ok()) return std::move(s).take_error();
+    return l;
+  };
   Result<Lin> wq = lin(".attn.wq");
   if (!wq) return std::move(wq).take_error();
   b.wq = std::move(wq).value();
@@ -372,10 +430,10 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   impl->txtmlp_norm = std::move(n0).value();
 
   for (std::uint32_t i = 0; i < 2; ++i) {
-    Result<TextFusionBlockW> b = read_text_fusion_block(file, strf("txtfusion.layerwise_blocks.%u", i));
+    Result<TextFusionBlockW> b = read_text_fusion_block(file, strf("txtfusion.layerwise_blocks.%u", i), adapters);
     if (!b) return std::move(b).take_error();
     impl->layerwise.push_back(std::move(b).value());
-    Result<TextFusionBlockW> r = read_text_fusion_block(file, strf("txtfusion.refiner_blocks.%u", i));
+    Result<TextFusionBlockW> r = read_text_fusion_block(file, strf("txtfusion.refiner_blocks.%u", i), adapters);
     if (!r) return std::move(r).take_error();
     impl->refiner.push_back(std::move(r).value());
   }

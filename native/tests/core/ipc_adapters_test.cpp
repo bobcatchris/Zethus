@@ -182,3 +182,13 @@ ZT_TEST(ipc_adapters, a_job_without_adapters_has_an_empty_account_and_a_descript
   ZT_CHECK(entry.find("modules") == nullptr);
   ZT_CHECK(echo.value().find("loras_applied")->as_array().empty());
 }
+
+ZT_TEST(ipc_adapters, krea2_adapter_layers_include_text_fusion_blocks_and_stay_sorted) {
+  const std::vector<std::string>& layers = dit2d_adapter_layers("krea2_turbo");
+  ZT_CHECK(std::is_sorted(layers.begin(), layers.end()));
+  ZT_CHECK(std::binary_search(layers.begin(), layers.end(), "blocks.0.attn.wq"));
+  ZT_CHECK(std::binary_search(layers.begin(), layers.end(), "txtfusion.layerwise_blocks.0.attn.gate"));
+  ZT_CHECK(std::binary_search(layers.begin(), layers.end(), "txtfusion.layerwise_blocks.1.mlp.down"));
+  ZT_CHECK(std::binary_search(layers.begin(), layers.end(), "txtfusion.refiner_blocks.0.attn.wq"));
+  ZT_CHECK(std::binary_search(layers.begin(), layers.end(), "txtfusion.refiner_blocks.1.mlp.up"));
+}

@@ -274,6 +274,11 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // ---- stage 2 is over. The DiT's device buffers, the adapters' LoRA mappings and the transformer mapping (every
   // page the block streaming touched) are given back before the VAE stage loads anything; the working-set trim comes
   // after the frees, where it has something to hand back.
+  std::vector<models::AdapterOutcome> adapter_outcomes;
+  if (stack) {
+    const auto outcomes = stack->outcomes();
+    adapter_outcomes.assign(outcomes.begin(), outcomes.end());
+  }
   krea_dit.reset();
   qwen_dit.reset();
   stack.reset();
@@ -339,6 +344,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";
+  outcome.adapters = std::move(adapter_outcomes);
   return outcome;
 }
 

@@ -4640,6 +4640,10 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   w.key("format").value(res.value().format);
   w.key("duration_ms").raw(json_number(rounded(res.value().duration_ms, 10.0)));
   w.key("vram_dedicated_peak_mb").raw(json_number(static_cast<double>(res.value().peak_memory_bytes) / (1024.0 * 1024.0)));
+  write_family_adapters(w, spec.loras, res.value().adapters);
+  w.key("features").begin_object();
+  write_loras_applied(w, spec.loras, res.value().adapters);
+  w.end_object();
   w.end_object();
   w.end_object();
 

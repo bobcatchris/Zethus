@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,9 @@ const std::vector<std::string>& ltx25_adapter_layers();
 
 // The Wan 2.2 model's layers an adapter can address, sorted (400 block linears and 7 global linears).
 const std::vector<std::string>& wan22_adapter_layers();
+
+// The native 2D DiT model's layers an adapter can address, sorted.
+const std::vector<std::string>& dit2d_adapter_layers(std::string_view family);
 
 // The descriptors of a job as the models layer takes them. The gateway resolves a name to its file and the core does not guess at the store, so
 // a descriptor with no path is refused.
@@ -52,10 +56,12 @@ Result<std::unique_ptr<StackAdapterProvider>> open_job_adapters(std::string_view
 // what became of it. `applied` is true when the adapter's factors rode beside the layers; an adapter of strength 0 is opened, judged and bound like
 // the others and contributes nothing, and says so.
 void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, const models::AdapterStack* stack);
+void write_family_adapters(json::Writer& w, const std::vector<LoraSpec>& loras, std::span<const models::AdapterOutcome> outcomes);
 
 // features.loras_applied: the gateway receipt's own type (the list of what the profile attached, {name, strength}), here the adapters whose factors
 // rode beside the layers. Empty without a stack.
 void write_loras_applied(json::Writer& w, const std::vector<LoraSpec>& loras, const models::AdapterStack* stack);
+void write_loras_applied(json::Writer& w, const std::vector<LoraSpec>& loras, std::span<const models::AdapterOutcome> outcomes);
 
 // How many of the stack's adapters rode beside the layers.
 std::size_t applied_adapters(const models::AdapterStack& stack) noexcept;

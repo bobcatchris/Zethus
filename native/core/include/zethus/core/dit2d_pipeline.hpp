@@ -57,6 +57,7 @@ struct PipelineOutcome {
   double duration_ms = 0.0;
   std::size_t peak_memory_bytes = 0;
   std::string format;
+  std::vector<models::AdapterOutcome> adapters;
 };
 
 using CancelFn = std::function<bool()>;
