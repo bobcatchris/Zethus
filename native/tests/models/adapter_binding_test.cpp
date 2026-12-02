@@ -423,3 +423,10 @@ ZT_TEST(adapter_binding, a_file_read_by_the_reader_binds_against_a_component_fil
   ZT_CHECK_EQ(binding.value().skipped, std::size_t{1});  // the text projection
   ZT_CHECK(check_adapter_binding(binding.value()).empty());
 }
+
+ZT_TEST(adapter_binding, ltx25_uncensored_ltx23_and_sulphur_share_the_ltx_adapter_naming) {
+  for (const char* family : {"ltx25_uncensored", "ltx23_distilled", "ltx23_uncensored", "sulphur"}) {
+    ZT_CHECK(adapter_naming_known(family));
+    ZT_CHECK_EQ(std::string(adapter_component(family)), "transformer");
+  }
+}

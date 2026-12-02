@@ -159,7 +159,7 @@
       "mode": "native",
       "accepts": {
         "kind": "two_stage",
-        "adapters": false
+        "adapters": true
       },
       "qualification": "e2e_verified",
       "max_stage2_tokens": 6656,

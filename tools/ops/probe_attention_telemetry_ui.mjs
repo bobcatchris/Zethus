@@ -1792,7 +1792,7 @@ check("hybrid + ltx25_distilled takes it too (the transformer is on the core)", 
 check("the alias answers the same", lib.routeRefusesLoras(hybrid, "ltx2_5_distilled") === false);
 check("native + h3_fl2va still refuses", lib.routeRefusesLoras(native, "h3_fl2va") === true);
 check("hybrid + h3_fasth3_omni still refuses", lib.routeRefusesLoras(hybrid, "h3_fasth3_omni") === true);
-check("ltx25_uncensored refuses (its naming is not ported)", lib.routeRefusesLoras(native, "ltx25_uncensored") === true);
+check("ltx25_uncensored takes the stack (shares LTX naming)", lib.routeRefusesLoras(native, "ltx25_uncensored") === false);
 check("a family the caller did not name is refused, not waved through", lib.routeRefusesLoras(native) === true && lib.routeRefusesLoras(native, null) === true);
 check("the legacy worker takes them on every family", lib.routeRefusesLoras(legacy, "h3_fl2va") === false && lib.routeRefusesLoras(legacy, "ltx25_distilled") === false);
 check("a route the gateway did not publish makes no claim", lib.routeRefusesLoras(null, "h3_fl2va") === false);
