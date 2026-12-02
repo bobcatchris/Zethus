@@ -455,10 +455,13 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   }
   const std::uint64_t after_b0 = context.allocation_stats().live_bytes;
   const std::uint64_t per_block = after_b0 > before_b0 ? (after_b0 - before_b0) : 0;
+  // Each DitBlock also allocates persistent activation/attention scratch on first run (~1x weight size).
+  const std::uint64_t per_block_total = per_block * 2;
   impl->resident.push_back(std::make_unique<DitBlock>(std::move(b).value()));
   impl->loaded_block = 0;
-  for (std::uint32_t i = 1; i < block_count && resident_budget_bytes > 0 && per_block > 0; ++i) {
-    if (context.allocation_stats().live_bytes + per_block > resident_budget_bytes) break;
+  for (std::uint32_t i = 1; i < block_count && resident_budget_bytes > 0 && per_block_total > 0; ++i) {
+    const std::uint64_t projected = static_cast<std::uint64_t>(impl->resident.size() + 1) * per_block_total;
+    if (before_b0 + projected > resident_budget_bytes) break;
     Result<DitBlock> bi = krea2_turbo_block(context, file, i, DType::F32);
     if (!bi) return std::move(bi).take_error();
     if (adapters != nullptr) {
