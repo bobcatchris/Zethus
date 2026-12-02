@@ -98,7 +98,7 @@ ZT_TEST(ipc_adapters, a_descriptor_without_a_file_and_a_layer_the_model_lacks_ea
   ZT_CHECK_ERR_MSG(beyond, Errc::Unsupported, "does not apply adapters to");
 
   // a family whose adapter naming is not ported
-  ZT_CHECK_ERR_MSG(open_job_adapters("no_such_family", family_root(), {adapter("one.safetensors", 1.0, adapter_one())}, nullptr), Errc::InvalidArgument, "no_such_family");
+  ZT_CHECK_ERR_MSG(open_job_adapters("no_such_family", family_root(), {adapter("one.safetensors", 1.0, adapter_one())}, nullptr), Errc::Unsupported, "not ported yet");
 
   // no adapters at all is an empty stack
   Result<std::unique_ptr<StackAdapterProvider>> none = open_job_adapters(kFamily, family_root(), {}, nullptr);

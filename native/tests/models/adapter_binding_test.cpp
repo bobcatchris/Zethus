@@ -306,7 +306,7 @@ ZT_TEST(adapter_binding, a_family_whose_naming_is_not_ported_says_so) {
   ZT_CHECK(adapter_naming_known("ltx25_distilled"));
   ZT_CHECK(adapter_naming_known("ltx2_5_distilled"));
   ZT_CHECK(adapter_naming_known("wan22"));
-  ZT_CHECK(!adapter_naming_known("h3_fl2va"));
+  ZT_CHECK(!adapter_naming_known("no_such_family"));
 }
 
 ZT_TEST(adapter_binding, wan22_adapter_naming_maps_diffusers_and_kohya_and_skips_incompatible_layers) {
