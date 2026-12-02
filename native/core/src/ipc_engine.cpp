@@ -4137,15 +4137,18 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
     fail("the wan22 route runs Profile 4 only");
     return;
   }
-  if (applied.resident_budget_mb != 0) {
-    fail("the wan22 route does not apply a resident bank budget yet");
-    return;
-  }
+  // A resident block-bank budget is not refused: it was, and that failed every WAN job that came through the Studio,
+  // because the gateway sends its flat budget before every native job. This route has no bank - its transformer
+  // streams its blocks - so the budget is received, not applied, and the log and the receipt say so.
 
   const GenerateSpec& spec = job->spec;
   const auto begun = Clock::now();
   const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
   const auto note = [this](const std::string& line) { if (config_.log) config_.log(line); };
+  if (applied.resident_budget_mb != 0) {
+    note(strf("job %s: a resident budget of %u MB was sent and not applied; the wan22 route streams its blocks",
+              job->id.c_str(), applied.resident_budget_mb));
+  }
 
   const models::Manifest* manifest = nullptr;
   for (const models::Manifest& m : config_.manifests)
@@ -4496,6 +4499,9 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
   w.key("features").begin_object();
   write_loras_applied(w, spec.loras, adapters ? &adapters->stack() : nullptr);
+  // No bank on this route: what the gateway sent is named here, so no reader takes it for a resident bank.
+  w.key("resident_budget_mb").raw(json_number(static_cast<double>(applied.resident_budget_mb)));
+  w.key("bank_kept").value(false);
   w.end_object();
   w.end_object();
   w.end_object();

@@ -1592,24 +1592,38 @@ ZT_TEST(ipc_engine, wan22_defaults_and_guidance_do_not_use_the_distilled_two_sta
   }
 }
 
-ZT_TEST(ipc_engine, wan22_refuses_unimplemented_settings_instead_of_ignoring_them) {
+// A profile this route does not run is refused, never ignored. A resident block-bank budget is not: the gateway sends one before
+// every native job (its flat figure for a family with no demand curve), and refusing it failed every WAN job that came through the
+// Studio (2026-12-02, live). The route has no bank - its transformer streams its blocks - so the budget is received and not applied,
+// the receipt says so (features.resident_budget_mb, bank_kept false) and the job runs.
+ZT_TEST(ipc_engine, wan22_refuses_a_profile_it_does_not_run_and_streams_under_a_bank_budget) {
   Fixture f(wan22_config());
-  const auto profile = f.engine.queue_settings(SettingsRequest{1, {}, 0});
-  const auto first = run_to_release(f, "wan22-profile", wan22_spec());
-  const auto bank = f.engine.queue_settings(SettingsRequest{4, {}, 1024});
-  const auto second = run_to_release(f, "wan22-bank", wan22_spec());
-  ZT_REQUIRE_OK(profile);
-  ZT_REQUIRE_OK(bank);
+  ZT_REQUIRE_OK(f.engine.queue_settings(SettingsRequest{1, {}, 0}));
+  const auto wrong_profile = run_to_release(f, "wan22-profile", wan22_spec());
+  ZT_REQUIRE_OK(f.engine.queue_settings(SettingsRequest{4, {}, 1024}));
+  const auto with_budget = run_to_release(f, "wan22-bank", wan22_spec());
+
   const std::vector<std::string> expected{"job_started", "job_failed", "job_released"};
-  ZT_CHECK_EQ(first, expected);
-  ZT_CHECK_EQ(second, expected);
-  for (const auto& item : {std::pair{"wan22-profile", "Profile 4"}, std::pair{"wan22-bank", "resident bank budget"}}) {
-    const auto failed = f.sink.find("job_failed", item.first);
-    ZT_REQUIRE(failed.has_value());
-    const JobOutcome* body = outcome_body(*failed);
-    ZT_REQUIRE(body != nullptr);
-    ZT_CHECK(contains(body->error, item.second));
-  }
+  ZT_CHECK_EQ(wrong_profile, expected);
+  ZT_CHECK_EQ(with_budget, expected);
+  const auto refused = f.sink.find("job_failed", "wan22-profile");
+  ZT_REQUIRE(refused.has_value());
+  const JobOutcome* body = outcome_body(*refused);
+  ZT_REQUIRE(body != nullptr);
+  ZT_CHECK(contains(body->error, "Profile 4"));
+
+  // The budgeted job was not refused for its budget: it got as far as the checkpoint check, the same as a job with none, and the
+  // budget it was sent rides in its job_started.
+  const auto reached = f.sink.find("job_failed", "wan22-bank");
+  ZT_REQUIRE(reached.has_value());
+  const JobOutcome* budgeted = outcome_body(*reached);
+  ZT_REQUIRE(budgeted != nullptr);
+  ZT_CHECK(contains(budgeted->error, "checkpoint files (high, low, text_encoder) were not all found"));
+  const json::Value started = outcome_of(f.sink, "job_started", "wan22-bank");
+  const json::Value* budget = zt::rig::at_path(started, {"settings_applied", "resident_budget_mb"});
+  ZT_REQUIRE(budget != nullptr && budget->is_number());
+  ZT_CHECK_EQ(budget->as_number().u64, 1024u);
+  ZT_CHECK(!f.engine.busy());
 }
 
 ZT_TEST(ipc_engine, wan22_refuses_missing_inputs_invalid_geometry_and_unimplemented_controls_before_start) {
