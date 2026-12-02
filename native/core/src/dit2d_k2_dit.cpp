@@ -583,8 +583,10 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
-  const bool all_resident = im.resident_count == im.block_total;
-  const std::uint32_t pinned_count = all_resident ? im.block_total : (im.resident_count > 1 ? im.resident_count - 1 : 0);
+  const bool resident_active = im.block->resident_ready();
+  const bool all_resident = resident_active && im.resident_count == im.block_total;
+  const std::uint32_t pinned_count =
+      all_resident ? im.block_total : (resident_active && im.resident_count > 1 ? im.resident_count - 1 : 0);
   for (std::size_t i = 0; i < im.block_total; ++i) {
     const std::uint32_t idx = static_cast<std::uint32_t>(i);
     if (idx < pinned_count) {
@@ -593,7 +595,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
         if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
       }
     } else {
-      if (im.resident_count > 1) {
+      if (resident_active && im.resident_count > 1) {
         if (Status s = im.block->use_resident(im.resident_count - 1); !s.ok()) return std::move(s).take_error();
       }
       if (idx != im.loaded_block) {
