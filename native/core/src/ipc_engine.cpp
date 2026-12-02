@@ -1513,6 +1513,9 @@ void JobEngine::run_upscale(const std::shared_ptr<Job>& job, UpscaleSpec spec) {
       std::lock_guard<std::mutex> lock(mutex_);
       active_.reset();
       idle_cv_.notify_all();
+#if defined(_WIN32)
+      ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
     }
   };
   const auto finish = [&](Event terminal) {
@@ -1577,11 +1580,22 @@ void JobEngine::run_upscale(const std::shared_ptr<Job>& job, UpscaleSpec spec) {
       return;
     }
 
-    Result<core::upscale::MosrModel> model = core::upscale::MosrModel::load(*ctx, weights);
-    if (!model) {
-      fail("failed to load MoSR upscaler: " + model.error().message);
-      return;
+    std::optional<core::upscale::MosrModel> model;
+    {
+      Result<core::upscale::MosrModel> loaded = core::upscale::MosrModel::load(*ctx, weights);
+      if (!loaded) {
+        fail("failed to load MoSR upscaler: " + loaded.error().message);
+        return;
+      }
+      model.emplace(std::move(loaded).value());
     }
+    // The inference is the only stage that needs the model or the context. Both go as soon as it is done - before
+    // the PNG is encoded or the video is muxed, and before the slot is released - so release_slot's trim finds them
+    // gone (Z-819: one stage's memory at a time).
+    const auto release_device = [&] {
+      model.reset();
+      (void)ctx.value().destroy();
+    };
 
     const double requested_scale = spec.scale > 0.0 ? spec.scale : static_cast<double>(core::upscale::kMosrScale);
     std::vector<std::uint8_t> src_bytes;
@@ -1675,10 +1689,19 @@ void JobEngine::run_upscale(const std::shared_ptr<Job>& job, UpscaleSpec spec) {
     result_w.key("mode").value("fast4x");
 
     if (is_still) {
-      Result<core::upscale::MosrModel::StillOutcome> out =
-          model->upscale_still_bytes(*ctx, src_bytes, requested_scale, cancel_fn, on_progress);
+      Result<core::upscale::MosrModel::StillUpscaled> up = model->upscale_still(*ctx, src_bytes, cancel_fn, on_progress);
+      release_device();
+      if (!up) {
+        if (up.error().code == Errc::Cancelled || cancel_fn()) {
+          finish_cancelled(job->cancel_at);
+        } else {
+          fail("upscale failed: " + up.error().message);
+        }
+        return;
+      }
+      Result<core::upscale::MosrModel::StillOutcome> out = core::upscale::mosr_encode_still(*up, requested_scale);
       if (!out) {
-        if (out.error().code == Errc::Cancelled || cancel_fn()) {
+        if (cancel_fn()) {
           finish_cancelled(job->cancel_at);
         } else {
           fail("upscale failed: " + out.error().message);
@@ -1704,10 +1727,21 @@ void JobEngine::run_upscale(const std::shared_ptr<Job>& job, UpscaleSpec spec) {
       const std::string use_codec = (spec.format == "prores") ? "prores" : "h264";
       const std::string ext = (use_codec == "prores") ? ".mov" : ".mp4";
       const std::filesystem::path out_file = config_.output_dir / "videos" / (job->id + ext);
-      Result<core::upscale::MosrModel::VideoOutcome> out = model->upscale_video_file(
+      Result<core::upscale::MosrModel::VideoFrames> frames = model->upscale_video_frames(
           *ctx, video_in, out_file, config_.ffmpeg, requested_scale, spec.fps, use_codec, cancel_fn, on_progress);
+      release_device();
+      if (!frames) {
+        if (frames.error().code == Errc::Cancelled || cancel_fn()) {
+          finish_cancelled(job->cancel_at);
+        } else {
+          fail("upscale failed: " + frames.error().message);
+        }
+        return;
+      }
+      Result<core::upscale::MosrModel::VideoOutcome> out = core::upscale::mosr_encode_video(
+          std::move(frames).value(), video_in, out_file, config_.ffmpeg, cancel_fn);
       if (!out) {
-        if (out.error().code == Errc::Cancelled || cancel_fn()) {
+        if (cancel_fn()) {
           finish_cancelled(job->cancel_at);
         } else {
           fail("upscale failed: " + out.error().message);
@@ -1751,6 +1785,9 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       std::lock_guard<std::mutex> lock(mutex_);
       active_.reset();
       idle_cv_.notify_all();
+#if defined(_WIN32)
+      ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
     }
   };
 
@@ -1848,6 +1885,11 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
 
     auto enhance_res = qwen->enhance_prompt(spec.prompt, spec.mode, spec.family, spec.generation_kind, spec.seed, on_progress, cancel_fn);
     host::op_profile_flush();  // the whole job now: load + every token's host<->device round trips
+    // The engine is this job's whole weight - GBs on the card and the mapped checkpoint under it - and the text is
+    // out. It and its context go before the reply is built and published, so release_slot's trim finds them gone
+    // (Z-819: one stage's memory at a time).
+    qwen.reset();
+    (void)enhance_context.value().destroy();
     if (!enhance_res) {
       if (cancel_fn()) {
         finish_cancelled(job->cancel_at);
@@ -1973,7 +2015,24 @@ bool JobEngine::closed() const {
 
 // ------------------------------------------------------------------------------------------------ run
 
+namespace {
+
+// The heaviest objects of a job are the handler's own locals: a pipeline runner and the mapped checkpoints under it,
+// the context, the adapters. They are destroyed when the handler returns, which is after finish() ran release_slot and
+// its trim - that trim never saw them. Declared first in run(), this is destroyed last, once every one of them is gone
+// (Z-819: the trim after the frees, or it frees nothing).
+struct TrimWorkingSetOnExit {
+  ~TrimWorkingSetOnExit() {
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+  }
+};
+
+}  // namespace
+
 void JobEngine::run(const std::shared_ptr<Job>& job) {
+  TrimWorkingSetOnExit trim_on_exit;
   const auto begun = Clock::now();
   // A throw inside a job ends the JOB, not the process (Z-810). This function is the body of the job's thread (submit starts it), and an exception that left it would be std::terminate: no
   // job_failed, no job_released, and the gateway would see both channels close. Everything from the setup lines to the last statement runs inside the try below (left at its own indent, so that the

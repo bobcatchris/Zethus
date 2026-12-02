@@ -20,6 +20,10 @@
 #include "zethus/runtime/float_convert.hpp"
 #include "zt_test.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 using namespace zethus;
 namespace wan = zethus::models::wan22;
 namespace pipe = zethus::wan22;
@@ -695,4 +699,66 @@ ZT_TEST(wan22_pipeline, a_cancel_before_the_denoise_ends_cancelled) {
   };
   auto result = runner->run(job, callbacks);
   ZT_CHECK_ERR(result, Errc::Cancelled);
+}
+
+#if defined(_WIN32)
+namespace {
+
+// A checkpoint is mapped for as long as a writer cannot open it: the core maps with FILE_SHARE_READ alone.
+bool a_writer_can_open(const std::filesystem::path& path) {
+  const HANDLE handle = ::CreateFileW(path.c_str(), GENERIC_WRITE,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (handle == INVALID_HANDLE_VALUE) return false;
+  ::CloseHandle(handle);
+  return true;
+}
+
+}  // namespace
+#endif
+
+// Z-819: one stage's checkpoints in host RAM at a time. When a stage is announced nothing is mapped - each stage
+// opens what it reads and closes it before the next is announced - and the denoise holds its two experts and
+// nothing else while it runs. (The old runner opened all four at construction and kept them to the end of the job.)
+ZT_TEST(wan22_pipeline, each_stage_maps_only_its_own_checkpoints_and_unmaps_before_the_next) {
+#if defined(_WIN32)
+  if (!ffmpeg_available()) ZT_SKIP("ffmpeg is not on this machine");
+  auto ctx = context();
+  auto cp = make_checkpoints("wan22_pipe_unmap");
+  auto runner = pipe::Wan22PipelineRunner::from_checkpoints(ctx, cp.files, {}, cp.config);
+  ZT_REQUIRE_OK(runner);
+
+  const std::vector<std::pair<const char*, std::filesystem::path>> checkpoints{
+      {"text_encoder", cp.files.text_encoder}, {"vae", cp.files.vae},
+      {"high_expert", cp.files.high_expert}, {"low_expert", cp.files.low_expert}};
+  const auto still_mapped = [&] {
+    std::string held;
+    for (const auto& [name, path] : checkpoints) {
+      if (a_writer_can_open(path)) continue;
+      if (!held.empty()) held += ",";
+      held += name;
+    }
+    return held;
+  };
+
+  auto job = tiny_job("wan22_pipe_unmap");
+  std::string announced_with_a_mapping;  // "phase:what was mapped" for every stage that began with one still held
+  std::string denoise_steps_holding_more;  // what a denoise step held beyond its two experts
+  pipe::PipelineCallbacks callbacks;
+  callbacks.phase = [&](const char* name) {
+    if (const std::string held = still_mapped(); !held.empty()) announced_with_a_mapping += std::string(name) + ":" + held + " ";
+  };
+  callbacks.step = [&](std::uint32_t, std::uint32_t, double) {
+    if (const std::string held = still_mapped(); held != "high_expert,low_expert") denoise_steps_holding_more += held + " ";
+  };
+  auto result = runner->run(job, callbacks);
+  ZT_REQUIRE_OK(result);
+  ZT_CHECK_EQ(announced_with_a_mapping, std::string());
+  ZT_CHECK_EQ(denoise_steps_holding_more, std::string());
+  ZT_CHECK_EQ(still_mapped(), std::string());
+  std::error_code ec;
+  std::filesystem::remove(job.output_file, ec);
+#else
+  ZT_SKIP("the mapping probe reads a Windows sharing rule");
+#endif
 }

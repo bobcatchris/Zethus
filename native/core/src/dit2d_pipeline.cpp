@@ -26,6 +26,10 @@
 #include "zethus/media/image.hpp"
 #include "zethus/runtime/strutil.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 namespace zethus::core::dit2d {
 namespace {
 
@@ -109,11 +113,10 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (!plugin) return std::move(plugin).take_error();
   Result<host::Context> ctx = plugin.value().create_context(0);
   if (!ctx) return std::move(ctx).take_error();
-  Result<SafetensorsFile> file = SafetensorsFile::open(files_.transformer);
-  if (!file) return std::move(file).take_error();
 
-  // The text stage is either staged states, or the job's token ids through the native Qwen3-VL
-  // encoder. There is no third route: without one of them the job is refused, never fabricated.
+  // ---- stage 1: the text states. Either staged states, or the job's token ids through the native Qwen3-VL
+  // encoder. There is no third route: without one of them the job is refused, never fabricated. No checkpoint of the
+  // denoise stage is opened until they exist (Z-819): one stage's pages in host RAM at a time.
   std::vector<float> text = job.text_hidden;
   std::uint32_t text_tokens = job.text_tokens;
   if (text.empty()) {
@@ -203,6 +206,21 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   const std::uint32_t gh = plan_res->height / 16, gw = plan_res->width / 16;
   if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
   const std::size_t tokens = static_cast<std::size_t>(gh) * gw;
+  if (files_.vae.empty()) {
+    return make_error(Errc::Unsupported, "dit2d: no VAE checkpoint configured; refusing to fabricate an image");
+  }
+
+  // The text stage is over: the encoder gave the card back on its way out and its checkpoint is unmapped. The pages
+  // it read go back to the OS here, before the denoise stage opens its own mapping.
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+
+  // ---- stage 2: denoise. The transformer mapping, the adapters and the DiT live from here to the release after the
+  // ladder. The DiT streams one block at a time and reads the mapping and the adapters through raw pointers, so it
+  // is the first to go.
+  Result<SafetensorsFile> file = SafetensorsFile::open(files_.transformer);
+  if (!file) return std::move(file).take_error();
   std::optional<models::AdapterStack> stack;
   if (!job.adapters.empty()) {
     Result<models::AdapterStack> opened = models::AdapterStack::open(spec_.id, files_.checkpoint_root, job.adapters);
@@ -221,13 +239,6 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (!made) return std::move(made).take_error();
     qwen_dit.emplace(std::move(made).value());
   }
-  if (files_.vae.empty()) {
-    return make_error(Errc::Unsupported, "dit2d: no VAE checkpoint configured; refusing to fabricate an image");
-  }
-  Result<SafetensorsFile> vae_file = SafetensorsFile::open(files_.vae);
-  if (!vae_file) return std::move(vae_file).take_error();
-  Result<QwenVaeDecoder> vae = QwenVaeDecoder::create(ctx.value(), vae_file.value(), gh, gw);
-  if (!vae) return std::move(vae).take_error();
 
   emit_vram(ctx.value());
   Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
@@ -259,10 +270,52 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     emit_vram(ctx.value());
   }
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
+
+  // ---- stage 2 is over. The DiT's device buffers, the adapters' LoRA mappings and the transformer mapping (every
+  // page the block streaming touched) are given back before the VAE stage loads anything; the working-set trim comes
+  // after the frees, where it has something to hand back.
+  krea_dit.reset();
+  qwen_dit.reset();
+  stack.reset();
+  file.value().close();
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+  emit_vram(ctx.value());
+
+  // ---- stage 3: decode. The VAE mapping and its decoder live to the release below; nothing of the denoise stage
+  // is left beside them.
+  std::optional<SafetensorsFile> vae_file;
+  {
+    Result<SafetensorsFile> opened = SafetensorsFile::open(files_.vae);
+    if (!opened) return std::move(opened).take_error();
+    vae_file.emplace(std::move(opened).value());
+  }
+  std::optional<QwenVaeDecoder> vae;
+  {
+    Result<QwenVaeDecoder> made = QwenVaeDecoder::create(ctx.value(), vae_file.value(), gh, gw);
+    if (!made) return std::move(made).take_error();
+    vae.emplace(std::move(made).value());
+  }
   emit_phase("vae_decode");
+  emit_vram(ctx.value());
   Result<wan22::VaeTensor> rgb = vae.value().decode(latent.value());
   if (!rgb) return std::move(rgb).take_error();
   emit_vram(ctx.value());
+
+  // The peak is read before the context goes: with the stages taking turns it is the larger stage alone, not the two
+  // of them together. The VAE stage's release hands the card back before the export runs, which is host only; what
+  // the plugin answers to the destruction has nobody left to tell (the image is already decoded).
+  const std::size_t peak_bytes = ctx.value().allocation_stats().peak_live_bytes;
+  vae.reset();
+  vae_file.reset();
+  emit_vram(ctx.value());
+  (void)ctx.value().destroy();
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+
+  // ---- export: host only, with the card given back.
   emit_phase("export");
   Result<media::RgbaImage> img = to_image(rgb.value(), plan_res->width, plan_res->height);
   if (!img) return std::move(img).take_error();
@@ -284,7 +337,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.served_height = plan_res->height;
   outcome.steps_executed = total_steps;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
-  outcome.peak_memory_bytes = ctx.value().allocation_stats().peak_live_bytes;
+  outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";
   return outcome;
 }

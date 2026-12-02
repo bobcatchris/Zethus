@@ -259,3 +259,152 @@ ZT_TEST(dit2d_pipeline, callbacks_report_phases_steps_and_vram) {
   ZT_CHECK_EQ(steps, (std::vector<std::uint32_t>{1u, 2u}));
   ZT_CHECK(!vrams.empty());
 }
+
+// Z-819: the stages load in order and each one is gone before the next allocates. The text stage is first: with token
+// ids and a checkpoint that is not there, the refusal is the encoder's own - the transformer mapping is not opened
+// until the text states exist. (The old run mapped the transformer before encoding a single token.)
+ZT_TEST(dit2d_pipeline, the_text_stage_runs_before_the_transformer_is_mapped) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_turbo");
+  ZT_REQUIRE(spec != nullptr);
+  core::dit2d::PipelineFiles files;
+  files.transformer = zt::scratch_dir() / "dit2d_missing_transformer.safetensors";
+  files.text_encoder = zt::scratch_dir() / "dit2d_missing_text_encoder.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_turbo";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.token_ids = {1, 2, 3};
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+  ZT_REQUIRE(!res);
+  ZT_CHECK(res.error().message.find("dit2d_missing_text_encoder") != std::string::npos);
+  ZT_CHECK(res.error().message.find("dit2d_missing_transformer") == std::string::npos);
+}
+
+// The VAE stage waits for the denoise stage: with a VAE checkpoint that is not there, every denoise step has run and
+// been reported before the refusal, and no decode was announced. (The old run built the VAE decoder before step 1.)
+ZT_TEST(dit2d_pipeline, the_vae_stage_opens_its_checkpoint_only_after_denoise) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = zt::scratch_dir() / "dit2d_missing_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+
+  std::vector<std::string> phases;
+  std::vector<std::uint32_t> steps;
+  core::dit2d::PipelineCallbacks cb;
+  cb.phase = [&](const char* name) { phases.emplace_back(name); };
+  cb.step = [&](std::uint32_t step, std::uint32_t /*total*/, double /*step_s*/) { steps.push_back(step); };
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, nullptr, cb);
+  ZT_REQUIRE(!res);
+  ZT_CHECK(res.error().message.find("dit2d_missing_vae") != std::string::npos);
+  ZT_CHECK_EQ(steps, (std::vector<std::uint32_t>{1u, 2u}));
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "denoise") != phases.end());
+  ZT_CHECK(std::find(phases.begin(), phases.end(), "vae_decode") == phases.end());
+}
+
+// Each stage gives its memory back before the next one allocates. The mock device keeps real books, so the readings
+// are the buffers themselves: the reading published between the last denoise step and the decode is below the one the
+// denoise stage started from (the DiT is gone), the decode starts with the VAE up, and the job's peak never held the
+// denoise stage's weights and the VAE's together.
+ZT_TEST(dit2d_pipeline, each_stage_gives_its_memory_back_before_the_next_one_allocates) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 5;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+
+  struct Event {
+    enum class Kind { phase, step, vram } kind;
+    std::string phase;
+    double mb = 0.0;
+  };
+  std::vector<Event> events;
+  core::dit2d::PipelineCallbacks cb;
+  cb.phase = [&](const char* name) { events.push_back({Event::Kind::phase, name, 0.0}); };
+  cb.step = [&](std::uint32_t, std::uint32_t, double) { events.push_back({Event::Kind::step, std::string(), 0.0}); };
+  cb.vram = [&](double mb) { events.push_back({Event::Kind::vram, std::string(), mb}); };
+
+  const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, nullptr, cb);
+  ZT_REQUIRE_OK(res);
+
+  const auto phase_at = [&](const char* name) {
+    std::size_t found = events.size();
+    for (std::size_t i = 0; i < events.size(); ++i) {
+      if (events[i].kind == Event::Kind::phase && events[i].phase == name) return i;
+    }
+    return found;
+  };
+  const auto last_step_at = [&] {
+    std::size_t found = events.size();
+    for (std::size_t i = 0; i < events.size(); ++i) {
+      if (events[i].kind == Event::Kind::step) found = i;
+    }
+    return found;
+  };
+  const auto readings_between = [&](std::size_t from, std::size_t to) {
+    std::vector<double> out;
+    for (std::size_t i = from; i < to; ++i) {
+      if (events[i].kind == Event::Kind::vram) out.push_back(events[i].mb);
+    }
+    return out;
+  };
+
+  const std::size_t denoise_at = phase_at("denoise");
+  const std::size_t done_at = last_step_at();
+  const std::size_t decode_at = phase_at("vae_decode");
+  ZT_CHECK(denoise_at < events.size());
+  ZT_CHECK(done_at < events.size());
+  ZT_CHECK(decode_at < events.size());
+  ZT_CHECK(done_at < decode_at);
+  if (done_at >= decode_at || denoise_at >= done_at) return;
+
+  const std::vector<double> before_denoise = readings_between(0, denoise_at);
+  const std::vector<double> between_stages = readings_between(done_at + 1, decode_at);
+  const std::vector<double> at_decode = readings_between(decode_at + 1, events.size());
+  ZT_CHECK(!before_denoise.empty());  // the denoise stage announces its weights before its first step
+  ZT_CHECK(!between_stages.empty());  // and a reading is published once it has let go
+  ZT_CHECK(!at_decode.empty());
+  if (before_denoise.empty() || between_stages.empty() || at_decode.empty()) return;
+
+  const double denoise_resident = before_denoise.back();
+  const double released = between_stages.back();
+  const double vae_resident = at_decode.front();
+  ZT_CHECK(denoise_resident > 0.0);
+  ZT_CHECK(released < denoise_resident);
+  ZT_CHECK(vae_resident > released);
+  const double both_together_mb = denoise_resident + vae_resident;
+  ZT_CHECK(static_cast<double>(res->peak_memory_bytes) / (1024.0 * 1024.0) < both_together_mb);
+}

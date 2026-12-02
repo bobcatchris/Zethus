@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -282,4 +283,124 @@ ZT_TEST(mosr_upscaler, video_file_upscale_scales_and_keeps_fps_on_mock_backend) 
   ZT_CHECK(std::filesystem::is_regular_file(mp4_out));
   ZT_CHECK(res->file_size_bytes > 512u);
   ZT_CHECK(res->credit.find("4xNomos2_hq_mosr") != std::string::npos);
+}
+
+// Z-819: the still path is two halves. upscale_still is the device half - the decode and the 4x MoSR, nothing else -
+// and mosr_encode_still is the host half, which needs neither the model nor the context: both are released between
+// them here, and the answer is the one-call path's, byte for byte.
+ZT_TEST(mosr_upscaler, still_is_a_device_half_then_a_host_encode) {
+  auto plugin = host::Plugin::load(host::plugin_path(std::filesystem::path(ZETHUS_BIN_DIR), "mock"));
+  ZT_REQUIRE_OK(plugin);
+  auto ctx = plugin->create_context(0);
+  ZT_REQUIRE_OK(ctx);
+
+  const std::filesystem::path st_path = zt::scratch_dir() / "synth_mosr_still_split.safetensors";
+  zt::write_file(st_path, build_synthetic_mosr_safetensors());
+
+  media::RgbaImage src;
+  src.width = 6;
+  src.height = 4;
+  src.pixels.assign(6 * 4 * 4, 255);
+  for (std::size_t i = 0; i < src.pixels.size(); i += 4) {
+    src.pixels[i + 0] = static_cast<std::uint8_t>(i);
+    src.pixels[i + 1] = static_cast<std::uint8_t>(255 - (i % 256));
+  }
+  auto png_in = media::encode_png(src, false);
+  ZT_REQUIRE_OK(png_in);
+
+  // the one-call path, for the answer
+  std::vector<std::uint8_t> reference;
+  {
+    auto model = MosrModel::load(*ctx, st_path);
+    ZT_REQUIRE_OK(model);
+    auto out = model->upscale_still_bytes(*ctx, *png_in, 2.0);
+    ZT_REQUIRE_OK(out);
+    reference = std::move(out).value().png_bytes;
+  }
+
+  // the device half; then the model and the context are gone before the host half runs
+  std::optional<MosrModel::StillUpscaled> up;
+  {
+    auto model = MosrModel::load(*ctx, st_path);
+    ZT_REQUIRE_OK(model);
+    auto made = model->upscale_still(*ctx, *png_in);
+    ZT_REQUIRE_OK(made);
+    up.emplace(std::move(made).value());
+  }
+  ZT_REQUIRE(up.has_value());
+  ZT_CHECK_EQ(up->width, 6);
+  ZT_CHECK_EQ(up->height, 4);
+  ZT_CHECK_EQ(up->big_rgb.size(), static_cast<std::size_t>(6 * 4) * (4 * 4) * 3);
+  ZT_CHECK(!up->keep_alpha);
+  ZT_CHECK_OK(ctx->destroy());
+
+  auto out = mosr_encode_still(*up, 2.0);
+  ZT_REQUIRE_OK(out);
+  ZT_CHECK_EQ(out->width, 12);
+  ZT_CHECK_EQ(out->height, 8);
+  ZT_CHECK_EQ(out->png_bytes.size(), reference.size());
+  ZT_CHECK(out->png_bytes == reference);
+}
+
+// Z-819: the video path is two halves as well. upscale_video_frames is the frame loop, the only stage that needs the
+// model; mosr_encode_video is the mux. What passes between them owns its scratch directory and removes it when it
+// dies, so the extracted frames are gone whether the encode runs or not.
+ZT_TEST(mosr_upscaler, video_is_a_frame_loop_then_a_mux_and_the_scratch_is_owned) {
+  auto plugin = host::Plugin::load(host::plugin_path(std::filesystem::path(ZETHUS_BIN_DIR), "mock"));
+  ZT_REQUIRE_OK(plugin);
+  auto ctx = plugin->create_context(0);
+  ZT_REQUIRE_OK(ctx);
+
+  const std::filesystem::path st_path = zt::scratch_dir() / "synth_mosr_vid_split.safetensors";
+  zt::write_file(st_path, build_synthetic_mosr_safetensors());
+
+  const std::filesystem::path raw_in = zt::scratch_dir() / "tiny_split_in.rgb24";
+  const std::filesystem::path mp4_in = zt::scratch_dir() / "tiny_split_in.mp4";
+  const std::filesystem::path mp4_out = zt::scratch_dir() / "tiny_split_out.mp4";
+  std::filesystem::remove(mp4_in);
+  std::filesystem::remove(mp4_out);
+  std::vector<std::uint8_t> raw(3 * 16 * 12 * 3, 96);
+  zt::write_file(raw_in, raw);
+  Status made = ltx25::run_mux_program(
+      "ffmpeg", {"-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "16x12", "-r", "12", "-i", raw_in.string(),
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", mp4_in.string()});
+  if (!made.ok()) ZT_SKIP("ffmpeg not available to synthesize tiny clip");
+
+  // dropped without an encode: the scratch goes with it
+  std::filesystem::path scratch;
+  {
+    auto model = MosrModel::load(*ctx, st_path);
+    ZT_REQUIRE_OK(model);
+    auto frames = model->upscale_video_frames(*ctx, mp4_in, mp4_out, "ffmpeg", 2.0, 12.0, "h264");
+    ZT_REQUIRE_OK(frames);
+    scratch = frames->scratch_dir;
+    ZT_CHECK_EQ(frames->frames, 3);
+    ZT_CHECK(std::filesystem::is_regular_file(frames->raw_path));
+  }
+  ZT_CHECK(!scratch.empty());
+  ZT_CHECK(!std::filesystem::exists(scratch));
+
+  // handed on: the scratch moves with it, the model and the context are gone before the mux, and the scratch is
+  // removed once the mux is done
+  std::optional<MosrModel::VideoFrames> held;
+  {
+    auto model = MosrModel::load(*ctx, st_path);
+    ZT_REQUIRE_OK(model);
+    auto frames = model->upscale_video_frames(*ctx, mp4_in, mp4_out, "ffmpeg", 2.0, 12.0, "h264");
+    ZT_REQUIRE_OK(frames);
+    scratch = frames->scratch_dir;
+    held.emplace(std::move(frames).value());
+  }
+  ZT_REQUIRE(held.has_value());
+  ZT_CHECK(std::filesystem::is_regular_file(scratch / "frames.rgb24"));
+  ZT_CHECK_OK(ctx->destroy());
+
+  auto res = mosr_encode_video(std::move(held).value(), mp4_in, mp4_out, "ffmpeg");
+  ZT_REQUIRE_OK(res);
+  ZT_CHECK_EQ(res->width, 32);
+  ZT_CHECK_EQ(res->height, 24);
+  ZT_CHECK_EQ(res->frames, 3);
+  ZT_CHECK_NEAR(res->fps, 12.0, 1e-3);
+  ZT_CHECK(std::filesystem::is_regular_file(mp4_out));
+  ZT_CHECK(!std::filesystem::exists(scratch));
 }

@@ -85,8 +85,24 @@ class MosrModel {
       int margin = kMosrMargin, const std::function<bool()>& cancel = {},
       const std::function<void(int, int)>& progress = {}) const;
 
+  // The device half of a still upscale: decodes the picture (keeping alpha when non-opaque) and runs 4x MoSR on its
+  // RGB. What comes back is the 4x RGB and what the host half needs beside it, nothing of the model, so a caller
+  // releases the model and the context once this returns (Z-819: one stage's memory at a time).
+  struct StillUpscaled {
+    std::vector<std::uint8_t> big_rgb;  // (4 * height) x (4 * width), RGB8
+    int width{0};                       // the source's dimensions
+    int height{0};
+    bool keep_alpha{false};             // a partially transparent source keeps its alpha channel
+    std::vector<std::uint8_t> alpha;    // the source's alpha, [height, width]; read only when keep_alpha
+  };
+
+  Result<StillUpscaled> upscale_still(
+      host::Context& ctx, std::span<const std::uint8_t> image_bytes,
+      const std::function<bool()>& cancel = {}, const std::function<void(int, int)>& progress = {}) const;
+
   // Decodes an input picture (keeping alpha when non-opaque), runs 4x MoSR, Lanczos-resizes to
-  // fit_scale(width, height, scale, kMosrMaxImageEdge), and encodes PNG bytes with Comment metadata.
+  // fit_scale(width, height, scale, kMosrMaxImageEdge), and encodes PNG bytes with Comment metadata:
+  // upscale_still then mosr_encode_still, for a caller that keeps the model across both.
   struct StillOutcome {
     std::vector<std::uint8_t> png_bytes;
     int width{0};
@@ -114,6 +130,38 @@ class MosrModel {
     std::string credit;
   };
 
+  // What the frame loop leaves for the encoder (mosr_encode_video): the raw upscaled stream and what the mux needs
+  // to know about it, nothing of the model. The one object owns its scratch directory and removes it when it dies,
+  // so the extracted frames are gone whether or not the encode runs.
+  struct VideoFrames {
+    VideoFrames() = default;
+    VideoFrames(VideoFrames&& other) noexcept;
+    VideoFrames(const VideoFrames&) = delete;
+    VideoFrames& operator=(const VideoFrames&) = delete;
+    ~VideoFrames();
+
+    std::filesystem::path scratch_dir;  // the extracted input frames and frames.rgb24
+    std::filesystem::path raw_path;
+    int width{0};
+    int height{0};
+    int frames{0};
+    double fps{0.0};
+    double applied_scale{0.0};
+    std::string codec;
+    std::string credit;
+  };
+
+  // The device half of a video upscale: ffmpeg extracts the frames under `output_video`'s directory, each is
+  // upscaled 4x with MoSR and Lanczos-resized to fit_scale(width, height, scale, kMosrMaxVideoEdge) (even dims for
+  // h264), and the raw stream is written for mosr_encode_video. As with a still: once this returns, the model and
+  // the context can go.
+  Result<VideoFrames> upscale_video_frames(
+      host::Context& ctx, const std::filesystem::path& input_video, const std::filesystem::path& output_video,
+      const std::string& ffmpeg, double scale, double fps, const std::string& codec = "h264",
+      const std::function<bool()>& cancel = {}, const std::function<void(int, int)>& progress = {}) const;
+
+  // The two halves back to back: the frame loop, then the encode of `output_video` with H.264/ProRes + optional
+  // audio stream preservation + credit tag, for a caller that keeps the model across both.
   Result<VideoOutcome> upscale_video_file(
       host::Context& ctx, const std::filesystem::path& input_video, const std::filesystem::path& output_video,
       const std::string& ffmpeg, double scale, double fps, const std::string& codec = "h264",
@@ -134,5 +182,17 @@ class MosrModel {
   std::optional<ConvLayer> shortcut_11_;
   std::optional<ConvLayer> upsampler_;
 };
+
+// The host half of a still upscale, with no model and no context: Lanczos-resizes `upscaled.big_rgb` to
+// fit_scale(upscaled.width, upscaled.height, scale, kMosrMaxImageEdge), carries `upscaled.alpha` over when
+// keep_alpha, and encodes PNG bytes with the Comment credit.
+Result<MosrModel::StillOutcome> mosr_encode_still(const MosrModel::StillUpscaled& upscaled, double scale);
+
+// The host half of a video upscale, with no model and no context: encodes `frames`' raw stream to `output_video`
+// with H.264/ProRes (by frames.codec), the input's audio when it has any, and the credit tag. Takes the frames
+// over: the scratch directory goes when the encode is done, whichever way it ends.
+Result<MosrModel::VideoOutcome> mosr_encode_video(MosrModel::VideoFrames frames, const std::filesystem::path& input_video,
+                                                  const std::filesystem::path& output_video, const std::string& ffmpeg,
+                                                  const std::function<bool()>& cancel = {});
 
 }  // namespace zethus::core::upscale

@@ -604,34 +604,49 @@ media::RgbaImage rgb_to_rgba(std::span<const std::uint8_t> rgb, int width, int h
 
 }  // namespace
 
-Result<MosrModel::StillOutcome> MosrModel::upscale_still_bytes(
-    host::Context& ctx, std::span<const std::uint8_t> image_bytes, double scale,
+Result<MosrModel::StillUpscaled> MosrModel::upscale_still(
+    host::Context& ctx, std::span<const std::uint8_t> image_bytes,
     const std::function<bool()>& cancel, const std::function<void(int, int)>& progress) const {
   Result<media::DecodedImage> decoded = media::decode_image_bytes(image_bytes, /*keep_alpha=*/true);
   if (!decoded) return std::move(decoded).take_error();
   const int w = decoded->image.width;
   const int h = decoded->image.height;
-  Result<Size2D> fit = mosr_fit_scale(w, h, scale, kMosrMaxImageEdge);
-  if (!fit) return std::move(fit).take_error();
 
   bool partial_alpha = false;
   std::vector<std::uint8_t> rgb = rgba_to_rgb(decoded->image, &partial_alpha);
-  const bool keep_alpha = decoded->has_alpha && partial_alpha;
 
   Result<std::vector<std::uint8_t>> big_rgb = upscale_rgb(ctx, rgb, w, h, kMosrTile, kMosrMargin, cancel, progress);
   if (!big_rgb) return std::move(big_rgb).take_error();
 
-  media::RgbaImage full_rgba = rgb_to_rgba(*big_rgb, w * kMosrScale, h * kMosrScale);
+  StillUpscaled upscaled;
+  upscaled.big_rgb = std::move(big_rgb).value();
+  upscaled.width = w;
+  upscaled.height = h;
+  upscaled.keep_alpha = decoded->has_alpha && partial_alpha;
+  if (upscaled.keep_alpha) {
+    upscaled.alpha.resize(static_cast<std::size_t>(w) * h);
+    for (std::size_t i = 0; i < upscaled.alpha.size(); ++i) upscaled.alpha[i] = decoded->image.pixels[i * 4 + 3];
+  }
+  return upscaled;
+}
+
+Result<MosrModel::StillOutcome> mosr_encode_still(const MosrModel::StillUpscaled& upscaled, double scale) {
+  const int w = upscaled.width;
+  const int h = upscaled.height;
+  Result<Size2D> fit = mosr_fit_scale(w, h, scale, kMosrMaxImageEdge);
+  if (!fit) return std::move(fit).take_error();
+
+  media::RgbaImage full_rgba = rgb_to_rgba(upscaled.big_rgb, w * kMosrScale, h * kMosrScale);
   Result<media::RgbaImage> out_rgba = media::resize_rgba(full_rgba, fit->width, fit->height, media::ResizeFilter::Lanczos);
   if (!out_rgba) return std::move(out_rgba).take_error();
 
-  if (keep_alpha) {
+  if (upscaled.keep_alpha) {
     media::RgbaImage alpha_src;
     alpha_src.width = w;
     alpha_src.height = h;
     alpha_src.pixels.resize(static_cast<std::size_t>(w) * h * 4);
     for (std::size_t i = 0; i < static_cast<std::size_t>(w) * h; ++i) {
-      const std::uint8_t a = decoded->image.pixels[i * 4 + 3];
+      const std::uint8_t a = upscaled.alpha[i];
       alpha_src.pixels[i * 4 + 0] = a;
       alpha_src.pixels[i * 4 + 1] = a;
       alpha_src.pixels[i * 4 + 2] = a;
@@ -644,7 +659,7 @@ Result<MosrModel::StillOutcome> MosrModel::upscale_still_bytes(
     }
   }
 
-  Result<std::vector<std::uint8_t>> png = media::encode_png(*out_rgba, keep_alpha);
+  Result<std::vector<std::uint8_t>> png = media::encode_png(*out_rgba, upscaled.keep_alpha);
   if (!png) return std::move(png).take_error();
 
   const double applied = std::round(
@@ -653,7 +668,7 @@ Result<MosrModel::StillOutcome> MosrModel::upscale_still_bytes(
   Result<std::vector<std::uint8_t>> commented = inject_png_comment(*png, credit);
   if (!commented) return std::move(commented).take_error();
 
-  StillOutcome outcome;
+  MosrModel::StillOutcome outcome;
   outcome.png_bytes = std::move(commented).value();
   outcome.width = fit->width;
   outcome.height = fit->height;
@@ -662,7 +677,27 @@ Result<MosrModel::StillOutcome> MosrModel::upscale_still_bytes(
   return outcome;
 }
 
-Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
+Result<MosrModel::StillOutcome> MosrModel::upscale_still_bytes(
+    host::Context& ctx, std::span<const std::uint8_t> image_bytes, double scale,
+    const std::function<bool()>& cancel, const std::function<void(int, int)>& progress) const {
+  Result<StillUpscaled> upscaled = upscale_still(ctx, image_bytes, cancel, progress);
+  if (!upscaled) return std::move(upscaled).take_error();
+  return mosr_encode_still(*upscaled, scale);
+}
+
+MosrModel::VideoFrames::VideoFrames(VideoFrames&& other) noexcept
+    : scratch_dir(std::move(other.scratch_dir)), raw_path(std::move(other.raw_path)), width(other.width),
+      height(other.height), frames(other.frames), fps(other.fps), applied_scale(other.applied_scale),
+      codec(std::move(other.codec)), credit(std::move(other.credit)) {
+  other.scratch_dir.clear();  // the scratch is the moved-to object's now; this one must not remove it
+}
+
+MosrModel::VideoFrames::~VideoFrames() {
+  std::error_code ec;
+  if (!scratch_dir.empty()) std::filesystem::remove_all(scratch_dir, ec);
+}
+
+Result<MosrModel::VideoFrames> MosrModel::upscale_video_frames(
     host::Context& ctx, const std::filesystem::path& input_video, const std::filesystem::path& output_video,
     const std::string& ffmpeg, double scale, double fps, const std::string& codec,
     const std::function<bool()>& cancel, const std::function<void(int, int)>& progress) const {
@@ -683,13 +718,13 @@ Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
   std::filesystem::create_directories(tmp_dir, ec);
   if (ec) return make_error(Errc::Io, "cannot create scratch directory: " + ec.message());
 
-  struct TmpCleanup {
-    std::filesystem::path dir;
-    ~TmpCleanup() {
-      std::error_code e;
-      std::filesystem::remove_all(dir, e);
-    }
-  } cleanup{tmp_dir};
+  // From here the frames object owns the scratch directory: it removes it when it dies, on every way out but the
+  // return that hands it to the caller.
+  VideoFrames prepared;
+  prepared.scratch_dir = tmp_dir;
+  prepared.raw_path = tmp_dir / "frames.rgb24";
+  prepared.fps = safe_fps;
+  prepared.codec = use_codec;
 
   if (cancel && cancel()) return make_error(Errc::Cancelled, "cancelled");
 
@@ -738,7 +773,7 @@ Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
       static_cast<double>(std::max(out_w, out_h)) / static_cast<double>(std::max(in_w, in_h)) * 100.0) / 100.0;
   const std::string credit = mosr_credit(applied);
 
-  const std::filesystem::path raw_path = tmp_dir / "frames.rgb24";
+  const std::filesystem::path& raw_path = prepared.raw_path;
   std::ofstream raw_out(raw_path, std::ios::binary | std::ios::trunc);
   if (!raw_out) return make_error(Errc::Io, "cannot create raw video stream: " + raw_path.string());
 
@@ -779,6 +814,23 @@ Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
   raw_out.flush();
   raw_out.close();
 
+  prepared.width = out_w;
+  prepared.height = out_h;
+  prepared.frames = total_frames;
+  prepared.applied_scale = applied;
+  prepared.credit = credit;
+  return prepared;
+}
+
+Result<MosrModel::VideoOutcome> mosr_encode_video(MosrModel::VideoFrames frames, const std::filesystem::path& input_video,
+                                                  const std::filesystem::path& output_video, const std::string& ffmpeg,
+                                                  const std::function<bool()>& cancel) {
+  const std::string use_ffmpeg = ffmpeg.empty() ? std::string("ffmpeg") : ffmpeg;
+  const int out_w = frames.width;
+  const int out_h = frames.height;
+  const double safe_fps = frames.fps;
+  const std::string& credit = frames.credit;
+
   char fps_buf[32];
   if (safe_fps == std::trunc(safe_fps)) {
     std::snprintf(fps_buf, sizeof(fps_buf), "%lld", static_cast<long long>(safe_fps));
@@ -791,11 +843,11 @@ Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
       "-f", "rawvideo", "-pix_fmt", "rgb24",
       "-s", std::to_string(out_w) + "x" + std::to_string(out_h),
       "-r", std::string(fps_buf),
-      "-i", raw_path.string(),
+      "-i", frames.raw_path.string(),
       "-i", input_video.string(),
       "-map", "0:v:0", "-map", "1:a?",
   };
-  if (use_codec == "prores") {
+  if (frames.codec == "prores") {
     enc_args.insert(enc_args.end(), {"-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
                                      "-c:a", "pcm_s16le", "-shortest", "-metadata", "comment=" + credit,
                                      output_video.string()});
@@ -806,7 +858,8 @@ Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
   }
 
   const std::uint64_t total_raw_bytes =
-      static_cast<std::uint64_t>(total_frames) * static_cast<std::uint64_t>(out_w) * static_cast<std::uint64_t>(out_h) * 3ULL;
+      static_cast<std::uint64_t>(frames.frames) * static_cast<std::uint64_t>(out_w) * static_cast<std::uint64_t>(out_h) * 3ULL;
+  std::error_code ec;
   Status enc_s = ltx25::run_mux_program(use_ffmpeg, enc_args, cancel ? &cancel : nullptr,
                                         ltx25::mux_time_limit(total_raw_bytes));
   if (!enc_s.ok()) {
@@ -817,17 +870,26 @@ Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
   const std::uint64_t size = std::filesystem::file_size(output_video, ec);
   if (ec || size == 0) return make_error(Errc::Io, "upscale encoder produced empty video: " + output_video.string());
 
-  VideoOutcome outcome;
+  MosrModel::VideoOutcome outcome;
   outcome.output_file = output_video;
   outcome.width = out_w;
   outcome.height = out_h;
-  outcome.frames = total_frames;
+  outcome.frames = frames.frames;
   outcome.fps = safe_fps;
-  outcome.applied_scale = applied;
-  outcome.codec = use_codec;
+  outcome.applied_scale = frames.applied_scale;
+  outcome.codec = frames.codec;
   outcome.file_size_bytes = size;
   outcome.credit = credit;
   return outcome;
+}  // the by-value frames dies here, and the scratch with it
+
+Result<MosrModel::VideoOutcome> MosrModel::upscale_video_file(
+    host::Context& ctx, const std::filesystem::path& input_video, const std::filesystem::path& output_video,
+    const std::string& ffmpeg, double scale, double fps, const std::string& codec,
+    const std::function<bool()>& cancel, const std::function<void(int, int)>& progress) const {
+  Result<VideoFrames> frames = upscale_video_frames(ctx, input_video, output_video, ffmpeg, scale, fps, codec, cancel, progress);
+  if (!frames) return std::move(frames).take_error();
+  return mosr_encode_video(std::move(frames).value(), input_video, output_video, ffmpeg, cancel);
 }
 
 }  // namespace zethus::core::upscale

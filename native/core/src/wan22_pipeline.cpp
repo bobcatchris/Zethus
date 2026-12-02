@@ -14,6 +14,10 @@
 #include "zethus/models/wan22_vae_checkpoint.hpp"
 #include "zethus/runtime/strutil.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
 namespace zethus::wan22 {
 namespace {
 
@@ -47,20 +51,14 @@ std::vector<float> to_channels_last(std::span<const float> src, std::size_t c, s
 
 }  // namespace
 
+// The runner keeps paths, never an opened checkpoint: every stage in run() opens what it reads and closes it before
+// the next stage is announced, so the UMT5 mapping, the two expert mappings and the VAE weights are never two of them
+// in host RAM at once (Z-819). They are the stages' own locals, so a cancelled or failed run leaves none behind.
 struct Wan22PipelineRunner::Impl {
   host::Context* ctx;
-  SafetensorsFile high, low, text_file, vae_file;
-  models::wan22::VaeEncoderWeights vae_enc_weights;
-  models::wan22::VaeDecoderWeights vae_dec_weights;
-  models::wan22::VaeScale vae_scale;
+  PipelineFiles files;
   PipelineConfig config;
-
-  Impl(host::Context& context, SafetensorsFile h, SafetensorsFile l, SafetensorsFile t, SafetensorsFile v,
-       models::wan22::VaeEncoderWeights ew, models::wan22::VaeDecoderWeights dw, models::wan22::VaeScale s,
-       PipelineConfig c)
-      : ctx(&context), high(std::move(h)), low(std::move(l)), text_file(std::move(t)), vae_file(std::move(v)),
-        vae_enc_weights(std::move(ew)), vae_dec_weights(std::move(dw)), vae_scale(std::move(s)),
-        config(std::move(c)) {}
+  models::wan22::VaeScale vae_scale;
 };
 
 Wan22PipelineRunner::Wan22PipelineRunner(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
@@ -71,26 +69,23 @@ Result<Wan22PipelineRunner> Wan22PipelineRunner::from_checkpoints(host::Context&
                                                                   const PipelineFiles& files,
                                                                   const std::function<bool()>& cancel,
                                                                   const PipelineConfig& config) {
-  auto open = [](const std::filesystem::path& p) { return SafetensorsFile::open(p); };
-  auto high = open(files.high_expert);
-  if (!high) return std::move(high).take_error();
-  auto low = open(files.low_expert);
-  if (!low) return std::move(low).take_error();
-  auto text = open(files.text_encoder);
-  if (!text) return std::move(text).take_error();
-  auto vae = open(files.vae);
+  // Every checkpoint is read here, and only its header: one that is missing or unreadable, or a VAE that is not the
+  // one the config names, is refused now, before the job spends a minute on anything - as it always was. Nothing
+  // stays mapped; the weights are read by the stages that run them.
+  for (const std::filesystem::path& path : {files.high_expert, files.low_expert, files.text_encoder}) {
+    Result<SafetensorsFile> opened = SafetensorsFile::open(path);
+    if (!opened) return std::move(opened).take_error();
+  }
+  Result<SafetensorsFile> vae = SafetensorsFile::open(files.vae);
   if (!vae) return std::move(vae).take_error();
-
-  auto enc_weights = models::wan22::load_vae_encoder_weights(*vae, config.vae, cancel);
-  if (!enc_weights) return std::move(enc_weights).take_error();
-  auto dec_weights = models::wan22::load_vae_decoder_weights(*vae, config.vae, cancel);
-  if (!dec_weights) return std::move(dec_weights).take_error();
-
-  auto impl = std::make_unique<Impl>(context, std::move(high).value(), std::move(low).value(),
-                                     std::move(text).value(), std::move(vae).value(),
-                                     std::move(enc_weights).value(), std::move(dec_weights).value(),
-                                     models::wan22::vae_default_scale(), config);
-  return Wan22PipelineRunner(std::move(impl));
+  if (Status checked = models::wan22::validate_vae_encoder_checkpoint(vae->index(), config.vae, cancel); !checked) {
+    return std::move(checked).take_error();
+  }
+  if (Status checked = models::wan22::validate_vae_decoder_checkpoint(vae->index(), config.vae, cancel); !checked) {
+    return std::move(checked).take_error();
+  }
+  return Wan22PipelineRunner(
+      std::make_unique<Impl>(Impl{&context, files, config, models::wan22::vae_default_scale()}));
 }
 
 Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const PipelineCallbacks& caller) {
@@ -169,12 +164,14 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
   sample_vram();
   if (is_cancelled()) return cancel_error();
 
-  // ---- text encode
+  // ---- text encode. The UMT5 mapping is this stage's alone: opened here, gone when the block ends.
   phase("text_encode");
   const Clock::time_point text_begun = Clock::now();
   std::vector<float> positive_text, negative_text;
   {
-    auto text_checkpoint = std::make_shared<const SafetensorsFile>(impl_->text_file);
+    Result<SafetensorsFile> text_file = SafetensorsFile::open(impl_->files.text_encoder);
+    if (!text_file) return std::move(text_file).take_error();
+    auto text_checkpoint = std::make_shared<const SafetensorsFile>(std::move(text_file).value());
     TextOptions text_opts;
     text_opts.tokens = impl_->config.model.text_tokens;
     auto encoder = Wan22TextEncoder::create(*impl_->ctx, std::move(text_checkpoint), impl_->config.text, text_opts,
@@ -212,6 +209,11 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     }
   }
   result.timings.text_encode_ms = ms_between(text_begun, Clock::now());
+  // The stage is over and its mapping with it: the pages the encoder read go back to the OS before the next stage
+  // opens anything. The same follows every stage here (Z-819).
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   sample_vram();
   if (is_cancelled()) return cancel_error();
 
@@ -238,7 +240,15 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
                     conditioning.values.begin() + static_cast<std::ptrdiff_t>((channel * job.frames + last_frame_idx) * pixels_per_frame));
       }
     }
-    auto encoder = Wan22VaeEncoder::create(*impl_->ctx, impl_->vae_enc_weights, impl_->config.vae, conditioning.shape,
+    // The encoder's weights are read for this stage alone, and only by a job that has an image to encode; the VAE
+    // mapping is not needed once they are read, as they own every scalar.
+    Result<SafetensorsFile> vae_file = SafetensorsFile::open(impl_->files.vae);
+    if (!vae_file) return std::move(vae_file).take_error();
+    Result<models::wan22::VaeEncoderWeights> enc_weights =
+        models::wan22::load_vae_encoder_weights(*vae_file, impl_->config.vae, caller.cancelled);
+    if (!enc_weights) return std::move(enc_weights).take_error();
+    vae_file.value().close();
+    auto encoder = Wan22VaeEncoder::create(*impl_->ctx, *enc_weights, impl_->config.vae, conditioning.shape,
                                            impl_->vae_scale);
     if (!encoder) return std::move(encoder).take_error();
     sample_vram();
@@ -250,6 +260,9 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     image_latent.assign(latent_elements, 0.0f);
   }
   result.timings.image_encode_ms = ms_between(image_begun, Clock::now());
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   sample_vram();
   if (is_cancelled()) return cancel_error();
 
@@ -287,7 +300,13 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
       return make_error(Errc::InvalidArgument, strf("wan22 pipeline: unknown attention '%s' (auto, sdpa or flash)", job.attention.c_str()));
     block_opts.flash_attn = job.attention != "sdpa";
 
-    auto transformer = Wan22Transformer::create(*impl_->ctx, impl_->high, impl_->low,
+    // The two expert mappings are the denoise's alone (the transformer streams its blocks from them): opened here,
+    // and both outlive the transformer, which reads them.
+    Result<SafetensorsFile> high = SafetensorsFile::open(impl_->files.high_expert);
+    if (!high) return std::move(high).take_error();
+    Result<SafetensorsFile> low = SafetensorsFile::open(impl_->files.low_expert);
+    if (!low) return std::move(low).take_error();
+    auto transformer = Wan22Transformer::create(*impl_->ctx, high.value(), low.value(),
                                                 model_config, grid, block_opts, caller.cancelled);
     if (!transformer) return std::move(transformer).take_error();
 
@@ -403,17 +422,28 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     result.attention_ran = block_opts.flash_attn ? "flash" : "sdpa";
   }
   result.timings.denoise_ms = ms_between(denoise_begun, Clock::now());
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   sample_vram();
   if (is_cancelled()) return cancel_error();
 
-  // ---- VAE decode
+  // ---- VAE decode. The decoder's weights are read for this stage alone; with the transformer, its buffers and both
+  // expert mappings gone above, the decode has the card and the host RAM to itself.
   phase("vae_decode");
   const Clock::time_point decode_begun = Clock::now();
   std::vector<float> rgb;
   std::uint32_t out_frames = 0, out_h = 0, out_w = 0;
   {
+    Result<SafetensorsFile> vae_file = SafetensorsFile::open(impl_->files.vae);
+    if (!vae_file) return std::move(vae_file).take_error();
+    Result<models::wan22::VaeDecoderWeights> dec_weights =
+        models::wan22::load_vae_decoder_weights(*vae_file, impl_->config.vae, caller.cancelled);
+    if (!dec_weights) return std::move(dec_weights).take_error();
+    vae_file.value().close();
+
     models::wan22::VaeShape latent_shape{16, lat_t, lat_h, lat_w};
-    auto decoder = Wan22VaeDecoder::create(*impl_->ctx, impl_->vae_dec_weights, impl_->config.vae, latent_shape,
+    auto decoder = Wan22VaeDecoder::create(*impl_->ctx, *dec_weights, impl_->config.vae, latent_shape,
                                            impl_->vae_scale);
     if (!decoder) return std::move(decoder).take_error();
 
@@ -433,10 +463,13 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
   result.frames_out = out_frames;
   result.width_out = out_w;
   result.height_out = out_h;
+#if defined(_WIN32)
+  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
   sample_vram();
   if (is_cancelled()) return cancel_error();
 
-  // ---- export
+  // ---- export: the mux, with no checkpoint mapped.
   phase("export");
   const Clock::time_point export_begun = Clock::now();
   {
