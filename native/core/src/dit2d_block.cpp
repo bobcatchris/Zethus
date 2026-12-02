@@ -399,6 +399,16 @@ Status DitBlock::set_adapters(const models::AdapterStack& stack, std::uint32_t b
 
 const BlockDims& DitBlock::dims() const noexcept { return impl_->dims; }
 
+Status DitBlock::make_resident(
+    std::uint32_t blocks,
+    const std::function<std::unique_ptr<zethus::h3::BlockWeightSource>(std::uint32_t)>& source_for,
+    const std::function<bool()>& cancel) {
+  return impl_->block.make_resident(blocks, source_for, cancel);
+}
+
+Status DitBlock::use_resident(std::uint32_t index) { return impl_->block.use_resident(index); }
+bool DitBlock::resident_ready() const noexcept { return impl_->block.resident_ready(); }
+
 Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
   if (io.src == nullptr || io.tokens == 0) {
     return make_error(Errc::InvalidArgument, "dit2d: run needs an input buffer and tokens");

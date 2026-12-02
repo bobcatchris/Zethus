@@ -76,6 +76,14 @@ class DitBlock {
   Status reload_with(zethus::h3::BlockWeightSource& source);
   Status reload(const SafetensorsFile& file, std::uint32_t block_index);
 
+  // Resident weight sets on the shared scratch pool (H3Block::make_resident / use_resident): keeps
+  // every block's weights in VRAM without duplicating the per-block scratch buffers.
+  Status make_resident(std::uint32_t blocks,
+                       const std::function<std::unique_ptr<zethus::h3::BlockWeightSource>(std::uint32_t)>& source_for,
+                       const std::function<bool()>& cancel = {});
+  Status use_resident(std::uint32_t index);
+  bool resident_ready() const noexcept;
+
 
  private:
   struct Impl;

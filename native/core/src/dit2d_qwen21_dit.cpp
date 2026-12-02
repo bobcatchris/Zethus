@@ -159,7 +159,8 @@ struct Qwen21DiT::Impl {
   std::vector<float> txt_norm;
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
-  std::vector<std::unique_ptr<DitBlock>> resident;  // resident blocks in VRAM; last slot streams any tail
+  std::unique_ptr<DitBlock> block;  // holds all resident weight sets on one shared scratch pool when they fit
+  bool all_resident{false};
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
 
@@ -211,20 +212,19 @@ Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFil
   }
   const std::uint64_t after_b0 = context.allocation_stats().live_bytes;
   const std::uint64_t per_block = after_b0 > before_b0 ? (after_b0 - before_b0) : 0;
-  // Each DitBlock also allocates persistent activation/attention scratch on first run (~1x weight size).
-  const std::uint64_t per_block_total = per_block * 2;
-  impl->resident.push_back(std::make_unique<DitBlock>(std::move(b).value()));
+  const BlockDims dims = b.value().dims();
+  impl->block = std::make_unique<DitBlock>(std::move(b).value());
   impl->loaded_block = 0;
-  for (std::uint32_t i = 1; i < block_count && resident_budget_bytes > 0 && per_block_total > 0; ++i) {
-    const std::uint64_t projected = static_cast<std::uint64_t>(impl->resident.size() + 1) * per_block_total;
-    if (before_b0 + projected > resident_budget_bytes) break;
-    Result<DitBlock> bi = qwen21_turbo_block(context, file, i, DType::F32, impl->attention);
-    if (!bi) return std::move(bi).take_error();
-    if (adapters != nullptr) {
-      if (Status s = bi.value().set_adapters(*adapters, i); !s.ok()) return std::move(s).take_error();
+  // All blocks share ONE scratch set via H3Block::make_resident, so only 1x weight size per block is needed.
+  if (block_count > 1 && resident_budget_bytes > 0 && per_block > 0 &&
+      before_b0 + static_cast<std::uint64_t>(block_count) * per_block <= resident_budget_bytes) {
+    Status s = impl->block->make_resident(
+        block_count, [&](std::uint32_t idx) { return qwen21_block_source(file, dims, idx); });
+    if (s.ok()) {
+      impl->all_resident = true;
+    } else if (s.error().code != Errc::OutOfMemory) {
+      return std::move(s).take_error();
     }
-    impl->resident.push_back(std::make_unique<DitBlock>(std::move(bi).value()));
-    impl->loaded_block = i;
   }
   return Qwen21DiT(std::move(impl));
 }
@@ -235,7 +235,7 @@ Qwen21DiT::Qwen21DiT(Qwen21DiT&&) noexcept = default;
 Qwen21DiT& Qwen21DiT::operator=(Qwen21DiT&&) noexcept = default;
 
 std::uint32_t Qwen21DiT::block_count() const noexcept { return impl_->block_total; }
-std::uint32_t Qwen21DiT::resident_block_count() const noexcept { return static_cast<std::uint32_t>(impl_->resident.size()); }
+std::uint32_t Qwen21DiT::resident_block_count() const noexcept { return impl_->all_resident ? impl_->block_total : 1u; }
 
 Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, const std::vector<float>& text, std::uint32_t height,
                                           std::uint32_t width, double t) const {
@@ -307,22 +307,20 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   io.modulation = std::span<const float>(modulation);
   io.segments = std::span<const h3::Segment>(segments, 2);
   io.rope = &rope.value();
-  const bool all_resident = im.resident.size() == im.block_total;
   for (std::uint32_t i = 0; i < im.block_total; ++i) {
-    DitBlock* active = nullptr;
-    if (all_resident || i + 1 < im.resident.size()) {
-      active = im.resident[i].get();
-    } else {
-      active = im.resident.back().get();
-      if (i != im.loaded_block) {
-        if (Status s = active->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
-        im.loaded_block = i;
-        if (im.adapters != nullptr) {
-          if (Status s = active->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
-        }
+    if (im.all_resident) {
+      if (Status s = im.block->use_resident(i); !s.ok()) return std::move(s).take_error();
+      if (im.adapters != nullptr) {
+        if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
+      }
+    } else if (i != im.loaded_block) {
+      if (Status s = im.block->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
+      im.loaded_block = i;
+      if (im.adapters != nullptr) {
+        if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
       }
     }
-    Result<DitBlockResult> r = active->run(io);
+    Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }

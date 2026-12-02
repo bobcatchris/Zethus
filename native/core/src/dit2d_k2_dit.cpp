@@ -384,9 +384,12 @@ struct K2DiT::Impl {
 
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
-  std::vector<std::unique_ptr<DitBlock>> resident;  // resident K2 blocks in VRAM; last slot streams any tail
+  std::unique_ptr<DitBlock> block;  // holds all resident weight sets on one shared scratch pool when they fit
+  bool all_resident{false};
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
+  mutable std::vector<float> cached_context_in;
+  mutable std::vector<float> cached_txt_emb;
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
 
   host::Context& ctx;
@@ -455,20 +458,18 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   }
   const std::uint64_t after_b0 = context.allocation_stats().live_bytes;
   const std::uint64_t per_block = after_b0 > before_b0 ? (after_b0 - before_b0) : 0;
-  // Each DitBlock also allocates persistent activation/attention scratch on first run (~1x weight size).
-  const std::uint64_t per_block_total = per_block * 2;
-  impl->resident.push_back(std::make_unique<DitBlock>(std::move(b).value()));
+  impl->block = std::make_unique<DitBlock>(std::move(b).value());
   impl->loaded_block = 0;
-  for (std::uint32_t i = 1; i < block_count && resident_budget_bytes > 0 && per_block_total > 0; ++i) {
-    const std::uint64_t projected = static_cast<std::uint64_t>(impl->resident.size() + 1) * per_block_total;
-    if (before_b0 + projected > resident_budget_bytes) break;
-    Result<DitBlock> bi = krea2_turbo_block(context, file, i, DType::F32);
-    if (!bi) return std::move(bi).take_error();
-    if (adapters != nullptr) {
-      if (Status s = bi.value().set_adapters(*adapters, i); !s.ok()) return std::move(s).take_error();
+  // All blocks share ONE scratch set via H3Block::make_resident, so only 1x weight size per block is needed.
+  if (block_count > 1 && resident_budget_bytes > 0 && per_block > 0 &&
+      before_b0 + static_cast<std::uint64_t>(block_count) * per_block <= resident_budget_bytes) {
+    Status s = impl->block->make_resident(
+        block_count, [&](std::uint32_t idx) { return krea_block_source(file, kKrea2, idx); });
+    if (s.ok()) {
+      impl->all_resident = true;
+    } else if (s.error().code != Errc::OutOfMemory) {
+      return std::move(s).take_error();
     }
-    impl->resident.push_back(std::make_unique<DitBlock>(std::move(bi).value()));
-    impl->loaded_block = i;
   }
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
@@ -486,7 +487,7 @@ K2DiT::K2DiT(K2DiT&&) noexcept = default;
 K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 
 std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
-std::uint32_t K2DiT::resident_block_count() const noexcept { return static_cast<std::uint32_t>(impl_->resident.size()); }
+std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->all_resident ? impl_->block_total : 1u; }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w) const {
@@ -500,33 +501,36 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   const std::uint32_t T = static_cast<std::uint32_t>(img_tokens.size() / 64);
   const std::uint32_t L = static_cast<std::uint32_t>(context.size() / (kTxtLayers * kTxtdim));
 
-  // 1. txtfusion: the [L, 12, 2560] stack through the two layerwise blocks (12 tokens each),
-  //    the 12 -> 1 projector, then the two refiner blocks over the L positions.
-  std::vector<float> stack = context;
-  for (const TextFusionBlockW& b : im.layerwise) {
-    for (std::uint32_t l = 0; l < L; ++l) text_fusion_block(b, stack.data() + static_cast<std::size_t>(l) * kTxtLayers * kTxtdim, kTxtLayers);
-  }
-  std::vector<float> txt(static_cast<std::size_t>(L) * kTxtdim);
-  for (std::uint32_t l = 0; l < L; ++l) {
-    for (std::uint32_t d = 0; d < kTxtdim; ++d) {
-      double acc = 0.0;
-      for (std::uint32_t n = 0; n < kTxtLayers; ++n) {
-        acc += static_cast<double>(im.projector[n]) * stack[(static_cast<std::size_t>(l) * kTxtLayers + n) * kTxtdim + d];
-      }
-      txt[static_cast<std::size_t>(l) * kTxtdim + d] = static_cast<float>(acc);
+  // 1-2. txtfusion + txtmlp: constant across denoise steps for the same prompt context, so cache once.
+  if (im.cached_context_in != context) {
+    std::vector<float> stack = context;
+    for (const TextFusionBlockW& b : im.layerwise) {
+      for (std::uint32_t l = 0; l < L; ++l) text_fusion_block(b, stack.data() + static_cast<std::size_t>(l) * kTxtLayers * kTxtdim, kTxtLayers);
     }
-  }
-  for (const TextFusionBlockW& b : im.refiner) text_fusion_block(b, txt.data(), L);
+    std::vector<float> txt(static_cast<std::size_t>(L) * kTxtdim);
+    for (std::uint32_t l = 0; l < L; ++l) {
+      for (std::uint32_t d = 0; d < kTxtdim; ++d) {
+        double acc = 0.0;
+        for (std::uint32_t n = 0; n < kTxtLayers; ++n) {
+          acc += static_cast<double>(im.projector[n]) * stack[(static_cast<std::size_t>(l) * kTxtLayers + n) * kTxtdim + d];
+        }
+        txt[static_cast<std::size_t>(l) * kTxtdim + d] = static_cast<float>(acc);
+      }
+    }
+    for (const TextFusionBlockW& b : im.refiner) text_fusion_block(b, txt.data(), L);
 
-  // 2. txtmlp: RMSNorm(2560) + Linear(2560, 6144) + GELU(tanh) + Linear(6144, 6144).
-  std::vector<float> ctx(static_cast<std::size_t>(L) * kFeatures);
-  std::vector<float> normed(kTxtdim), hidden(kFeatures);
-  for (std::uint32_t l = 0; l < L; ++l) {
-    zero_center_rms_norm(txt.data() + static_cast<std::size_t>(l) * kTxtdim, normed.data(), kTxtdim, im.txtmlp_norm.data(), 1e-5F);
-    matvec(im.txtmlp1, normed.data(), 1, hidden.data());
-    for (std::uint32_t j = 0; j < kFeatures; ++j) hidden[j] = gelu_tanh(hidden[j]);
-    matvec(im.txtmlp3, hidden.data(), 1, ctx.data() + static_cast<std::size_t>(l) * kFeatures);
+    std::vector<float> encoded(static_cast<std::size_t>(L) * kFeatures);
+    std::vector<float> normed(kTxtdim), hidden(kFeatures);
+    for (std::uint32_t l = 0; l < L; ++l) {
+      zero_center_rms_norm(txt.data() + static_cast<std::size_t>(l) * kTxtdim, normed.data(), kTxtdim, im.txtmlp_norm.data(), 1e-5F);
+      matvec(im.txtmlp1, normed.data(), 1, hidden.data());
+      for (std::uint32_t j = 0; j < kFeatures; ++j) hidden[j] = gelu_tanh(hidden[j]);
+      matvec(im.txtmlp3, hidden.data(), 1, encoded.data() + static_cast<std::size_t>(l) * kFeatures);
+    }
+    im.cached_context_in = context;
+    im.cached_txt_emb = std::move(encoded);
   }
+  const std::vector<float>& ctx = im.cached_txt_emb;
 
   // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t).
   const std::vector<float> tv = temb(t, kTdim, 1e4F, 1e3F);
@@ -574,20 +578,18 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
-  const bool all_resident = im.resident.size() == im.block_total;
   for (std::size_t i = 0; i < im.block_total; ++i) {
     const std::uint32_t idx = static_cast<std::uint32_t>(i);
-    DitBlock* active = nullptr;
-    if (all_resident || idx + 1 < im.resident.size()) {
-      active = im.resident[idx].get();
-    } else {
-      active = im.resident.back().get();
-      if (idx != im.loaded_block) {
-        if (Status s = krea2_reload_block(*active, *im.file, idx); !s.ok()) return std::move(s).take_error();
-        im.loaded_block = idx;
-        if (im.adapters != nullptr) {
-          if (Status s = active->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
-        }
+    if (im.all_resident) {
+      if (Status s = im.block->use_resident(idx); !s.ok()) return std::move(s).take_error();
+      if (im.adapters != nullptr) {
+        if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+      }
+    } else if (idx != im.loaded_block) {
+      if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
+      im.loaded_block = idx;
+      if (im.adapters != nullptr) {
+        if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
       }
     }
     std::vector<float> mod(tvec.size());
@@ -596,7 +598,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
     DitBlockIO io{&stream, T_total, &row};
     if (rope) io.rope = &rope.value();
-    Result<DitBlockResult> r = active->run(io);
+    Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }

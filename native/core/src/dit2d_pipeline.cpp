@@ -253,6 +253,16 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (!made) return std::move(made).take_error();
     qwen_dit.emplace(std::move(made).value());
   }
+  // When every block is resident in VRAM, the transformer mmap is no longer needed during denoise:
+  // close it and trim the host working set before step 1.
+  const bool all_resident = krea ? (krea_dit->resident_block_count() == blocks)
+                                 : (qwen_dit->resident_block_count() == blocks);
+  if (all_resident) {
+    file->close();
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+  }
 
   emit_vram(ctx.value());
   Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
