@@ -44,6 +44,7 @@ export function routeIsCore(route: Pick<ModelRoute, "mode"> | null | undefined):
  */
 export const LORA_TAKING_FAMILIES: ReadonlySet<string> = new Set([
   "ltx25_distilled", "ltx2_5_distilled", "ltx25_uncensored", "ltx23_distilled", "ltx23_uncensored", "sulphur", "wan22",
+  "h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fasth3_omni_w4a8",
   // The six native 2D DiT families (stage D): the core's adapter_naming_known is the same list.
   "qwen21_base", "qwen21_turbo", "qwen21_noctq", "krea_noct", "krea2_turbo", "krea2_raw",
 ]);

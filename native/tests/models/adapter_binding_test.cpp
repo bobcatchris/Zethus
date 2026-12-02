@@ -296,7 +296,7 @@ ZT_TEST(adapter_binding, a_great_many_problems_are_summed_up_but_all_of_them_are
 ZT_TEST(adapter_binding, a_family_whose_naming_is_not_ported_says_so) {
   AdapterFileInfo info;
   const std::vector<FamilyModule> targets;
-  for (const char* family : {"h3_fl2va", "h3_fasth3_omni", "no_such_family"}) {
+  for (const char* family : {"no_such_family", "unported_example"}) {
     Result<AdapterBinding> bound = bind_adapter(info, family, std::span<const FamilyModule>(targets.data(), targets.size()));
     ZT_REQUIRE(!bound);
     ZT_CHECK(bound.error().code == Errc::Unsupported);
@@ -426,6 +426,13 @@ ZT_TEST(adapter_binding, a_file_read_by_the_reader_binds_against_a_component_fil
 
 ZT_TEST(adapter_binding, ltx25_uncensored_ltx23_and_sulphur_share_the_ltx_adapter_naming) {
   for (const char* family : {"ltx25_uncensored", "ltx23_distilled", "ltx23_uncensored", "sulphur"}) {
+    ZT_CHECK(adapter_naming_known(family));
+    ZT_CHECK_EQ(std::string(adapter_component(family)), "transformer");
+  }
+}
+
+ZT_TEST(adapter_binding, h3_families_report_adapter_naming_known_and_transformer_component) {
+  for (const char* family : {"h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fasth3_omni_w4a8"}) {
     ZT_CHECK(adapter_naming_known(family));
     ZT_CHECK_EQ(std::string(adapter_component(family)), "transformer");
   }

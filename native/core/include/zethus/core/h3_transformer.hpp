@@ -39,6 +39,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/h3_layout.hpp"
+#include "zethus/core/ltx25_adapters.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/runtime/prefault.hpp"
 #include "zethus/runtime/result.hpp"
@@ -179,6 +180,8 @@ struct TransformerOptions {
   // cache. A block whose buffers the device cannot hold (an allocation refused for want of memory) falls back to the
   // streaming block, as every job ran before.
   bool resident_blocks{false};
+  // Optional LoRA adapter provider bound to this transformer's blocks (not owned; must outlive the transformer).
+  const ltx25::AdapterProvider* adapters{nullptr};
   // The patch embeddings come back from the device, and the heads' inputs go there, a matrix of the sequence's size at a time (a few hundred
   // megabytes of float32): they cross a slice of rows at a time instead, and `cancel` is asked after each slice, so that a cancel does not wait
   // for the whole of a pass over the matrix. 0 = a slice is about 24 MiB of float32 values; a test sets a small one to make a matrix many slices.

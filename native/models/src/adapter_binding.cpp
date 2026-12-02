@@ -239,7 +239,7 @@ const char* kind_name(BindKind kind) noexcept {
 std::string_view adapter_component(std::string_view family) noexcept {
   const std::string_view key = canonical_family(family);
   if (key == "ltx25_distilled" || key == "ltx25_uncensored" || key == "ltx23_distilled" ||
-      key == "ltx23_uncensored" || key == "sulphur" || key == "h3_fl2va" ||
+      key == "ltx23_uncensored" || key == "sulphur" || key == "h3_fl2va" || key == "h3_eros" ||
       key == "h3_fasth3_omni" || key == "h3_fasth3_omni_w4a8") {
     return "transformer";
   }
@@ -257,6 +257,7 @@ bool adapter_naming_known(std::string_view family) noexcept {
   const std::string_view key = canonical_family(family);
   return key == "ltx25_distilled" || key == "ltx25_uncensored" || key == "ltx23_distilled" ||
          key == "ltx23_uncensored" || key == "sulphur" || key == "wan22" ||
+         key == "h3_fl2va" || key == "h3_eros" || key == "h3_fasth3_omni" || key == "h3_fasth3_omni_w4a8" ||
          key == "qwen21_base" || key == "qwen21_turbo" || key == "qwen21_noctq" ||
          key == "krea_noct" || key == "krea2_turbo" || key == "krea2_raw";
 }

@@ -1279,6 +1279,22 @@ Result<StepOutputs> H3Transformer::Impl::forward(const StepInputs& step) {
         return make_error(Errc::Cancelled, strf("H3 transformer: cancelled after block %u's AdaLN tables", i));
       }
     }
+    if (options.adapters != nullptr) {
+      const std::string prefix = "blocks." + std::to_string(i) + ".";
+      constexpr LinearSlot kSlots[] = {
+          LinearSlot::Qkv, LinearSlot::Out, LinearSlot::Gate,
+          LinearSlot::Fc1, LinearSlot::Fc2, LinearSlot::Adaln,
+      };
+      for (const LinearSlot slot : kSlots) {
+        const char* suffix = linear_slot_name(slot);
+        const std::vector<LowRankFactors> fs = options.adapters->layers(prefix + suffix);
+        if (!fs.empty()) {
+          if (Status s = block->set_adapters(slot, fs); !s.ok()) {
+            return wrap(strf("block %u adapter %s", i, suffix).c_str(), std::move(s).take_error());
+          }
+        }
+      }
+    }
     run.layer = i;
     Result<BlockResult> done = block->run(run, false);
     host::trace_mark("blk_run_end", i);

@@ -30,6 +30,9 @@ const std::vector<std::string>& wan22_adapter_layers();
 // The native 2D DiT model's layers an adapter can address, sorted.
 const std::vector<std::string>& dit2d_adapter_layers(std::string_view family);
 
+// The MiniMax H3 model's layers an adapter can address, sorted (50 blocks).
+const std::vector<std::string>& h3_adapter_layers();
+
 // The descriptors of a job as the models layer takes them. The gateway resolves a name to its file and the core does not guess at the store, so
 // a descriptor with no path is refused.
 Result<std::vector<models::AdapterRequest>> adapter_requests(const std::vector<LoraSpec>& loras);

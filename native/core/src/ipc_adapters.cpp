@@ -79,6 +79,23 @@ const std::vector<std::string>& dit2d_adapter_layers(std::string_view family) {
   return family.starts_with("krea") ? krea : qwen;
 }
 
+const std::vector<std::string>& h3_adapter_layers() {
+  static const std::vector<std::string> names = [] {
+    std::vector<std::string> list;
+    constexpr std::array<const char*, 6> suffixes{
+        "attn.qkv_proj", "attn.out_proj", "attn.gate_proj", "mlp.fc1", "mlp.fc2", "adaln_proj.linear"
+    };
+    list.reserve(50 * suffixes.size());
+    for (std::uint32_t b = 0; b < 50; ++b) {
+      const std::string p = "blocks." + std::to_string(b) + ".";
+      for (const char* s : suffixes) list.push_back(p + s);
+    }
+    std::sort(list.begin(), list.end());
+    return list;
+  }();
+  return names;
+}
+
 Result<std::vector<models::AdapterRequest>> adapter_requests(const std::vector<LoraSpec>& loras) {
   std::vector<models::AdapterRequest> requests;
   requests.reserve(loras.size());
@@ -121,8 +138,10 @@ Result<std::unique_ptr<StackAdapterProvider>> open_job_adapters(std::string_view
   if (!requests) return std::move(requests).take_error();
   const std::string_view canon = models::canonical_family(family);
   const bool dit2d = canon.starts_with("qwen21_") || canon.starts_with("krea");
+  const bool is_h3 = canon.starts_with("h3_");
   const std::vector<std::string>& layers = (canon == "wan22") ? wan22_adapter_layers()
-      : dit2d ? dit2d_adapter_layers(canon) : ltx25_adapter_layers();
+      : dit2d ? dit2d_adapter_layers(canon)
+      : is_h3 ? h3_adapter_layers() : ltx25_adapter_layers();
   Result<models::AdapterStack> stack = models::AdapterStack::open(family, checkpoint_root, requests.value(), declared, layers);
   if (!stack) return std::move(stack).take_error();
   return std::make_unique<StackAdapterProvider>(std::move(stack).value());
