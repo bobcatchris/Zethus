@@ -159,7 +159,7 @@ struct Qwen21DiT::Impl {
   std::vector<float> txt_norm;
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
-  std::unique_ptr<DitBlock> block;  // one resident block, streamed across the family
+  std::vector<std::unique_ptr<DitBlock>> resident;  // resident blocks in VRAM; last slot streams any tail
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
 
@@ -168,7 +168,7 @@ struct Qwen21DiT::Impl {
 };
 
 Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count,
-                                        const models::AdapterStack* adapters) {
+                                        const models::AdapterStack* adapters, std::uint64_t resident_budget_bytes) {
   if (block_count == 0 || block_count > 32) {
     return make_error(Errc::InvalidArgument, strf("dit2d(Qwen21): %u blocks asked, the family has 32", block_count));
   }
@@ -203,12 +203,26 @@ Result<Qwen21DiT> Qwen21DiT::create(host::Context& context, const SafetensorsFil
   impl->file = &file;
   impl->block_total = block_count;
   impl->adapters = adapters;
+  const std::uint64_t before_b0 = context.allocation_stats().live_bytes;
   Result<DitBlock> b = qwen21_turbo_block(context, file, 0, DType::F32, impl->attention);
   if (!b) return std::move(b).take_error();
   if (adapters != nullptr) {
     if (Status s = b.value().set_adapters(*adapters, 0); !s.ok()) return std::move(s).take_error();
   }
-  impl->block = std::make_unique<DitBlock>(std::move(b).value());
+  const std::uint64_t after_b0 = context.allocation_stats().live_bytes;
+  const std::uint64_t per_block = after_b0 > before_b0 ? (after_b0 - before_b0) : 0;
+  impl->resident.push_back(std::make_unique<DitBlock>(std::move(b).value()));
+  impl->loaded_block = 0;
+  for (std::uint32_t i = 1; i < block_count && resident_budget_bytes > 0 && per_block > 0; ++i) {
+    if (context.allocation_stats().live_bytes + per_block > resident_budget_bytes) break;
+    Result<DitBlock> bi = qwen21_turbo_block(context, file, i, DType::F32, impl->attention);
+    if (!bi) return std::move(bi).take_error();
+    if (adapters != nullptr) {
+      if (Status s = bi.value().set_adapters(*adapters, i); !s.ok()) return std::move(s).take_error();
+    }
+    impl->resident.push_back(std::make_unique<DitBlock>(std::move(bi).value()));
+    impl->loaded_block = i;
+  }
   return Qwen21DiT(std::move(impl));
 }
 
@@ -218,6 +232,7 @@ Qwen21DiT::Qwen21DiT(Qwen21DiT&&) noexcept = default;
 Qwen21DiT& Qwen21DiT::operator=(Qwen21DiT&&) noexcept = default;
 
 std::uint32_t Qwen21DiT::block_count() const noexcept { return impl_->block_total; }
+std::uint32_t Qwen21DiT::resident_block_count() const noexcept { return static_cast<std::uint32_t>(impl_->resident.size()); }
 
 Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, const std::vector<float>& text, std::uint32_t height,
                                           std::uint32_t width, double t) const {
@@ -289,15 +304,22 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   io.modulation = std::span<const float>(modulation);
   io.segments = std::span<const h3::Segment>(segments, 2);
   io.rope = &rope.value();
+  const bool all_resident = im.resident.size() == im.block_total;
   for (std::uint32_t i = 0; i < im.block_total; ++i) {
-    if (i != im.loaded_block) {
-      if (Status s = im.block->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
-      im.loaded_block = i;
-      if (im.adapters != nullptr) {
-        if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
+    DitBlock* active = nullptr;
+    if (all_resident || i + 1 < im.resident.size()) {
+      active = im.resident[i].get();
+    } else {
+      active = im.resident.back().get();
+      if (i != im.loaded_block) {
+        if (Status s = active->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
+        im.loaded_block = i;
+        if (im.adapters != nullptr) {
+          if (Status s = active->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
+        }
       }
     }
-    Result<DitBlockResult> r = im.block->run(io);
+    Result<DitBlockResult> r = active->run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }

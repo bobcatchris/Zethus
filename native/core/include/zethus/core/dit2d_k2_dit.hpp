@@ -22,12 +22,13 @@ class K2DiT {
   // (1..28). The production pipeline asks for all 28; a host smoke test may ask for fewer,
   // since one K2 block holds its layers as float32 on the mock backend (about 2 GB each).
   static Result<K2DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 28,
-                              const models::AdapterStack* adapters = nullptr);
+                              const models::AdapterStack* adapters = nullptr, std::uint64_t resident_budget_bytes = 0);
   ~K2DiT();
   K2DiT(K2DiT&&) noexcept;
   K2DiT& operator=(K2DiT&&) noexcept;
 
   std::uint32_t block_count() const noexcept;
+  std::uint32_t resident_block_count() const noexcept;
 
   // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
   // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's

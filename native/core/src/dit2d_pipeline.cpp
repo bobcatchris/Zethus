@@ -227,15 +227,29 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (!opened) return std::move(opened).take_error();
     stack.emplace(std::move(opened).value());
   }
+  std::uint64_t resident_budget_bytes = 0;
+  if (Result<host::BackendDescription> desc = plugin.value().describe(); desc && desc.value().device) {
+    if (Result<host::DeviceInfo> info = ctx.value().info(); info && info.value().total_memory_bytes > 0) {
+      const auto& dev = info.value();
+      constexpr std::uint64_t kHeadroom = 3584ull * 1024ull * 1024ull;  // 3.5 GiB for activations/scratch/desktop
+      const std::uint64_t cap85 = (dev.total_memory_bytes / 100ull) * 85ull;
+      const std::uint64_t avail = dev.free_memory_bytes > 0 ? std::min(dev.free_memory_bytes, dev.total_memory_bytes)
+                                                            : dev.total_memory_bytes;
+      const std::uint64_t after_headroom = avail > kHeadroom ? (avail - kHeadroom) : 0;
+      resident_budget_bytes = std::min(cap85, after_headroom);
+    }
+  }
   const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
   std::optional<Qwen21DiT> qwen_dit;
   std::optional<K2DiT> krea_dit;
   if (krea) {
-    Result<K2DiT> made = K2DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr);
+    Result<K2DiT> made = K2DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr,
+                                       resident_budget_bytes);
     if (!made) return std::move(made).take_error();
     krea_dit.emplace(std::move(made).value());
   } else {
-    Result<Qwen21DiT> made = Qwen21DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr);
+    Result<Qwen21DiT> made = Qwen21DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr,
+                                              resident_budget_bytes);
     if (!made) return std::move(made).take_error();
     qwen_dit.emplace(std::move(made).value());
   }

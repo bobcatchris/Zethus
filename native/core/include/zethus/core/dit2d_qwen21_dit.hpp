@@ -21,12 +21,13 @@ class Qwen21DiT {
   // `block_count` lets a host test load a prefix of the 32 blocks (a whole model is far too large
   // for the mock's host memory); the pipeline asks for all of them.
   static Result<Qwen21DiT> create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count = 32,
-                                  const models::AdapterStack* adapters = nullptr);
+                                  const models::AdapterStack* adapters = nullptr, std::uint64_t resident_budget_bytes = 0);
   ~Qwen21DiT();
   Qwen21DiT(Qwen21DiT&&) noexcept;
   Qwen21DiT& operator=(Qwen21DiT&&) noexcept;
 
   std::uint32_t block_count() const noexcept;
+  std::uint32_t resident_block_count() const noexcept;
 
   // latent: [tokens, 64] patchified latent; text: [text_tokens, 4096] Qwen3-VL hidden states;
   // height/width: the target image's patch grid (so the rope's height/width axes are centered).

@@ -384,7 +384,7 @@ struct K2DiT::Impl {
 
   const SafetensorsFile* file{nullptr};
   std::uint32_t block_total{0};
-  std::unique_ptr<DitBlock> block;  // one resident K2 block, streamed across the family
+  std::vector<std::unique_ptr<DitBlock>> resident;  // resident K2 blocks in VRAM; last slot streams any tail
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
@@ -393,7 +393,7 @@ struct K2DiT::Impl {
 };
 
 Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file, std::uint32_t block_count,
-                                const models::AdapterStack* adapters) {
+                                const models::AdapterStack* adapters, std::uint64_t resident_budget_bytes) {
   if (block_count == 0 || block_count > 28) {
     return make_error(Errc::InvalidArgument, strf("dit2d(K2): %u blocks asked, the family has 28", block_count));
   }
@@ -447,12 +447,26 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   impl->file = &file;
   impl->block_total = block_count;
   impl->adapters = adapters;
+  const std::uint64_t before_b0 = context.allocation_stats().live_bytes;
   Result<DitBlock> b = krea2_turbo_block(context, file, 0, DType::F32);
   if (!b) return std::move(b).take_error();
   if (adapters != nullptr) {
     if (Status s = b.value().set_adapters(*adapters, 0); !s.ok()) return std::move(s).take_error();
   }
-  impl->block = std::make_unique<DitBlock>(std::move(b).value());
+  const std::uint64_t after_b0 = context.allocation_stats().live_bytes;
+  const std::uint64_t per_block = after_b0 > before_b0 ? (after_b0 - before_b0) : 0;
+  impl->resident.push_back(std::make_unique<DitBlock>(std::move(b).value()));
+  impl->loaded_block = 0;
+  for (std::uint32_t i = 1; i < block_count && resident_budget_bytes > 0 && per_block > 0; ++i) {
+    if (context.allocation_stats().live_bytes + per_block > resident_budget_bytes) break;
+    Result<DitBlock> bi = krea2_turbo_block(context, file, i, DType::F32);
+    if (!bi) return std::move(bi).take_error();
+    if (adapters != nullptr) {
+      if (Status s = bi.value().set_adapters(*adapters, i); !s.ok()) return std::move(s).take_error();
+    }
+    impl->resident.push_back(std::make_unique<DitBlock>(std::move(bi).value()));
+    impl->loaded_block = i;
+  }
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
     if (!ml) return std::move(ml).take_error();
@@ -469,6 +483,7 @@ K2DiT::K2DiT(K2DiT&&) noexcept = default;
 K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 
 std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
+std::uint32_t K2DiT::resident_block_count() const noexcept { return static_cast<std::uint32_t>(impl_->resident.size()); }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w) const {
@@ -556,13 +571,20 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
+  const bool all_resident = im.resident.size() == im.block_total;
   for (std::size_t i = 0; i < im.block_total; ++i) {
     const std::uint32_t idx = static_cast<std::uint32_t>(i);
-    if (idx != im.loaded_block) {
-      if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
-      im.loaded_block = idx;
-      if (im.adapters != nullptr) {
-        if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+    DitBlock* active = nullptr;
+    if (all_resident || idx + 1 < im.resident.size()) {
+      active = im.resident[idx].get();
+    } else {
+      active = im.resident.back().get();
+      if (idx != im.loaded_block) {
+        if (Status s = krea2_reload_block(*active, *im.file, idx); !s.ok()) return std::move(s).take_error();
+        im.loaded_block = idx;
+        if (im.adapters != nullptr) {
+          if (Status s = active->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+        }
       }
     }
     std::vector<float> mod(tvec.size());
@@ -571,7 +593,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
     DitBlockIO io{&stream, T_total, &row};
     if (rope) io.rope = &rope.value();
-    Result<DitBlockResult> r = im.block->run(io);
+    Result<DitBlockResult> r = active->run(io);
     if (!r) return std::move(r).take_error();
     stream = std::move(r.value().x);
   }
