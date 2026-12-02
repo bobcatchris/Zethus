@@ -21,7 +21,10 @@
 namespace zethus::core::dit2d {
 
 struct DitBlockIO {
-  const std::vector<float>* src{nullptr};  // the residual stream in, [tokens * hidden]
+  const std::vector<float>* src{nullptr};  // the residual stream in, [tokens * hidden]; unused when `hidden` is set
+  // On-device residual stream [tokens, hidden] in the block's activation dtype. When set, the block
+  // reads from and writes to `hidden` in place without host<->device round-trips.
+  const host::Buffer* hidden{nullptr};
   std::uint64_t tokens{0};
   // The native Krea block's DoubleSharedModulation row ([6 * hidden]); broadcast over the
   // sequence. When null, the run uses the no-AdaLN shift-0/scale-0/gate-1 pattern.

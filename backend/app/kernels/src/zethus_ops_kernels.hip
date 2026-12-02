@@ -45,6 +45,7 @@ constexpr uint32_t kShift = 1u << 3;
 constexpr uint32_t kScalePlusOne = 1u << 4;
 constexpr uint32_t kSilu = 1u << 5;  // ABI 1.2: after the shift, v = v * sigmoid(v)
 constexpr uint32_t kL2Clamp = 1u << 6;  // ABI 1.17: divide by max(L2 norm, eps), then multiply by sqrt(cols)
+constexpr uint32_t kLayerNorm = 1u << 7;  // mean-subtracted LayerNorm: (x - mean) / sqrt(var + eps)
 constexpr uint32_t kHeadRopeNorm = 1u << 0;  // ABI 1.11: HEAD_ROPE's flag, the head's RMS norm with a weight before the rotation
 constexpr uint32_t kConvertAffine = 1u << 0;  // ABI 1.14: CONVERT_ROWS' flag, x * factor[c] + shift[c] before the rounding to the result's type
 
@@ -167,9 +168,22 @@ template <class A, class X>
 __device__ __forceinline__ void row_norm(const void* x, void* y, const void* weight, const void* scale, const void* shift, uint32_t cols,
                                          float eps, uint32_t flags, float* lds) {
   const uint32_t base = blockIdx.x * cols;
-  float inverse = 1.0f, denominator = 1.0f;
+  float inverse = 1.0f, denominator = 1.0f, mean_val = 0.0f;
   const float sqrt_cols = (flags & kL2Clamp) != 0u ? sqrtf(static_cast<float>(cols)) : 1.0f;
-  if ((flags & (kRms | kL2Clamp)) != 0u) {
+  if ((flags & kLayerNorm) != 0u) {
+    float partial_sum = 0.0f;
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+      partial_sum += A::load(x, base + c);
+    }
+    mean_val = block_sum(partial_sum, lds) / static_cast<float>(cols);
+    float partial_sq = 0.0f;
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+      const float d = A::load(x, base + c) - mean_val;
+      partial_sq += d * d;
+    }
+    const float total_sq = block_sum(partial_sq, lds);
+    inverse = 1.0f / sqrtf(total_sq / static_cast<float>(cols) + eps);
+  } else if ((flags & (kRms | kL2Clamp)) != 0u) {
     float partial = 0.0f;
     for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
       const float v = A::load(x, base + c);
@@ -181,6 +195,7 @@ __device__ __forceinline__ void row_norm(const void* x, void* y, const void* wei
   }
   for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
     float v = A::load(x, base + c);
+    if ((flags & kLayerNorm) != 0u) v = (v - mean_val) * inverse;
     if ((flags & kRms) != 0u) v *= inverse;
     if ((flags & kL2Clamp) != 0u) {
       v /= denominator;  // Keep quotient, sqrt(C) and weight as separate float32 operations.

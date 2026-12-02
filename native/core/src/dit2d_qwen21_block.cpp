@@ -73,10 +73,8 @@ Status store(host::Context& ctx, const host::Buffer& buffer, DType type, std::ui
 // --------------------------------------------------------------------------- the modulated norm
 
 // img_norm1/img_norm2 = nn.LayerNorm(hidden, elementwise_affine=False, eps=1e-6), then
-// x * (1 + scale) + shift. The plugin ABI's ROW_NORM is RMS or none, so this is host float32
-// (double sums, one rounding of the inverse, as ltx25_model.cpp's output head forms its norm).
-// The provider is given the run's modulation rows and segments, so the prefix (t=0) and target
-// (step) regions keep their own scale/shift without rebuilding the block.
+// x * (1 + scale) + shift, executed directly on the device via ZETHUS_OP_ROW_NORM with
+// ZETHUS_ROWNORM_LAYERNORM (zero GPU->CPU->GPU syncs).
 class Qwen21NormProviderImpl final : public NormProvider {
  public:
   Status modulate(const NormCall& call) override {
@@ -85,42 +83,54 @@ class Qwen21NormProviderImpl final : public NormProvider {
       return make_error(Errc::InvalidArgument, "dit2d(Qwen21): a norm call has no buffers");
     }
     const std::uint64_t row_values = static_cast<std::uint64_t>(h3::kAdaChunks) * D;
+    const std::uint64_t mod_bytes = static_cast<std::uint64_t>(call.modulation.size()) * sizeof(float);
+    if (mod_bytes == 0) {
+      return make_error(Errc::InvalidArgument, "dit2d(Qwen21): a norm call has no modulation rows");
+    }
+    if (!mod_buf_ || mod_ctx_ != call.context || mod_bytes_ < mod_bytes) {
+      Result<host::Buffer> b = call.context->allocate(mod_bytes);
+      if (!b) return std::move(b).take_error();
+      mod_buf_.emplace(std::move(b).value());
+      mod_ctx_ = call.context;
+      mod_bytes_ = mod_bytes;
+      cached_mod_.clear();
+    }
+    if (cached_mod_.size() != call.modulation.size() ||
+        std::memcmp(cached_mod_.data(), call.modulation.data(), mod_bytes) != 0) {
+      if (Status s = call.context->upload(*mod_buf_, 0, std::as_bytes(call.modulation)); !s.ok()) return s;
+      cached_mod_.assign(call.modulation.begin(), call.modulation.end());
+    }
+    const std::uint64_t act_bytes = call.activation == DType::F32 ? 4u : 2u;
+    const zethus_dtype act_abi = call.activation == DType::BF16 ? ZETHUS_DTYPE_BF16 : ZETHUS_DTYPE_F32;
     for (const h3::Segment& seg : call.segments) {
-      const std::uint64_t rows = seg.rows;
-      Result<std::vector<float>> in =
-          fetch(*call.context, *call.src, call.activation, rows * D, static_cast<std::uint64_t>(seg.first) * D);
-      if (!in) return std::move(in).take_error();
       if (call.modulation.size() < (static_cast<std::size_t>(seg.row) + 1) * row_values) {
         return make_error(Errc::InvalidArgument, "dit2d(Qwen21): a segment names a modulation row the run does not have");
       }
-      const float* scale = call.modulation.data() + static_cast<std::size_t>(seg.row) * row_values + call.scale_chunk * D;
-      const float* shift = call.modulation.data() + static_cast<std::size_t>(seg.row) * row_values + call.shift_chunk * D;
-      const double eps = call.eps;
-      std::vector<float> out(static_cast<std::size_t>(rows) * D);
-      std::vector<double> centered(D);
-      for (std::uint64_t r = 0; r < rows; ++r) {
-        const float* x = in.value().data() + r * D;
-        float* y = out.data() + r * D;
-        double sum = 0.0;
-        for (std::uint64_t j = 0; j < D; ++j) sum += static_cast<double>(x[j]);
-        const double mean = sum / static_cast<double>(D);
-        double squares = 0.0;
-        for (std::uint64_t j = 0; j < D; ++j) {
-          centered[j] = static_cast<double>(x[j]) - mean;
-          squares += centered[j] * centered[j];
-        }
-        const float inverse = static_cast<float>(1.0 / std::sqrt(squares / static_cast<double>(D) + eps));
-        for (std::uint64_t j = 0; j < D; ++j) {
-          const float unit = static_cast<float>(centered[j]) * inverse;
-          y[j] = unit * (1.0F + scale[j]) + shift[j];
-        }
-      }
-      if (Status s = store(*call.context, *call.dst, call.activation, static_cast<std::uint64_t>(seg.first) * D, out); !s.ok()) {
+      zethus_op_desc d = host::make_op_desc();
+      d.kind = ZETHUS_OP_ROW_NORM;
+      d.dtype = act_abi;
+      d.aux_dtype = ZETHUS_DTYPE_F32;
+      d.rows = static_cast<std::int64_t>(seg.rows);
+      d.cols = static_cast<std::int64_t>(D);
+      d.eps = static_cast<float>(call.eps);
+      d.flags = ZETHUS_ROWNORM_LAYERNORM | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE;
+      const std::uint64_t data_off = static_cast<std::uint64_t>(seg.first) * D * act_bytes;
+      const std::uint64_t scale_off = (static_cast<std::uint64_t>(seg.row) * row_values + call.scale_chunk * D) * sizeof(float);
+      const std::uint64_t shift_off = (static_cast<std::uint64_t>(seg.row) * row_values + call.shift_chunk * D) * sizeof(float);
+      if (Status s = run_op(*call.context, d,
+                            {{call.src, data_off}, {call.dst, data_off}, {&*mod_buf_, scale_off}, {&*mod_buf_, shift_off}});
+          !s.ok()) {
         return s;
       }
     }
     return {};
   }
+
+ private:
+  const host::Context* mod_ctx_{nullptr};
+  std::uint64_t mod_bytes_{0};
+  std::optional<host::Buffer> mod_buf_;
+  std::vector<float> cached_mod_;
 };
 
 // -------------------------------------------------------------------------------------- the rope

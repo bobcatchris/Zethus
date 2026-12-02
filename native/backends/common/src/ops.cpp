@@ -22,7 +22,8 @@ Result<DType> dtype_from_code(const char* field, std::int32_t code) {
 }
 
 constexpr std::uint32_t kRowNormFlags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_WEIGHT | ZETHUS_ROWNORM_SCALE |
-                                        ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU | ZETHUS_ROWNORM_L2_CLAMP;
+                                        ZETHUS_ROWNORM_SHIFT | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SILU |
+                                        ZETHUS_ROWNORM_L2_CLAMP | ZETHUS_ROWNORM_LAYERNORM;
 constexpr std::uint32_t kConvFlags = ZETHUS_CONV_BIAS | ZETHUS_CONV_REPLICATE_AXIS0 | ZETHUS_CONV_REPLICATE_AXIS1 |
                                      ZETHUS_CONV_REPLICATE_AXIS2 |
                                      ZETHUS_CONV_REFLECT_AXIS0 | ZETHUS_CONV_REFLECT_AXIS1 | ZETHUS_CONV_REFLECT_AXIS2;
@@ -874,7 +875,8 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   // Kind specific rules.
   const bool clamp = p.kind == OpKind::Clamp;
   const bool l2_clamp = p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_L2_CLAMP);
-  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || l2_clamp ||
+  const bool layernorm = p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_LAYERNORM);
+  const bool wants_eps = (p.kind == OpKind::RowNorm && p.has(ZETHUS_ROWNORM_RMS)) || l2_clamp || layernorm ||
                          (head_rope && p.has(ZETHUS_HEAD_ROPE_NORM)) || clamp ||
                          p.kind == OpKind::QwenGdnConv || p.kind == OpKind::QwenGdnHeads || p.kind == OpKind::QwenAttnPrep;
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
@@ -884,6 +886,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
     if (l2_clamp && p.has(ZETHUS_ROWNORM_RMS)) return invalid("op: ROW_NORM L2_CLAMP and RMS are mutually exclusive");
+    if (layernorm && (p.has(ZETHUS_ROWNORM_RMS) || l2_clamp)) {
+      return invalid("op: ROW_NORM LAYERNORM is mutually exclusive with RMS and L2_CLAMP");
+    }
     if (p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE) && !p.has(ZETHUS_ROWNORM_SCALE)) {
       return invalid("op: ROW_NORM SCALE_PLUS_ONE needs SCALE");
     }

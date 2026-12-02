@@ -410,13 +410,17 @@ Status DitBlock::use_resident(std::uint32_t index) { return impl_->block.use_res
 bool DitBlock::resident_ready() const noexcept { return impl_->block.resident_ready(); }
 
 Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
-  if (io.src == nullptr || io.tokens == 0) {
+  if ((io.src == nullptr && io.hidden == nullptr) || io.tokens == 0) {
     return make_error(Errc::InvalidArgument, "dit2d: run needs an input buffer and tokens");
   }
   const std::uint32_t T = static_cast<std::uint32_t>(io.tokens), D = impl_->dims.hidden;
   BlockInputs in;
   in.tokens = T;
-  in.x = std::span<const float>(io.src->data(), static_cast<std::size_t>(T) * D);
+  if (io.hidden != nullptr) {
+    in.hidden = io.hidden;
+  } else {
+    in.x = std::span<const float>(io.src->data(), static_cast<std::size_t>(T) * D);
+  }
   // Krea (sigmoid attention gate) and, since B3-C, Qwen21 (real rope + prefix mask) run Provided;
   // a block without a provider runs Dense.
   in.attention = impl_->provider ? Attention::Provided : Attention::Dense;

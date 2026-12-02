@@ -583,6 +583,11 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
+  Result<host::Buffer> dev_stream = im.ctx.allocate(stream.size() * sizeof(float));
+  if (!dev_stream) return std::move(dev_stream).take_error();
+  if (Status s = im.ctx.upload(dev_stream.value(), 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+    return std::move(s).take_error();
+  }
   const bool resident_active = im.block->resident_ready();
   const bool all_resident = resident_active && im.resident_count == im.block_total;
   const std::uint32_t pinned_count =
@@ -610,11 +615,16 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     for (std::size_t j = 0; j < mod.size(); ++j) mod[j] = tvec[j] + im.block_mod_lin[i][j];
     const std::vector<float> row = native_mod_row(double_modulation(mod));
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
-    DitBlockIO io{&stream, T_total, &row};
+    DitBlockIO io;
+    io.hidden = &dev_stream.value();
+    io.tokens = T_total;
+    io.modulation_row = &row;
     if (rope) io.rope = &rope.value();
     Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
-    stream = std::move(r.value().x);
+  }
+  if (Status s = im.ctx.download(dev_stream.value(), 0, std::as_writable_bytes(std::span<float>(stream))); !s.ok()) {
+    return std::move(s).take_error();
   }
 
   // 6. last: RMSNorm(6144) + (1 + scale) * x + shift (SimpleModulation: scale, shift = tm + lin)

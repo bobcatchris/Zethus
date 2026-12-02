@@ -1319,6 +1319,7 @@ enum {
   ZETHUS_ROWNORM_SCALE_PLUS_ONE = 1u << 4,
   ZETHUS_ROWNORM_SILU = 1u << 5, /* ABI 1.2 */
   ZETHUS_ROWNORM_L2_CLAMP = 1u << 6, /* ABI 1.21: eps is an L2 denominator floor, incompatible with RMS */
+  ZETHUS_ROWNORM_LAYERNORM = 1u << 7, /* mean-subtracted LayerNorm: (x - mean) / sqrt(var + eps), incompatible with RMS/L2_CLAMP */
   ZETHUS_SOFTMAX_OUTPUT_AUX = 1u << 0,
   ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
   ZETHUS_HEADS_MERGE_GATE = 1u << 0,

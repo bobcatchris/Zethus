@@ -101,6 +101,7 @@ Status run_row_norm(const OpProblem& p, const OpOperands& o) {
   if (p.has(ZETHUS_ROWNORM_SHIFT)) shift = load_vector(p.aux_dtype, o.ptr[at++], cols);
   const bool rms = p.has(ZETHUS_ROWNORM_RMS);
   const bool l2_clamp = p.has(ZETHUS_ROWNORM_L2_CLAMP);
+  const bool layernorm = p.has(ZETHUS_ROWNORM_LAYERNORM);
   const float sqrt_cols = l2_clamp ? std::sqrt(static_cast<float>(cols)) : 1.0f;
   const bool plus_one = p.has(ZETHUS_ROWNORM_SCALE_PLUS_ONE);
   const bool silu = p.has(ZETHUS_ROWNORM_SILU);
@@ -108,8 +109,19 @@ Status run_row_norm(const OpProblem& p, const OpOperands& o) {
   for (std::int64_t r = 0; r < p.rows; ++r) {
     const std::uint64_t first = static_cast<std::uint64_t>(r) * cols;
     load_row(p.dtype, o.ptr[0], first, cols, row.data());
-    float inv = 1.0f, denominator = 1.0f;
-    if (rms || l2_clamp) {
+    float inv = 1.0f, denominator = 1.0f, mean_val = 0.0f;
+    if (layernorm) {
+      double sum = 0.0;
+      for (float v : row) sum += static_cast<double>(v);
+      const double mean = sum / static_cast<double>(cols);
+      mean_val = static_cast<float>(mean);
+      double sq = 0.0;
+      for (float v : row) {
+        const double d = static_cast<double>(v) - mean;
+        sq += d * d;
+      }
+      inv = static_cast<float>(1.0 / std::sqrt(sq / static_cast<double>(cols) + static_cast<double>(p.eps)));
+    } else if (rms || l2_clamp) {
       double sum = 0.0;
       for (float v : row) sum += static_cast<double>(v) * static_cast<double>(v);
       if (rms) {
@@ -121,6 +133,7 @@ Status run_row_norm(const OpProblem& p, const OpOperands& o) {
     }
     for (std::size_t c = 0; c < row.size(); ++c) {
       float v = row[c];
+      if (layernorm) v = (v - mean_val) * inv;
       if (rms) v *= inv;
       // Wan normalizes first, then multiplies by sqrt(C), then gamma: keep the float32 rounding points.
       if (l2_clamp) {

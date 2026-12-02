@@ -307,6 +307,13 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   io.modulation = std::span<const float>(modulation);
   io.segments = std::span<const h3::Segment>(segments, 2);
   io.rope = &rope.value();
+  Result<host::Buffer> dev_stream = im.ctx.allocate(stream.size() * sizeof(float));
+  if (!dev_stream) return std::move(dev_stream).take_error();
+  if (Status s = im.ctx.upload(dev_stream.value(), 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  io.src = nullptr;
+  io.hidden = &dev_stream.value();
   for (std::uint32_t i = 0; i < im.block_total; ++i) {
     if (im.all_resident) {
       if (Status s = im.block->use_resident(i); !s.ok()) return std::move(s).take_error();
@@ -322,7 +329,9 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
     }
     Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
-    stream = std::move(r.value().x);
+  }
+  if (Status s = im.ctx.download(dev_stream.value(), 0, std::as_writable_bytes(std::span<float>(stream))); !s.ok()) {
+    return std::move(s).take_error();
   }
 
   // norm_out + proj_out on the target tokens only: LayerNorm(eps 1e-6) then x * (1 + scale),
