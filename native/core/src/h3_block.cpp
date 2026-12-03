@@ -1734,6 +1734,9 @@ Status H3Block::Impl::make_resident(std::uint32_t blocks,
     std::swap(vectors, fresh_vectors);
     resident_sets_[j] = std::move(fresh);
     resident_vectors_[j] = std::move(fresh_vectors);
+    // Drain each block's upload so the vendor runtime reuses one staging buffer instead of
+    // accumulating concurrent pinned staging allocations across 20+ blocks.
+    (void)ctx->synchronize();
   }
   return {};
 }
