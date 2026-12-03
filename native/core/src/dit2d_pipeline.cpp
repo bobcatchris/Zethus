@@ -80,6 +80,15 @@ Result<media::RgbaImage> to_image(const wan22::VaeTensor& rgb, std::uint32_t wid
 
 }  // namespace
 
+std::uint64_t denoise_resident_budget_bytes(bool krea, std::uint64_t total_bytes, std::uint64_t free_bytes) noexcept {
+  constexpr std::uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+  const std::uint64_t avail = free_bytes > 0 ? std::min(free_bytes, total_bytes) : total_bytes;
+  const std::uint64_t reserve = (krea ? 3ull : 9ull) * kGiB;
+  const std::uint64_t after_reserve = avail > reserve ? avail - reserve : 0;
+  if (krea) return after_reserve;
+  return std::min((total_bytes / 100ull) * 55ull, after_reserve);
+}
+
 Dit2dPipeline::Dit2dPipeline(PipelineFiles files, models::dit2d::FamilySpec spec)
     : files_(std::move(files)), spec_(std::move(spec)) {}
 
@@ -231,12 +240,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (Result<host::BackendDescription> desc = plugin.value().describe(); desc && desc.value().device) {
     if (Result<host::DeviceInfo> info = ctx.value().info(); info && info.value().total_memory_bytes > 0) {
       const auto& dev = info.value();
-      constexpr std::uint64_t kHeadroom = 9216ull * 1024ull * 1024ull;  // 9.0 GiB for 1K-2K dense attention scratch + desktop
-      const std::uint64_t cap55 = (dev.total_memory_bytes / 100ull) * 55ull;
-      const std::uint64_t avail = dev.free_memory_bytes > 0 ? std::min(dev.free_memory_bytes, dev.total_memory_bytes)
-                                                            : dev.total_memory_bytes;
-      const std::uint64_t after_headroom = avail > kHeadroom ? (avail - kHeadroom) : 0;
-      resident_budget_bytes = std::min(cap55, after_headroom);
+      resident_budget_bytes = denoise_resident_budget_bytes(krea, dev.total_memory_bytes, dev.free_memory_bytes);
     }
   }
   const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
@@ -255,8 +259,8 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   }
   // When every block is resident in VRAM, the transformer mmap is no longer needed during denoise:
   // close it and trim the host working set before step 1.
-  const bool all_resident = krea ? (krea_dit->resident_block_count() == blocks)
-                                 : (qwen_dit->resident_block_count() == blocks);
+  const std::uint32_t resident_blocks = krea ? krea_dit->resident_block_count() : qwen_dit->resident_block_count();
+  const bool all_resident = resident_blocks == blocks;
   if (all_resident) {
     file->close();
 #if defined(_WIN32)
@@ -365,6 +369,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.served_width = plan_res->width;
   outcome.served_height = plan_res->height;
   outcome.steps_executed = total_steps;
+  outcome.blocks_resident = resident_blocks;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";

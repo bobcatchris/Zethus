@@ -4637,6 +4637,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   w.key("width").raw(json_number(res.value().served_width));
   w.key("height").raw(json_number(res.value().served_height));
   w.key("steps").raw(json_number(res.value().steps_executed));
+  w.key("blocks_resident").raw(json_number(res.value().blocks_resident));
   w.key("format").value(res.value().format);
   w.key("duration_ms").raw(json_number(rounded(res.value().duration_ms, 10.0)));
   w.key("vram_dedicated_peak_mb").raw(json_number(static_cast<double>(res.value().peak_memory_bytes) / (1024.0 * 1024.0)));

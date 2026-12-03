@@ -54,6 +54,7 @@ struct PipelineOutcome {
   std::uint32_t served_width = 0;
   std::uint32_t served_height = 0;
   std::uint32_t steps_executed = 0;
+  std::uint32_t blocks_resident = 0;
   double duration_ms = 0.0;
   std::size_t peak_memory_bytes = 0;
   std::string format;
@@ -61,6 +62,10 @@ struct PipelineOutcome {
 };
 
 using CancelFn = std::function<bool()>;
+
+// The denoise block-bank budget. Qwen keeps its dense-attention 55%/9 GiB policy; Krea's Flash path
+// uses the measured available VRAM after a smaller 3 GiB reserve. Pure for residency boundary tests.
+std::uint64_t denoise_resident_budget_bytes(bool krea, std::uint64_t total_bytes, std::uint64_t free_bytes) noexcept;
 
 struct PipelineCallbacks {
   std::function<void(const char* name)> phase;
