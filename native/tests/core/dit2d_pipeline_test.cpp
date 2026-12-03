@@ -4,10 +4,40 @@
 // zethus_dit2d links models + runtime, so no checkpoint, no card and no plugin.
 #include "zt_test.hpp"
 
+#include <cstdlib>
+#include <optional>
+#include <string>
+
 #include "zethus/core/dit2d_pipeline.hpp"
 #include "zethus/models/dit2d.hpp"
 
 using namespace zethus;
+
+namespace {
+
+// A GPU-only model cannot use the mock's default 4 GiB and then silently compute large linears on the host.
+// Give the real-checkpoint Krea render enough simulated VRAM for all F32 DiT-level weights plus one W8A8 block.
+struct MockMemory {
+  explicit MockMemory(const char* mebibytes) {
+    if (const char* old = std::getenv("ZETHUS_MOCK_MEMORY_MB")) previous = old;
+#ifdef _WIN32
+    (void)_putenv_s("ZETHUS_MOCK_MEMORY_MB", mebibytes);
+#else
+    (void)setenv("ZETHUS_MOCK_MEMORY_MB", mebibytes, 1);
+#endif
+  }
+  ~MockMemory() {
+#ifdef _WIN32
+    (void)_putenv_s("ZETHUS_MOCK_MEMORY_MB", previous ? previous->c_str() : "");
+#else
+    if (previous) (void)setenv("ZETHUS_MOCK_MEMORY_MB", previous->c_str(), 1);
+    else (void)unsetenv("ZETHUS_MOCK_MEMORY_MB");
+#endif
+  }
+  std::optional<std::string> previous;
+};
+
+}  // namespace
 
 ZT_TEST(dit2d_pipeline, run_refuses_with_unsupported_until_the_native_path_is_real) {
   const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea2_turbo");
@@ -161,6 +191,7 @@ ZT_TEST(dit2d_pipeline, token_ids_without_an_encoder_are_refused_not_fabricated)
 }
 
 ZT_TEST(dit2d_pipeline, krea_renders_a_real_image_from_a_mid_layer_stack) {
+  const MockMemory mock_memory("8192");
   const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
   ZT_REQUIRE(spec != nullptr);
   const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);

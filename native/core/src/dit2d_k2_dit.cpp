@@ -1,6 +1,6 @@
 // Stage B3-B: the native Krea 2 DiT forward (the SingleStreamDiT port, krea2_mmdit.py).
 //
-// The DiT-level pieces run as host math on the context/latent tokens:
+// The DiT-level pieces run on the device, with host vectors only at the input/output/cache boundaries:
 //   first       Linear(64, 6144, bias) - the patchified latent [T, 64] -> [T, 6144]
 //   txtfusion   2 layerwise + 2 refiner TextFusionBlocks (prenorm, qknorm, sigmoid gate,
 //               no rope, SwiGLU) and the projector Linear(12, 1) - the [L, 12, 2560] text
@@ -27,10 +27,13 @@
 // multiple of 256 (the smoke run feeds all-valid tokens). The VAE decodes are the next stage.
 #include "zethus/core/dit2d_k2_dit.hpp"
 
+#include "ltx25_device.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <string>
@@ -93,7 +96,7 @@ Result<Mat> read_mat(const SafetensorsFile& file, const std::string& name) {
 struct Lin {
   Mat w;
   std::vector<float> b;  // empty when the layer has no bias
-  mutable std::optional<host::Buffer> dev_w;
+  mutable std::optional<host::Buffer> dev_w, dev_b;
 };
 
 // `name` is the module path ("first", "tmlp.0", "txtfusion.layerwise_blocks.1.attn.wq").
@@ -163,61 +166,62 @@ Status apply_host_adapters(Lin& dst, std::string_view module, const models::Adap
   return {};
 }
 
-// y = x @ W^T (+ b); x is [n, W.cols], y is [n, W.rows]. Runs on the GPU via ctx.gemm.
-void matvec(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n, float* y) {
-  if (!l.dev_w) {
-    Result<host::Buffer> wbuf = ctx.allocate(l.w.v.size() * sizeof(float));
-    if (wbuf && ctx.upload(wbuf.value(), 0, std::as_bytes(std::span<const float>(l.w.v))).ok()) {
-      l.dev_w.emplace(std::move(wbuf).value());
-    }
-  }
-  if (l.dev_w) {
-    const std::size_t x_count = static_cast<std::size_t>(n) * l.w.cols;
-    const std::size_t y_count = static_cast<std::size_t>(n) * l.w.rows;
-    Result<host::Buffer> dx = ctx.allocate(x_count * sizeof(float));
-    Result<host::Buffer> dy = ctx.allocate(y_count * sizeof(float));
-    if (dx && dy && ctx.upload(dx.value(), 0, std::as_bytes(std::span<const float>(x, x_count))).ok()) {
-      zethus_gemm_desc d = host::make_gemm_desc();
-      d.m = static_cast<std::int64_t>(n);
-      d.n = static_cast<std::int64_t>(l.w.rows);
-      d.k = static_cast<std::int64_t>(l.w.cols);
-      d.trans_a = 0;
-      d.trans_b = 1;
-      d.a_type = d.b_type = d.c_type = d.compute_type = ZETHUS_DTYPE_F32;
-      d.lda = static_cast<std::int64_t>(l.w.cols);
-      d.ldb = static_cast<std::int64_t>(l.w.cols);
-      d.ldc = static_cast<std::int64_t>(l.w.rows);
-      d.alpha = 1.0f;
-      d.beta = 0.0f;
-      if (ctx.gemm(d, {&dx.value(), 0}, {&*l.dev_w, 0}, {&dy.value(), 0}).ok() &&
-          ctx.download(dy.value(), 0, std::as_writable_bytes(std::span<float>(y, y_count))).ok()) {
-        if (!l.b.empty()) {
-          for (std::uint32_t i = 0; i < n; ++i) {
-            float* yr = y + static_cast<std::size_t>(i) * l.w.rows;
-            for (std::uint32_t r = 0; r < l.w.rows; ++r) yr[r] += l.b[r];
-          }
-        }
-        return;
-      }
-    }
-  }
-  for (std::uint32_t i = 0; i < n; ++i) {
-    for (std::uint32_t r = 0; r < l.w.rows; ++r) {
-      float acc = l.b.empty() ? 0.0F : l.b[r];
-      const float* wr = l.w.v.data() + static_cast<std::size_t>(r) * l.w.cols;
-      const float* xr = x + static_cast<std::size_t>(i) * l.w.cols;
-      for (std::uint32_t c = 0; c < l.w.cols; ++c) acc += xr[c] * wr[c];
-      y[static_cast<std::size_t>(i) * l.w.rows + r] = acc;
-    }
-  }
+inline Status run_op(host::Context& ctx, const zethus_op_desc& desc, std::initializer_list<host::BufferRef> refs) {
+  return ctx.op(desc, std::span<const host::BufferRef>(refs.begin(), refs.size()));
 }
 
-// The worker's zero-center RMSNorm (ops.zero_center_rms_norm): y = x * rsqrt(mean(x^2) + eps) * (scale + 1).
-void zero_center_rms_norm(const float* x, float* y, std::uint32_t n, const float* scale, float eps) {
-  double ss = 0.0;
-  for (std::uint32_t c = 0; c < n; ++c) ss += static_cast<double>(x[c]) * x[c];
-  const float norm = static_cast<float>(1.0 / std::sqrt(ss / n + eps));
-  for (std::uint32_t c = 0; c < n; ++c) y[c] = x[c] * norm * (scale[c] + 1.0F);
+Status ensure_dev_vector(host::Context& ctx, std::span<const float> values, std::optional<host::Buffer>& dev) {
+  if (dev) return {};
+  Result<host::Buffer> made = ctx.allocate(values.size() * sizeof(float));
+  if (!made) return std::move(made).take_error();
+  if (Status s = ctx.upload(made.value(), 0, std::as_bytes(values)); !s.ok()) return s;
+  dev.emplace(std::move(made).value());
+  return {};
+}
+
+Status ensure_dev_linear(host::Context& ctx, const Lin& l) {
+  if (Status s = ensure_dev_vector(ctx, l.w.v, l.dev_w); !s.ok()) return s;
+  return l.b.empty() ? Status{} : ensure_dev_vector(ctx, l.b, l.dev_b);
+}
+
+// y = x @ W^T (+ b), entirely on the device. x is [n, cols], y is [n, rows].
+Status device_linear(host::Context& ctx, const Lin& l, const host::BufferRef& x, std::uint32_t n,
+                     const host::BufferRef& y) {
+  if (Status s = ensure_dev_linear(ctx, l); !s.ok()) return s;
+  zethus::ltx25::detail::GemmShape g;
+  g.m = n;
+  g.n = l.w.rows;
+  g.k = l.w.cols;
+  g.trans_b = true;
+  g.lda = g.ldb = l.w.cols;
+  g.ldc = l.w.rows;
+  if (Status s = zethus::ltx25::detail::run_gemm(ctx, "", g, x, {&*l.dev_w, 0}, y); !s.ok()) return s;
+  if (!l.dev_b) return {};
+  zethus_op_desc bias = zethus::ltx25::detail::op_desc(ZETHUS_OP_BIAS_ADD, DType::F32, n, l.w.rows);
+  bias.aux_dtype = ZETHUS_DTYPE_F32;
+  return run_op(ctx, bias, {y, y, {&*l.dev_b, 0}});
+}
+
+// Compatibility boundary for the small host-owned time/image inputs. Tensor math stays on the device.
+Status matvec(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n, float* y) {
+  const std::size_t x_count = static_cast<std::size_t>(n) * l.w.cols;
+  const std::size_t y_count = static_cast<std::size_t>(n) * l.w.rows;
+  Result<host::Buffer> dx = ctx.allocate(x_count * sizeof(float));
+  if (!dx) return std::move(dx).take_error();
+  Result<host::Buffer> dy = ctx.allocate(y_count * sizeof(float));
+  if (!dy) return std::move(dy).take_error();
+  if (Status s = ctx.upload(dx.value(), 0, std::as_bytes(std::span<const float>(x, x_count))); !s.ok()) return s;
+  if (Status s = device_linear(ctx, l, {&dx.value(), 0}, n, {&dy.value(), 0}); !s.ok()) return s;
+  return ctx.download(dy.value(), 0, std::as_writable_bytes(std::span<float>(y, y_count)));
+}
+
+Status zero_center_rms_norm(host::Context& ctx, const host::BufferRef& x, const host::BufferRef& y,
+                            std::uint64_t rows, std::uint32_t cols, const host::Buffer& scale) {
+  zethus_op_desc d = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, DType::F32, rows, cols);
+  d.aux_dtype = ZETHUS_DTYPE_F32;
+  d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE;
+  d.eps = 1e-5F;
+  return run_op(ctx, d, {x, y, {&scale, 0}});
 }
 
 // The worker's temb: out = cat(cos(t * tfactor * freqs), sin(t * tfactor * freqs)),
@@ -248,71 +252,126 @@ struct TextFusionBlockW {
   Lin wq, wk, wv, wo, gate;
   Lin mlp_gate, mlp_up, mlp_down;
   std::vector<float> qnorm, knorm, prenorm, postnorm;
+  mutable std::optional<host::Buffer> dev_qnorm, dev_knorm, dev_prenorm, dev_postnorm;
 };
 
-void text_fusion_block(host::Context& ctx, const TextFusionBlockW& b, float* x, std::uint32_t n) {
-  constexpr std::uint32_t D = kTxtdim, H = kTxtHeads, d = kTxtHeadDim, inn = H * d;
-  static_assert(inn == D, "the Krea 2 text fusion has no GQA");
-  std::vector<float> normed(static_cast<std::size_t>(n) * D);
-  std::vector<float> q(static_cast<std::size_t>(n) * inn), k(q.size()), v(q.size()), gate(static_cast<std::size_t>(n) * inn);
-  for (std::uint32_t t = 0; t < n; ++t) zero_center_rms_norm(x + static_cast<std::size_t>(t) * D, normed.data() + static_cast<std::size_t>(t) * D, D, b.prenorm.data(), 1e-5F);
-  matvec(ctx, b.wq, normed.data(), n, q.data());
-  matvec(ctx, b.wk, normed.data(), n, k.data());
-  matvec(ctx, b.wv, normed.data(), n, v.data());
-  matvec(ctx, b.gate, normed.data(), n, gate.data());
-  // qknorm per head channel, then the dense attention over all `n` tokens.
-  std::vector<float> tmp(d);
-  for (std::uint32_t t = 0; t < n; ++t) {
-    for (std::uint32_t h = 0; h < H; ++h) {
-      float* qh = q.data() + (static_cast<std::size_t>(t) * H + h) * d;
-      float* kh = k.data() + (static_cast<std::size_t>(t) * H + h) * d;
-      zero_center_rms_norm(qh, tmp.data(), d, b.qnorm.data(), 1e-5F);
-      std::memcpy(qh, tmp.data(), d * 4);
-      zero_center_rms_norm(kh, tmp.data(), d, b.knorm.data(), 1e-5F);
-      std::memcpy(kh, tmp.data(), d * 4);
-    }
-  }
-  std::vector<float> attn(static_cast<std::size_t>(n) * inn, 0.0F);
-  const double inv_sqrt_d = 1.0 / std::sqrt(static_cast<double>(d));
-  std::vector<double> probs(n);
-  for (std::uint32_t h = 0; h < H; ++h) {
-    for (std::uint32_t t = 0; t < n; ++t) {
-      double mx = -1e300;
-      for (std::uint32_t s = 0; s < n; ++s) {
-        double acc = 0.0;
-        for (std::uint32_t j = 0; j < d; ++j) {
-          acc += static_cast<double>(q[(static_cast<std::size_t>(t) * H + h) * d + j]) *
-                 static_cast<double>(k[(static_cast<std::size_t>(s) * H + h) * d + j]);
-        }
-        probs[s] = acc * inv_sqrt_d;
-        mx = std::max(mx, probs[s]);
-      }
-      double sum = 0.0;
-      for (std::uint32_t s = 0; s < n; ++s) sum += (probs[s] = std::exp(probs[s] - mx));
-      for (std::uint32_t s = 0; s < n; ++s) {
-        const double p = probs[s] / sum;
-        for (std::uint32_t j = 0; j < d; ++j) {
-          attn[(static_cast<std::size_t>(t) * H + h) * d + j] +=
-              static_cast<float>(p * static_cast<double>(v[(static_cast<std::size_t>(s) * H + h) * d + j]));
-        }
-      }
-    }
-  }
-  for (std::size_t i = 0; i < attn.size(); ++i) attn[i] *= krea_gate_multiplier(gate[i]);
-  std::vector<float> out(static_cast<std::size_t>(n) * D);
-  matvec(ctx, b.wo, attn.data(), n, out.data());
-  for (std::size_t i = 0; i < out.size(); ++i) x[i] += out[i];
+struct TextFusionScratch {
+  std::uint64_t sequence_capacity{0}, scores_capacity{0};
+  std::optional<host::Buffer> normed, q, k, v, gate, qh, kh, vh, scores, ctxh, attn, out, g, u;
 
-  // postnorm -> SwiGLU: down(silu(gate(n2)) * up(n2)), added to the residual.
-  std::vector<float> n2(static_cast<std::size_t>(n) * D);
-  for (std::uint32_t t = 0; t < n; ++t) zero_center_rms_norm(x + static_cast<std::size_t>(t) * D, n2.data() + static_cast<std::size_t>(t) * D, D, b.postnorm.data(), 1e-5F);
-  std::vector<float> g(static_cast<std::size_t>(n) * kTxtFfn), u(g.size()), h(g.size());
-  matvec(ctx, b.mlp_gate, n2.data(), n, g.data());
-  matvec(ctx, b.mlp_up, n2.data(), n, u.data());
-  for (std::size_t i = 0; i < g.size(); ++i) h[i] = silu(g[i]) * u[i];
-  std::vector<float> y(static_cast<std::size_t>(n) * D);
-  matvec(ctx, b.mlp_down, h.data(), n, y.data());
-  for (std::size_t i = 0; i < y.size(); ++i) x[i] += y[i];
+  Status ensure(host::Context& ctx, std::uint32_t B, std::uint32_t N) {
+    const std::uint64_t S = static_cast<std::uint64_t>(B) * N;
+    const std::uint64_t scores_values = static_cast<std::uint64_t>(kTxtHeads) * B * N * N;
+    if (normed && sequence_capacity >= S && scores_capacity >= scores_values) return {};
+    if (normed) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
+    }
+    TextFusionScratch fresh;
+    fresh.sequence_capacity = std::max(sequence_capacity, S);
+    fresh.scores_capacity = std::max(scores_capacity, scores_values);
+    const std::uint64_t act = fresh.sequence_capacity * kTxtdim * sizeof(float);
+    const std::uint64_t ffn = fresh.sequence_capacity * kTxtFfn * sizeof(float);
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t bytes;
+    };
+    const Item items[] = {{&fresh.normed, act}, {&fresh.q, act}, {&fresh.k, act}, {&fresh.v, act},
+                          {&fresh.gate, act}, {&fresh.qh, act}, {&fresh.kh, act}, {&fresh.vh, act},
+                          {&fresh.scores, fresh.scores_capacity * sizeof(float)}, {&fresh.ctxh, act},
+                          {&fresh.attn, act}, {&fresh.out, act}, {&fresh.g, ffn}, {&fresh.u, ffn}};
+    for (const Item& item : items) {
+      Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(item.bytes, 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    *this = std::move(fresh);
+    return {};
+  }
+};
+
+// B independent [N,D] text sequences stay in one device graph. HEADS_SPLIT's [H,B*N,d]
+// layout is exactly the [H*B,N,d] batch layout used by both attention GEMMs.
+Status text_fusion_block(host::Context& ctx, const TextFusionBlockW& b, const host::BufferRef& x,
+                         std::uint32_t B, std::uint32_t N, TextFusionScratch& sc) {
+  constexpr std::uint32_t D = kTxtdim, H = kTxtHeads, d = kTxtHeadDim;
+  static_assert(H * d == D, "the Krea 2 text fusion has no GQA");
+  if (B == 0 || N == 0) return make_error(Errc::InvalidArgument, "dit2d(K2): empty text-fusion sequence");
+  if (Status s = sc.ensure(ctx, B, N); !s.ok()) return s;
+  if (Status s = ensure_dev_vector(ctx, b.prenorm, b.dev_prenorm); !s.ok()) return s;
+  if (Status s = ensure_dev_vector(ctx, b.postnorm, b.dev_postnorm); !s.ok()) return s;
+  if (Status s = ensure_dev_vector(ctx, b.qnorm, b.dev_qnorm); !s.ok()) return s;
+  if (Status s = ensure_dev_vector(ctx, b.knorm, b.dev_knorm); !s.ok()) return s;
+  const std::uint32_t S = B * N;
+
+  if (Status s = zero_center_rms_norm(ctx, x, {&*sc.normed, 0}, S, D, *b.dev_prenorm); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.wq, {&*sc.normed, 0}, S, {&*sc.q, 0}); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.wk, {&*sc.normed, 0}, S, {&*sc.k, 0}); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.wv, {&*sc.normed, 0}, S, {&*sc.v, 0}); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.gate, {&*sc.normed, 0}, S, {&*sc.gate, 0}); !s.ok()) return s;
+  if (Status s = zero_center_rms_norm(ctx, {&*sc.q, 0}, {&*sc.q, 0}, static_cast<std::uint64_t>(S) * H, d, *b.dev_qnorm);
+      !s.ok()) {
+    return s;
+  }
+  if (Status s = zero_center_rms_norm(ctx, {&*sc.k, 0}, {&*sc.k, 0}, static_cast<std::uint64_t>(S) * H, d, *b.dev_knorm);
+      !s.ok()) {
+    return s;
+  }
+
+  zethus_op_desc split = zethus::ltx25::detail::op_desc(ZETHUS_OP_HEADS_SPLIT, DType::F32, S, 0);
+  split.heads = H;
+  split.head_dim = d;
+  if (Status s = run_op(ctx, split, {{&*sc.q, 0}, {&*sc.qh, 0}}); !s.ok()) return s;
+  if (Status s = run_op(ctx, split, {{&*sc.k, 0}, {&*sc.kh, 0}}); !s.ok()) return s;
+  if (Status s = run_op(ctx, split, {{&*sc.v, 0}, {&*sc.vh, 0}}); !s.ok()) return s;
+
+  using zethus::ltx25::detail::GemmShape;
+  using zethus::ltx25::detail::run_gemm;
+  GemmShape score;
+  score.m = score.n = N;
+  score.k = d;
+  score.batch = static_cast<std::uint64_t>(H) * B;
+  score.trans_b = true;
+  score.lda = score.ldb = d;
+  score.ldc = N;
+  score.stride_a = score.stride_b = static_cast<std::uint64_t>(N) * d;
+  score.stride_c = static_cast<std::uint64_t>(N) * N;
+  score.alpha = 1.0 / std::sqrt(static_cast<double>(d));
+  if (Status s = run_gemm(ctx, "", score, {&*sc.qh, 0}, {&*sc.kh, 0}, {&*sc.scores, 0}); !s.ok()) return s;
+  zethus_op_desc softmax = zethus::ltx25::detail::op_desc(
+      ZETHUS_OP_SOFTMAX_ROWS, DType::F32, static_cast<std::uint64_t>(H) * B * N, N);
+  if (Status s = run_op(ctx, softmax, {{&*sc.scores, 0}, {&*sc.scores, 0}}); !s.ok()) return s;
+
+  GemmShape value;
+  value.m = N;
+  value.n = d;
+  value.k = N;
+  value.batch = score.batch;
+  value.lda = N;
+  value.ldb = value.ldc = d;
+  value.stride_a = static_cast<std::uint64_t>(N) * N;
+  value.stride_b = value.stride_c = static_cast<std::uint64_t>(N) * d;
+  if (Status s = run_gemm(ctx, "", value, {&*sc.scores, 0}, {&*sc.vh, 0}, {&*sc.ctxh, 0}); !s.ok()) return s;
+  zethus_op_desc merge = zethus::ltx25::detail::op_desc(ZETHUS_OP_HEADS_MERGE, DType::F32, S, 0);
+  merge.heads = H;
+  merge.head_dim = d;
+  merge.aux_dtype = ZETHUS_DTYPE_F32;
+  merge.flags = ZETHUS_HEADS_MERGE_GATE_CHANNEL;
+  merge.scalar = 1.0F;
+  if (Status s = run_op(ctx, merge, {{&*sc.ctxh, 0}, {&*sc.attn, 0}, {&*sc.gate, 0}}); !s.ok()) return s;
+
+  if (Status s = device_linear(ctx, b.wo, {&*sc.attn, 0}, S, {&*sc.out, 0}); !s.ok()) return s;
+  zethus_op_desc add = zethus::ltx25::detail::op_desc(ZETHUS_OP_ADD, DType::F32, S, D);
+  if (Status s = run_op(ctx, add, {x, {&*sc.out, 0}, x}); !s.ok()) return s;
+  if (Status s = zero_center_rms_norm(ctx, x, {&*sc.normed, 0}, S, D, *b.dev_postnorm); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.mlp_gate, {&*sc.normed, 0}, S, {&*sc.g, 0}); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.mlp_up, {&*sc.normed, 0}, S, {&*sc.u, 0}); !s.ok()) return s;
+  zethus_op_desc silu = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, DType::F32, S, kTxtFfn);
+  silu.flags = ZETHUS_ROWNORM_SILU;
+  if (Status s = run_op(ctx, silu, {{&*sc.g, 0}, {&*sc.g, 0}}); !s.ok()) return s;
+  zethus_op_desc mul = zethus::ltx25::detail::op_desc(ZETHUS_OP_MUL, DType::F32, S, kTxtFfn);
+  if (Status s = run_op(ctx, mul, {{&*sc.g, 0}, {&*sc.u, 0}, {&*sc.g, 0}}); !s.ok()) return s;
+  if (Status s = device_linear(ctx, b.mlp_down, {&*sc.g, 0}, S, {&*sc.out, 0}); !s.ok()) return s;
+  return run_op(ctx, add, {x, {&*sc.out, 0}, x});
 }
 
 Result<TextFusionBlockW> read_text_fusion_block(const SafetensorsFile& file, const std::string& stem,
@@ -402,6 +461,70 @@ std::vector<float> native_mod_row(const DoubleMod& m) {
   return row;
 }
 
+struct K2DeviceScratch {
+  std::uint32_t text_tokens{0}, final_tokens{0};
+  TextFusionScratch fusion;
+  std::optional<host::Buffer> stack, txt, normed, hidden, encoded, projector_rows;
+  std::optional<host::Buffer> last_y, last_out, last_mod;
+
+  Status ensure_text(host::Context& ctx, std::span<const float> projector, std::uint32_t L) {
+    if (stack && text_tokens == L) return {};
+    if (stack) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
+    }
+    std::optional<host::Buffer> next_stack, next_txt, next_normed, next_hidden, next_encoded, next_projector_rows;
+    const std::uint64_t stack_values = static_cast<std::uint64_t>(L) * kTxtLayers * kTxtdim;
+    const std::uint64_t txt_values = static_cast<std::uint64_t>(L) * kTxtdim;
+    const std::uint64_t encoded_values = static_cast<std::uint64_t>(L) * kFeatures;
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t values;
+    };
+    const Item items[] = {{&next_stack, stack_values}, {&next_txt, txt_values}, {&next_normed, txt_values},
+                          {&next_hidden, encoded_values}, {&next_encoded, encoded_values},
+                          {&next_projector_rows, static_cast<std::uint64_t>(L) * kTxtLayers}};
+    for (const Item& item : items) {
+      Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(item.values * sizeof(float), 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    std::vector<float> repeated;
+    repeated.reserve(static_cast<std::size_t>(L) * projector.size());
+    for (std::uint32_t l = 0; l < L; ++l) repeated.insert(repeated.end(), projector.begin(), projector.end());
+    if (Status s = ctx.upload(*next_projector_rows, 0, std::as_bytes(std::span<const float>(repeated))); !s.ok()) {
+      return s;
+    }
+    stack = std::move(next_stack);
+    txt = std::move(next_txt);
+    normed = std::move(next_normed);
+    hidden = std::move(next_hidden);
+    encoded = std::move(next_encoded);
+    projector_rows = std::move(next_projector_rows);
+    text_tokens = L;
+    return {};
+  }
+
+  Status ensure_final(host::Context& ctx, std::uint32_t T) {
+    if (!last_mod) {
+      Result<host::Buffer> mod = ctx.allocate(2 * kFeatures * sizeof(float));
+      if (!mod) return std::move(mod).take_error();
+      last_mod.emplace(std::move(mod).value());
+    }
+    if (last_y && final_tokens == T) return {};
+    if (last_y) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
+    }
+    Result<host::Buffer> y = ctx.allocate(static_cast<std::uint64_t>(T) * kFeatures * sizeof(float));
+    if (!y) return std::move(y).take_error();
+    Result<host::Buffer> out = ctx.allocate(static_cast<std::uint64_t>(T) * 64 * sizeof(float));
+    if (!out) return std::move(out).take_error();
+    last_y.emplace(std::move(y).value());
+    last_out.emplace(std::move(out).value());
+    final_tokens = T;
+    return {};
+  }
+};
+
 }  // namespace
 
 struct K2DiT::Impl {
@@ -415,6 +538,8 @@ struct K2DiT::Impl {
   std::vector<float> txtmlp_norm;   // RMSNorm(2560) scale
   std::vector<float> last_mod_lin;  // [2, 6144] - SimpleModulation
   std::vector<float> last_norm;     // RMSNorm(6144) scale
+  mutable std::optional<host::Buffer> dev_txtmlp_norm, dev_last_norm;
+  mutable K2DeviceScratch device;
 
   std::vector<TextFusionBlockW> layerwise, refiner;
   std::vector<float> projector;  // Linear(12, 1), no bias
@@ -545,29 +670,63 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
 
   // 1-2. txtfusion + txtmlp: constant across denoise steps for the same prompt context, so cache once.
   if (im.cached_context_in != context) {
-    std::vector<float> stack = context;
-    for (const TextFusionBlockW& b : im.layerwise) {
-      for (std::uint32_t l = 0; l < L; ++l) text_fusion_block(im.ctx, b, stack.data() + static_cast<std::size_t>(l) * kTxtLayers * kTxtdim, kTxtLayers);
+    if (Status s = im.device.ensure_text(im.ctx, im.projector, L); !s.ok()) return std::move(s).take_error();
+    if (Status s = im.ctx.upload(*im.device.stack, 0, std::as_bytes(std::span<const float>(context))); !s.ok()) {
+      return std::move(s).take_error();
     }
-    std::vector<float> txt(static_cast<std::size_t>(L) * kTxtdim);
-    for (std::uint32_t l = 0; l < L; ++l) {
-      for (std::uint32_t d = 0; d < kTxtdim; ++d) {
-        double acc = 0.0;
-        for (std::uint32_t n = 0; n < kTxtLayers; ++n) {
-          acc += static_cast<double>(im.projector[n]) * stack[(static_cast<std::size_t>(l) * kTxtLayers + n) * kTxtdim + d];
+    // Bound layerwise activations independently of prompt length. Chunks only enqueue GPU work;
+    // they do not introduce a download or host-side tensor computation.
+    constexpr std::uint32_t kLayerwiseBatch = 8;
+    for (const TextFusionBlockW& b : im.layerwise) {
+      for (std::uint32_t first = 0; first < L; first += kLayerwiseBatch) {
+        const std::uint32_t B = std::min(kLayerwiseBatch, L - first);
+        const std::uint64_t offset = static_cast<std::uint64_t>(first) * kTxtLayers * kTxtdim * sizeof(float);
+        if (Status s = text_fusion_block(im.ctx, b, {&*im.device.stack, offset}, B, kTxtLayers, im.device.fusion); !s.ok()) {
+          return std::move(s).take_error();
         }
-        txt[static_cast<std::size_t>(l) * kTxtdim + d] = static_cast<float>(acc);
       }
     }
-    for (const TextFusionBlockW& b : im.refiner) text_fusion_block(im.ctx, b, txt.data(), L);
-
+    zethus::ltx25::detail::GemmShape project;
+    project.m = 1;
+    project.n = kTxtdim;
+    project.k = kTxtLayers;
+    project.batch = L;
+    project.lda = kTxtLayers;
+    project.ldb = project.ldc = kTxtdim;
+    project.stride_a = kTxtLayers;
+    project.stride_b = kTxtLayers * kTxtdim;
+    project.stride_c = kTxtdim;
+    if (Status s = zethus::ltx25::detail::run_gemm(im.ctx, "", project, {&*im.device.projector_rows, 0},
+                                                  {&*im.device.stack, 0}, {&*im.device.txt, 0});
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    // The refiner is one L-token sequence; its smaller tensors use prefixes of the layerwise scratch
+    // whenever the layerwise sequence/scores capacities cover them.
+    for (const TextFusionBlockW& b : im.refiner) {
+      if (Status s = text_fusion_block(im.ctx, b, {&*im.device.txt, 0}, 1, L, im.device.fusion); !s.ok()) {
+        return std::move(s).take_error();
+      }
+    }
+    if (Status s = ensure_dev_vector(im.ctx, im.txtmlp_norm, im.dev_txtmlp_norm); !s.ok()) return std::move(s).take_error();
+    if (Status s = zero_center_rms_norm(im.ctx, {&*im.device.txt, 0}, {&*im.device.normed, 0}, L, kTxtdim,
+                                        *im.dev_txtmlp_norm);
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    if (Status s = device_linear(im.ctx, im.txtmlp1, {&*im.device.normed, 0}, L, {&*im.device.hidden, 0}); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    zethus_op_desc gelu = zethus::ltx25::detail::op_desc(ZETHUS_OP_GELU_TANH, DType::F32, L, kFeatures);
+    if (Status s = run_op(im.ctx, gelu, {{&*im.device.hidden, 0}, {&*im.device.hidden, 0}}); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    if (Status s = device_linear(im.ctx, im.txtmlp3, {&*im.device.hidden, 0}, L, {&*im.device.encoded, 0}); !s.ok()) {
+      return std::move(s).take_error();
+    }
     std::vector<float> encoded(static_cast<std::size_t>(L) * kFeatures);
-    std::vector<float> normed(kTxtdim), hidden(kFeatures);
-    for (std::uint32_t l = 0; l < L; ++l) {
-      zero_center_rms_norm(txt.data() + static_cast<std::size_t>(l) * kTxtdim, normed.data(), kTxtdim, im.txtmlp_norm.data(), 1e-5F);
-      matvec(im.ctx, im.txtmlp1, normed.data(), 1, hidden.data());
-      for (std::uint32_t j = 0; j < kFeatures; ++j) hidden[j] = gelu_tanh(hidden[j]);
-      matvec(im.ctx, im.txtmlp3, hidden.data(), 1, encoded.data() + static_cast<std::size_t>(l) * kFeatures);
+    if (Status s = im.ctx.download(*im.device.encoded, 0, std::as_writable_bytes(std::span<float>(encoded))); !s.ok()) {
+      return std::move(s).take_error();
     }
     im.cached_context_in = context;
     im.cached_txt_emb = std::move(encoded);
@@ -577,16 +736,16 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t).
   const std::vector<float> tv = temb(t, kTdim, 1e4F, 1e3F);
   std::vector<float> tm(kFeatures), tvec(6 * kFeatures);
-  matvec(im.ctx, im.tmlp0, tv.data(), 1, tm.data());
+  if (Status s = matvec(im.ctx, im.tmlp0, tv.data(), 1, tm.data()); !s.ok()) return std::move(s).take_error();
   for (float& v : tm) v = gelu_tanh(v);
-  matvec(im.ctx, im.tmlp2, tm.data(), 1, tm.data());
+  if (Status s = matvec(im.ctx, im.tmlp2, tm.data(), 1, tm.data()); !s.ok()) return std::move(s).take_error();
   std::vector<float> tm_proj(kFeatures);
   for (std::uint32_t j = 0; j < kFeatures; ++j) tm_proj[j] = silu(tm[j]);
-  matvec(im.ctx, im.tproj, tm_proj.data(), 1, tvec.data());
+  if (Status s = matvec(im.ctx, im.tproj, tm_proj.data(), 1, tvec.data()); !s.ok()) return std::move(s).take_error();
 
   // 4. Patch projection and the packed stream [ctx, img].
   std::vector<float> img(static_cast<std::size_t>(T) * kFeatures);
-  matvec(im.ctx, im.first, img_tokens.data(), T, img.data());
+  if (Status s = matvec(im.ctx, im.first, img_tokens.data(), T, img.data()); !s.ok()) return std::move(s).take_error();
   const std::uint32_t T_total = L + T;
   std::vector<float> stream(static_cast<std::size_t>(T_total) * kFeatures);
   std::memcpy(stream.data(), ctx.data(), ctx.size() * 4);
@@ -660,23 +819,40 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
   }
-  if (Status s = im.ctx.download(dev_stream.value(), 0, std::as_writable_bytes(std::span<float>(stream))); !s.ok()) {
+  // 6. The final norm/modulation and projection consume the image suffix in place on the device.
+  // Keep the worker's two affine steps (and their rounding) instead of algebraically folding them.
+  if (Status s = im.device.ensure_final(im.ctx, T); !s.ok()) return std::move(s).take_error();
+  if (Status s = ensure_dev_vector(im.ctx, im.last_norm, im.dev_last_norm); !s.ok()) return std::move(s).take_error();
+  const std::uint64_t image_offset = static_cast<std::uint64_t>(L) * kFeatures * sizeof(float);
+  if (Status s = zero_center_rms_norm(im.ctx, {&dev_stream.value(), image_offset}, {&*im.device.last_y, 0}, T,
+                                      kFeatures, *im.dev_last_norm);
+      !s.ok()) {
     return std::move(s).take_error();
   }
-
-  // 6. last: RMSNorm(6144) + (1 + scale) * x + shift (SimpleModulation: scale, shift = tm + lin)
-  //    then Linear(6144, 64, bias). Only the image tokens are read (target_len = T).
+  std::vector<float> modulation(2 * kFeatures);
+  for (std::uint32_t j = 0; j < kFeatures; ++j) {
+    modulation[j] = tm[j] + im.last_mod_lin[j];
+    modulation[kFeatures + j] = tm[j] + im.last_mod_lin[kFeatures + j];
+  }
+  if (Status s = im.ctx.upload(*im.device.last_mod, 0, std::as_bytes(std::span<const float>(modulation))); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  zethus_op_desc modulate = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, DType::F32, T, kFeatures);
+  modulate.aux_dtype = ZETHUS_DTYPE_F32;
+  modulate.flags = ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+  if (Status s = run_op(im.ctx, modulate,
+                        {{&*im.device.last_y, 0}, {&*im.device.last_y, 0}, {&*im.device.last_mod, 0},
+                         {&*im.device.last_mod, kFeatures * sizeof(float)}});
+      !s.ok()) {
+    return std::move(s).take_error();
+  }
+  if (Status s = device_linear(im.ctx, im.last_linear, {&*im.device.last_y, 0}, T, {&*im.device.last_out, 0});
+      !s.ok()) {
+    return std::move(s).take_error();
+  }
   std::vector<float> out(static_cast<std::size_t>(T) * 64);
-  std::vector<float> last_y(kFeatures);
-  for (std::uint32_t ti = 0; ti < T; ++ti) {
-    const float* row = stream.data() + static_cast<std::size_t>(L + ti) * kFeatures;
-    zero_center_rms_norm(row, last_y.data(), kFeatures, im.last_norm.data(), 1e-5F);
-    for (std::uint32_t j = 0; j < kFeatures; ++j) {
-      const float scale = tm[j] + im.last_mod_lin[j];
-      const float shift = tm[j] + im.last_mod_lin[kFeatures + j];
-      last_y[j] = last_y[j] * (1.0F + scale) + shift;
-    }
-    matvec(im.ctx, im.last_linear, last_y.data(), 1, out.data() + static_cast<std::size_t>(ti) * 64);
+  if (Status s = im.ctx.download(*im.device.last_out, 0, std::as_writable_bytes(std::span<float>(out))); !s.ok()) {
+    return std::move(s).take_error();
   }
   return out;
 }

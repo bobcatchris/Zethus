@@ -9,6 +9,7 @@
 // This is a structure/shape/wiring test, not a numerical one: the K2 interleaved 3-axis rope and
 // the attention mask are not ported yet (documented in the plan), so the values are not the
 // worker's.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -107,4 +108,42 @@ ZT_TEST(dit2d_k2_dit, run_twice_with_streaming_blocks_matches_fresh_model) {
     max_diff = std::max(max_diff, std::abs(static_cast<double>(got_reused[i]) - expected.value()[i]));
   }
   ZT_CHECK(max_diff < 1e-4);
+}
+
+ZT_TEST(dit2d_k2_dit, reuses_device_scratch_when_text_changes) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), /*block_count=*/1);
+  ZT_REQUIRE_OK(dit);
+
+  constexpr std::uint32_t T = 4, L = 3;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64, 0.01F);
+  std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+  ZT_REQUIRE_OK(dit.value().run(img, context, 0.5));
+  std::fill(context.begin(), context.end(), 0.02F);
+
+  const std::uint64_t before = ctx.allocation_stats().allocations;
+  Result<std::vector<float>> out = dit.value().run(img, context, 0.5);
+  ZT_REQUIRE_OK(out);
+  const std::uint64_t allocations = ctx.allocation_stats().allocations - before;
+  // Weights and text scratch are resident after run one. Only the small host-interface time/image
+  // projections may make temporary buffers; text fusion, txtmlp and the final layer must reuse theirs.
+  ZT_CHECK(allocations <= 32u);
+
+  // Growing L replaces the text path, but must not empty the final layer's resident buffers.
+  std::vector<float> longer_context(static_cast<std::size_t>(5) * 12 * 2560, 0.03F);
+  Result<std::vector<float>> longer = dit.value().run(img, longer_context, 0.5);
+  ZT_REQUIRE_OK(longer);
+  ZT_REQUIRE_EQ(longer.value().size(), static_cast<std::size_t>(T) * 64);
+
+  // L=40 needs more refiner scores but fewer sequence rows than the layerwise chunks. Those growing
+  // score requirements must not shrink sequence_capacity and force another allocation on the next run.
+  std::vector<float> medium_context(static_cast<std::size_t>(40) * 12 * 2560, 0.04F);
+  ZT_REQUIRE_OK(dit.value().run(img, medium_context, 0.5));
+  std::fill(medium_context.begin(), medium_context.end(), 0.05F);
+  const std::uint64_t medium_before = ctx.allocation_stats().allocations;
+  ZT_REQUIRE_OK(dit.value().run(img, medium_context, 0.5));
+  ZT_CHECK(ctx.allocation_stats().allocations - medium_before <= 32u);
 }
