@@ -231,12 +231,12 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (Result<host::BackendDescription> desc = plugin.value().describe(); desc && desc.value().device) {
     if (Result<host::DeviceInfo> info = ctx.value().info(); info && info.value().total_memory_bytes > 0) {
       const auto& dev = info.value();
-      constexpr std::uint64_t kHeadroom = 3584ull * 1024ull * 1024ull;  // 3.5 GiB for activations/scratch/desktop
-      const std::uint64_t cap85 = (dev.total_memory_bytes / 100ull) * 85ull;
+      constexpr std::uint64_t kHeadroom = 5632ull * 1024ull * 1024ull;  // 5.5 GiB for 1K-2K activations/scratch/desktop
+      const std::uint64_t cap75 = (dev.total_memory_bytes / 100ull) * 75ull;
       const std::uint64_t avail = dev.free_memory_bytes > 0 ? std::min(dev.free_memory_bytes, dev.total_memory_bytes)
                                                             : dev.total_memory_bytes;
       const std::uint64_t after_headroom = avail > kHeadroom ? (avail - kHeadroom) : 0;
-      resident_budget_bytes = std::min(cap85, after_headroom);
+      resident_budget_bytes = std::min(cap75, after_headroom);
     }
   }
   const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
