@@ -48,6 +48,7 @@ namespace {
 
 constexpr std::uint32_t kFeatures = 6144, kTdim = 256, kTxtdim = 2560;
 constexpr std::uint32_t kTxtLayers = 12, kTxtHeads = 20, kTxtHeadDim = 128, kTxtFfn = 6912;
+constexpr DType kBlockActivation = DType::BF16;
 
 // One F32/BF16 tensor's values as floats.
 Result<std::vector<float>> read_f32(const SafetensorsFile& file, const std::string& name) {
@@ -216,8 +217,9 @@ Status matvec(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n,
 }
 
 Status zero_center_rms_norm(host::Context& ctx, const host::BufferRef& x, const host::BufferRef& y,
-                            std::uint64_t rows, std::uint32_t cols, const host::Buffer& scale) {
-  zethus_op_desc d = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, DType::F32, rows, cols);
+                            std::uint64_t rows, std::uint32_t cols, const host::Buffer& scale,
+                            DType activation = DType::F32) {
+  zethus_op_desc d = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, activation, rows, cols);
   d.aux_dtype = ZETHUS_DTYPE_F32;
   d.flags = ZETHUS_ROWNORM_RMS | ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE;
   d.eps = 1e-5F;
@@ -465,7 +467,7 @@ struct K2DeviceScratch {
   std::uint32_t text_tokens{0}, final_tokens{0};
   TextFusionScratch fusion;
   std::optional<host::Buffer> stack, txt, normed, hidden, encoded, projector_rows;
-  std::optional<host::Buffer> last_y, last_out, last_mod;
+  std::optional<host::Buffer> last_y, last_y_f32, last_out, last_mod;
 
   Status ensure_text(host::Context& ctx, std::span<const float> projector, std::uint32_t L) {
     if (stack && text_tokens == L) return {};
@@ -514,11 +516,14 @@ struct K2DeviceScratch {
     if (last_y) {
       if (Status s = ctx.synchronize(); !s.ok()) return s;
     }
-    Result<host::Buffer> y = ctx.allocate(static_cast<std::uint64_t>(T) * kFeatures * sizeof(float));
+    Result<host::Buffer> y = ctx.allocate(static_cast<std::uint64_t>(T) * kFeatures * sizeof(std::uint16_t));
     if (!y) return std::move(y).take_error();
+    Result<host::Buffer> y_f32 = ctx.allocate(static_cast<std::uint64_t>(T) * kFeatures * sizeof(float));
+    if (!y_f32) return std::move(y_f32).take_error();
     Result<host::Buffer> out = ctx.allocate(static_cast<std::uint64_t>(T) * 64 * sizeof(float));
     if (!out) return std::move(out).take_error();
     last_y.emplace(std::move(y).value());
+    last_y_f32.emplace(std::move(y_f32).value());
     last_out.emplace(std::move(out).value());
     final_tokens = T;
     return {};
@@ -613,7 +618,7 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   impl->block_total = block_count;
   impl->adapters = adapters;
   const std::uint64_t before_b0 = context.allocation_stats().live_bytes;
-  Result<DitBlock> b = krea2_turbo_block(context, file, 0, DType::F32);
+  Result<DitBlock> b = krea2_turbo_block(context, file, 0, kBlockActivation);
   if (!b) return std::move(b).take_error();
   if (adapters != nullptr) {
     if (Status s = b.value().set_adapters(*adapters, 0); !s.ok()) return std::move(s).take_error();
@@ -773,15 +778,24 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     rd.ffn = kTxtFfn;
     rd.rope_pairs = kPairs;
     Result<h3::RopeTables> made =
-        h3::RopeTables::create(im.ctx, rd, DType::F32, T_total, cos, sin, h3::RopeMode::Interleaved);
+        h3::RopeTables::create(im.ctx, rd, kBlockActivation, T_total, cos, sin, h3::RopeMode::Interleaved);
     if (!made) return std::move(made).take_error();
     rope.emplace(std::move(made).value());
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
-  Result<host::Buffer> dev_stream = im.ctx.allocate(stream.size() * sizeof(float));
+  // BF16 residual storage selects H3Block's W8A8 path, preserving the checkpoint's INT8 weights
+  // instead of expanding every block to F32. Conversion is a device operation, not a host repack.
+  Result<host::Buffer> dev_input = im.ctx.allocate(stream.size() * sizeof(float));
+  if (!dev_input) return std::move(dev_input).take_error();
+  if (Status s = im.ctx.upload(dev_input.value(), 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  Result<host::Buffer> dev_stream = im.ctx.allocate(stream.size() * sizeof(std::uint16_t));
   if (!dev_stream) return std::move(dev_stream).take_error();
-  if (Status s = im.ctx.upload(dev_stream.value(), 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+  zethus_op_desc narrow = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T_total, kFeatures);
+  narrow.aux_dtype = ZETHUS_DTYPE_F32;
+  if (Status s = run_op(im.ctx, narrow, {{&dev_input.value(), 0}, {&dev_stream.value(), 0}}); !s.ok()) {
     return std::move(s).take_error();
   }
   const bool resident_active = im.block->resident_ready();
@@ -823,9 +837,9 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // Keep the worker's two affine steps (and their rounding) instead of algebraically folding them.
   if (Status s = im.device.ensure_final(im.ctx, T); !s.ok()) return std::move(s).take_error();
   if (Status s = ensure_dev_vector(im.ctx, im.last_norm, im.dev_last_norm); !s.ok()) return std::move(s).take_error();
-  const std::uint64_t image_offset = static_cast<std::uint64_t>(L) * kFeatures * sizeof(float);
+  const std::uint64_t image_offset = static_cast<std::uint64_t>(L) * kFeatures * sizeof(std::uint16_t);
   if (Status s = zero_center_rms_norm(im.ctx, {&dev_stream.value(), image_offset}, {&*im.device.last_y, 0}, T,
-                                      kFeatures, *im.dev_last_norm);
+                                      kFeatures, *im.dev_last_norm, DType::BF16);
       !s.ok()) {
     return std::move(s).take_error();
   }
@@ -837,7 +851,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   if (Status s = im.ctx.upload(*im.device.last_mod, 0, std::as_bytes(std::span<const float>(modulation))); !s.ok()) {
     return std::move(s).take_error();
   }
-  zethus_op_desc modulate = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, DType::F32, T, kFeatures);
+  zethus_op_desc modulate = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, DType::BF16, T, kFeatures);
   modulate.aux_dtype = ZETHUS_DTYPE_F32;
   modulate.flags = ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
   if (Status s = run_op(im.ctx, modulate,
@@ -846,7 +860,12 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
       !s.ok()) {
     return std::move(s).take_error();
   }
-  if (Status s = device_linear(im.ctx, im.last_linear, {&*im.device.last_y, 0}, T, {&*im.device.last_out, 0});
+  zethus_op_desc widen = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, kFeatures);
+  widen.aux_dtype = ZETHUS_DTYPE_BF16;
+  if (Status s = run_op(im.ctx, widen, {{&*im.device.last_y, 0}, {&*im.device.last_y_f32, 0}}); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  if (Status s = device_linear(im.ctx, im.last_linear, {&*im.device.last_y_f32, 0}, T, {&*im.device.last_out, 0});
       !s.ok()) {
     return std::move(s).take_error();
   }

@@ -297,7 +297,7 @@ class KreaAttentionProvider : public AttentionProvider {
     const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
     const std::uint64_t a = activation_bytes(call.activation);
     if (call.gate == nullptr) return make_error(Errc::InvalidArgument, "dit2d(Krea): the attention provider needs the gate");
-    if (call.activation == DType::F32 && d == 128) {
+    if ((call.activation == DType::F32 || call.activation == DType::BF16) && d == 128) {
       zethus_op_desc flash = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, T, 0);
       flash.heads = H;
       flash.head_dim = d;
@@ -310,16 +310,17 @@ class KreaAttentionProvider : public AttentionProvider {
       zethus_op_desc merge = op_desc(ZETHUS_OP_HEADS_MERGE, DType::BF16, T, 0);
       merge.heads = H;
       merge.head_dim = d;
-      merge.aux_dtype = ZETHUS_DTYPE_F32;
+      merge.aux_dtype = zethus::ltx25::detail::code(call.activation);
       merge.flags = ZETHUS_HEADS_MERGE_GATE_CHANNEL;
       merge.scalar = 1.0F;
       zethus_op_desc convert_in = op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T, static_cast<std::uint64_t>(H) * d);
       convert_in.aux_dtype = ZETHUS_DTYPE_F32;
       zethus_op_desc convert_out = op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, static_cast<std::uint64_t>(H) * d);
       convert_out.aux_dtype = ZETHUS_DTYPE_BF16;
+      const bool converts = call.activation != DType::F32 ||
+                            (call.context->op_check(convert_in).ok() && call.context->op_check(convert_out).ok());
       if (call.context->op_check(flash).ok() && call.context->op_check(split).ok() &&
-          call.context->op_check(merge).ok() && call.context->op_check(convert_in).ok() &&
-          call.context->op_check(convert_out).ok()) {
+          call.context->op_check(merge).ok() && converts) {
         return attend_flash(call, flash, split, merge);
       }
     }
@@ -429,17 +430,24 @@ class KreaAttentionProvider : public AttentionProvider {
       d.aux_dtype = zethus::ltx25::detail::code(from);
       return run_op(*call.context, d, {{src, 0}, {dst, 0}});
     };
-    if (Status s = convert(DType::BF16, DType::F32, call.q, &*sc.q); !s.ok()) return s;
-    if (Status s = convert(DType::BF16, DType::F32, call.k, &*sc.k); !s.ok()) return s;
-    if (Status s = convert(DType::BF16, DType::F32, call.v, &*sc.v); !s.ok()) return s;
-    if (Status s = run_op(*call.context, flash,
-                          {{&*sc.q, 0}, {&*sc.k, 0}, {&*sc.v, 0}, {&*sc.out, 0}, {&*sc.vt, 0}});
-        !s.ok()) {
+    host::BufferRef q{call.q, 0}, k{call.k, 0}, v{call.v, 0};
+    if (call.activation == DType::F32) {
+      if (Status s = convert(DType::BF16, DType::F32, call.q, &*sc.q); !s.ok()) return s;
+      if (Status s = convert(DType::BF16, DType::F32, call.k, &*sc.k); !s.ok()) return s;
+      if (Status s = convert(DType::BF16, DType::F32, call.v, &*sc.v); !s.ok()) return s;
+      q = {&*sc.q, 0};
+      k = {&*sc.k, 0};
+      v = {&*sc.v, 0};
+    }
+    if (Status s = run_op(*call.context, flash, {q, k, v, {&*sc.out, 0}, {&*sc.vt, 0}}); !s.ok()) {
       return s;
     }
     // Flash has finished reading q/k/v on this ordered stream. Reuse q for the split heads and k for the
     // gated packed result; no individual operation aliases an input with its output.
     if (Status s = run_op(*call.context, split, {{&*sc.out, 0}, {&*sc.q, 0}}); !s.ok()) return s;
+    if (call.activation == DType::BF16) {
+      return run_op(*call.context, merge, {{&*sc.q, 0}, {call.out, 0}, {call.gate, 0}});
+    }
     if (Status s = run_op(*call.context, merge, {{&*sc.q, 0}, {&*sc.k, 0}, {call.gate, 0}}); !s.ok()) return s;
     return convert(DType::F32, DType::BF16, &*sc.k, call.out);
   }

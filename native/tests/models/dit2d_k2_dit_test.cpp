@@ -110,6 +110,18 @@ ZT_TEST(dit2d_k2_dit, run_twice_with_streaming_blocks_matches_fresh_model) {
   ZT_CHECK(max_diff < 1e-4);
 }
 
+ZT_TEST(dit2d_k2_dit, block_weights_retain_int8_storage) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), /*block_count=*/1);
+  ZT_REQUIRE_OK(dit);
+  const double block_mib = static_cast<double>(ctx.allocation_stats().live_bytes) / (1024.0 * 1024.0);
+  // One block is ~469 MiB as INT8, versus ~1.83 GiB after the F32 dequantization path.
+  ZT_CHECK(block_mib < 768.0);
+}
+
 ZT_TEST(dit2d_k2_dit, reuses_device_scratch_when_text_changes) {
   const MockDevice device;
   Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);

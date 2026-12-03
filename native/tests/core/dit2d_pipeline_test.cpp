@@ -440,13 +440,3 @@ ZT_TEST(dit2d_pipeline, each_stage_gives_its_memory_back_before_the_next_one_all
   const double both_together_mb = denoise_resident + vae_resident;
   ZT_CHECK(static_cast<double>(res->peak_memory_bytes) / (1024.0 * 1024.0) < both_together_mb);
 }
-
-ZT_TEST(dit2d_pipeline, residency_budget_favors_krea_without_changing_qwen) {
-  constexpr std::uint64_t GiB = 1024ull * 1024ull * 1024ull;
-  const std::uint64_t total = 24 * GiB;
-  ZT_CHECK_EQ(core::dit2d::denoise_resident_budget_bytes(true, total, 20 * GiB), 17 * GiB);
-  ZT_CHECK_EQ(core::dit2d::denoise_resident_budget_bytes(false, total, 20 * GiB), 11 * GiB);
-  ZT_CHECK_EQ(core::dit2d::denoise_resident_budget_bytes(false, total, 24 * GiB), (total / 100) * 55);
-  ZT_CHECK_EQ(core::dit2d::denoise_resident_budget_bytes(true, total, GiB), 0u);
-  ZT_CHECK_EQ(core::dit2d::denoise_resident_budget_bytes(false, total, GiB), 0u);
-}
