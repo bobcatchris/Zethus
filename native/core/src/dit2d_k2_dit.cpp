@@ -93,6 +93,7 @@ Result<Mat> read_mat(const SafetensorsFile& file, const std::string& name) {
 struct Lin {
   Mat w;
   std::vector<float> b;  // empty when the layer has no bias
+  mutable std::optional<host::Buffer> dev_w;
 };
 
 // `name` is the module path ("first", "tmlp.0", "txtfusion.layerwise_blocks.1.attn.wq").
@@ -162,8 +163,44 @@ Status apply_host_adapters(Lin& dst, std::string_view module, const models::Adap
   return {};
 }
 
-// y = x @ W^T (+ b); x is [n, W.cols], y is [n, W.rows].
-void matvec(const Lin& l, const float* x, std::uint32_t n, float* y) {
+// y = x @ W^T (+ b); x is [n, W.cols], y is [n, W.rows]. Runs on the GPU via ctx.gemm.
+void matvec(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n, float* y) {
+  if (!l.dev_w) {
+    Result<host::Buffer> wbuf = ctx.allocate(l.w.v.size() * sizeof(float));
+    if (wbuf && ctx.upload(wbuf.value(), 0, std::as_bytes(std::span<const float>(l.w.v))).ok()) {
+      l.dev_w.emplace(std::move(wbuf).value());
+    }
+  }
+  if (l.dev_w) {
+    const std::size_t x_count = static_cast<std::size_t>(n) * l.w.cols;
+    const std::size_t y_count = static_cast<std::size_t>(n) * l.w.rows;
+    Result<host::Buffer> dx = ctx.allocate(x_count * sizeof(float));
+    Result<host::Buffer> dy = ctx.allocate(y_count * sizeof(float));
+    if (dx && dy && ctx.upload(dx.value(), 0, std::as_bytes(std::span<const float>(x, x_count))).ok()) {
+      zethus_gemm_desc d = host::make_gemm_desc();
+      d.m = static_cast<std::int64_t>(n);
+      d.n = static_cast<std::int64_t>(l.w.rows);
+      d.k = static_cast<std::int64_t>(l.w.cols);
+      d.trans_a = 0;
+      d.trans_b = 1;
+      d.a_type = d.b_type = d.c_type = d.compute_type = ZETHUS_DTYPE_F32;
+      d.lda = static_cast<std::int64_t>(l.w.cols);
+      d.ldb = static_cast<std::int64_t>(l.w.cols);
+      d.ldc = static_cast<std::int64_t>(l.w.rows);
+      d.alpha = 1.0f;
+      d.beta = 0.0f;
+      if (ctx.gemm(d, {&dx.value(), 0}, {&*l.dev_w, 0}, {&dy.value(), 0}).ok() &&
+          ctx.download(dy.value(), 0, std::as_writable_bytes(std::span<float>(y, y_count))).ok()) {
+        if (!l.b.empty()) {
+          for (std::uint32_t i = 0; i < n; ++i) {
+            float* yr = y + static_cast<std::size_t>(i) * l.w.rows;
+            for (std::uint32_t r = 0; r < l.w.rows; ++r) yr[r] += l.b[r];
+          }
+        }
+        return;
+      }
+    }
+  }
   for (std::uint32_t i = 0; i < n; ++i) {
     for (std::uint32_t r = 0; r < l.w.rows; ++r) {
       float acc = l.b.empty() ? 0.0F : l.b[r];
@@ -213,16 +250,16 @@ struct TextFusionBlockW {
   std::vector<float> qnorm, knorm, prenorm, postnorm;
 };
 
-void text_fusion_block(const TextFusionBlockW& b, float* x, std::uint32_t n) {
+void text_fusion_block(host::Context& ctx, const TextFusionBlockW& b, float* x, std::uint32_t n) {
   constexpr std::uint32_t D = kTxtdim, H = kTxtHeads, d = kTxtHeadDim, inn = H * d;
   static_assert(inn == D, "the Krea 2 text fusion has no GQA");
   std::vector<float> normed(static_cast<std::size_t>(n) * D);
   std::vector<float> q(static_cast<std::size_t>(n) * inn), k(q.size()), v(q.size()), gate(static_cast<std::size_t>(n) * inn);
   for (std::uint32_t t = 0; t < n; ++t) zero_center_rms_norm(x + static_cast<std::size_t>(t) * D, normed.data() + static_cast<std::size_t>(t) * D, D, b.prenorm.data(), 1e-5F);
-  matvec(b.wq, normed.data(), n, q.data());
-  matvec(b.wk, normed.data(), n, k.data());
-  matvec(b.wv, normed.data(), n, v.data());
-  matvec(b.gate, normed.data(), n, gate.data());
+  matvec(ctx, b.wq, normed.data(), n, q.data());
+  matvec(ctx, b.wk, normed.data(), n, k.data());
+  matvec(ctx, b.wv, normed.data(), n, v.data());
+  matvec(ctx, b.gate, normed.data(), n, gate.data());
   // qknorm per head channel, then the dense attention over all `n` tokens.
   std::vector<float> tmp(d);
   for (std::uint32_t t = 0; t < n; ++t) {
@@ -263,18 +300,18 @@ void text_fusion_block(const TextFusionBlockW& b, float* x, std::uint32_t n) {
   }
   for (std::size_t i = 0; i < attn.size(); ++i) attn[i] *= krea_gate_multiplier(gate[i]);
   std::vector<float> out(static_cast<std::size_t>(n) * D);
-  matvec(b.wo, attn.data(), n, out.data());
+  matvec(ctx, b.wo, attn.data(), n, out.data());
   for (std::size_t i = 0; i < out.size(); ++i) x[i] += out[i];
 
   // postnorm -> SwiGLU: down(silu(gate(n2)) * up(n2)), added to the residual.
   std::vector<float> n2(static_cast<std::size_t>(n) * D);
   for (std::uint32_t t = 0; t < n; ++t) zero_center_rms_norm(x + static_cast<std::size_t>(t) * D, n2.data() + static_cast<std::size_t>(t) * D, D, b.postnorm.data(), 1e-5F);
   std::vector<float> g(static_cast<std::size_t>(n) * kTxtFfn), u(g.size()), h(g.size());
-  matvec(b.mlp_gate, n2.data(), n, g.data());
-  matvec(b.mlp_up, n2.data(), n, u.data());
+  matvec(ctx, b.mlp_gate, n2.data(), n, g.data());
+  matvec(ctx, b.mlp_up, n2.data(), n, u.data());
   for (std::size_t i = 0; i < g.size(); ++i) h[i] = silu(g[i]) * u[i];
   std::vector<float> y(static_cast<std::size_t>(n) * D);
-  matvec(b.mlp_down, h.data(), n, y.data());
+  matvec(ctx, b.mlp_down, h.data(), n, y.data());
   for (std::size_t i = 0; i < y.size(); ++i) x[i] += y[i];
 }
 
@@ -510,7 +547,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   if (im.cached_context_in != context) {
     std::vector<float> stack = context;
     for (const TextFusionBlockW& b : im.layerwise) {
-      for (std::uint32_t l = 0; l < L; ++l) text_fusion_block(b, stack.data() + static_cast<std::size_t>(l) * kTxtLayers * kTxtdim, kTxtLayers);
+      for (std::uint32_t l = 0; l < L; ++l) text_fusion_block(im.ctx, b, stack.data() + static_cast<std::size_t>(l) * kTxtLayers * kTxtdim, kTxtLayers);
     }
     std::vector<float> txt(static_cast<std::size_t>(L) * kTxtdim);
     for (std::uint32_t l = 0; l < L; ++l) {
@@ -522,15 +559,15 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
         txt[static_cast<std::size_t>(l) * kTxtdim + d] = static_cast<float>(acc);
       }
     }
-    for (const TextFusionBlockW& b : im.refiner) text_fusion_block(b, txt.data(), L);
+    for (const TextFusionBlockW& b : im.refiner) text_fusion_block(im.ctx, b, txt.data(), L);
 
     std::vector<float> encoded(static_cast<std::size_t>(L) * kFeatures);
     std::vector<float> normed(kTxtdim), hidden(kFeatures);
     for (std::uint32_t l = 0; l < L; ++l) {
       zero_center_rms_norm(txt.data() + static_cast<std::size_t>(l) * kTxtdim, normed.data(), kTxtdim, im.txtmlp_norm.data(), 1e-5F);
-      matvec(im.txtmlp1, normed.data(), 1, hidden.data());
+      matvec(im.ctx, im.txtmlp1, normed.data(), 1, hidden.data());
       for (std::uint32_t j = 0; j < kFeatures; ++j) hidden[j] = gelu_tanh(hidden[j]);
-      matvec(im.txtmlp3, hidden.data(), 1, encoded.data() + static_cast<std::size_t>(l) * kFeatures);
+      matvec(im.ctx, im.txtmlp3, hidden.data(), 1, encoded.data() + static_cast<std::size_t>(l) * kFeatures);
     }
     im.cached_context_in = context;
     im.cached_txt_emb = std::move(encoded);
@@ -540,16 +577,16 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t).
   const std::vector<float> tv = temb(t, kTdim, 1e4F, 1e3F);
   std::vector<float> tm(kFeatures), tvec(6 * kFeatures);
-  matvec(im.tmlp0, tv.data(), 1, tm.data());
-  for (std::uint32_t j = 0; j < kFeatures; ++j) tm[j] = gelu_tanh(tm[j]);
-  matvec(im.tmlp2, tm.data(), 1, tm.data());
+  matvec(im.ctx, im.tmlp0, tv.data(), 1, tm.data());
+  for (float& v : tm) v = gelu_tanh(v);
+  matvec(im.ctx, im.tmlp2, tm.data(), 1, tm.data());
   std::vector<float> tm_proj(kFeatures);
-  for (std::uint32_t j = 0; j < kFeatures; ++j) tm_proj[j] = gelu_tanh(tm[j]);
-  matvec(im.tproj, tm_proj.data(), 1, tvec.data());
+  for (std::uint32_t j = 0; j < kFeatures; ++j) tm_proj[j] = silu(tm[j]);
+  matvec(im.ctx, im.tproj, tm_proj.data(), 1, tvec.data());
 
-  // 4. first: Linear(64, 6144, bias) on the patchified latent; stream = cat(context, img).
+  // 4. Patch projection and the packed stream [ctx, img].
   std::vector<float> img(static_cast<std::size_t>(T) * kFeatures);
-  matvec(im.first, img_tokens.data(), T, img.data());
+  matvec(im.ctx, im.first, img_tokens.data(), T, img.data());
   const std::uint32_t T_total = L + T;
   std::vector<float> stream(static_cast<std::size_t>(T_total) * kFeatures);
   std::memcpy(stream.data(), ctx.data(), ctx.size() * 4);
@@ -639,7 +676,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
       const float shift = tm[j] + im.last_mod_lin[kFeatures + j];
       last_y[j] = last_y[j] * (1.0F + scale) + shift;
     }
-    matvec(im.last_linear, last_y.data(), 1, out.data() + static_cast<std::size_t>(ti) * 64);
+    matvec(im.ctx, im.last_linear, last_y.data(), 1, out.data() + static_cast<std::size_t>(ti) * 64);
   }
   return out;
 }
