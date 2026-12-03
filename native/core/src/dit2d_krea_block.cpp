@@ -22,6 +22,7 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -296,6 +297,32 @@ class KreaAttentionProvider : public AttentionProvider {
     const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
     const std::uint64_t a = activation_bytes(call.activation);
     if (call.gate == nullptr) return make_error(Errc::InvalidArgument, "dit2d(Krea): the attention provider needs the gate");
+    if (call.activation == DType::F32 && d == 128) {
+      zethus_op_desc flash = op_desc(ZETHUS_OP_FLASH_ATTN, DType::BF16, T, 0);
+      flash.heads = H;
+      flash.head_dim = d;
+      flash.scalar = std::numbers::log2e / std::sqrt(static_cast<double>(d));
+      flash.attn_batch = 1;
+      flash.attn_key_rows = T;
+      zethus_op_desc split = op_desc(ZETHUS_OP_HEADS_SPLIT, DType::BF16, T, 0);
+      split.heads = H;
+      split.head_dim = d;
+      zethus_op_desc merge = op_desc(ZETHUS_OP_HEADS_MERGE, DType::BF16, T, 0);
+      merge.heads = H;
+      merge.head_dim = d;
+      merge.aux_dtype = ZETHUS_DTYPE_F32;
+      merge.flags = ZETHUS_HEADS_MERGE_GATE_CHANNEL;
+      merge.scalar = 1.0F;
+      zethus_op_desc convert_in = op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T, static_cast<std::uint64_t>(H) * d);
+      convert_in.aux_dtype = ZETHUS_DTYPE_F32;
+      zethus_op_desc convert_out = op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, static_cast<std::uint64_t>(H) * d);
+      convert_out.aux_dtype = ZETHUS_DTYPE_BF16;
+      if (call.context->op_check(flash).ok() && call.context->op_check(split).ok() &&
+          call.context->op_check(merge).ok() && call.context->op_check(convert_in).ok() &&
+          call.context->op_check(convert_out).ok()) {
+        return attend_flash(call, flash, split, merge);
+      }
+    }
     if (Status s = ensure_scratch(*call.context, T, call.activation); !s.ok()) return s;
     Scratch& sc = scratch_;
 
@@ -361,6 +388,64 @@ class KreaAttentionProvider : public AttentionProvider {
   }
 
  private:
+  struct FlashScratch {
+    std::uint64_t tokens{0}, heads{0}, head_dim{0};
+    std::optional<host::Buffer> q, k, v, out, vt;
+  };
+
+  Status ensure_flash_scratch(host::Context& ctx, std::uint32_t tokens, std::uint32_t heads, std::uint32_t head_dim) {
+    if (flash_.out && flash_.tokens >= tokens && flash_.heads >= heads && flash_.head_dim >= head_dim) return {};
+    if (flash_.out) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
+    }
+    FlashScratch fresh;
+    fresh.tokens = std::max<std::uint64_t>(flash_.tokens, tokens);
+    fresh.heads = std::max<std::uint64_t>(flash_.heads, heads);
+    fresh.head_dim = std::max<std::uint64_t>(flash_.head_dim, head_dim);
+    const std::uint64_t packed = fresh.heads * fresh.tokens * fresh.head_dim * sizeof(std::uint16_t);
+    const std::uint64_t padded = (fresh.tokens + 63) / 64 * 64;
+    const std::uint64_t vt = fresh.heads * fresh.head_dim * padded * sizeof(std::uint16_t);
+    struct Item {
+      std::optional<host::Buffer>* slot;
+      std::uint64_t bytes;
+    };
+    const Item items[] = {{&fresh.q, packed}, {&fresh.k, packed}, {&fresh.v, packed}, {&fresh.out, packed}, {&fresh.vt, vt}};
+    for (const Item& item : items) {
+      Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(item.bytes, 16));
+      if (!buffer) return std::move(buffer).take_error();
+      item.slot->emplace(std::move(buffer).value());
+    }
+    flash_ = std::move(fresh);
+    return {};
+  }
+
+  Status attend_flash(const AttentionCall& call, zethus_op_desc flash, zethus_op_desc split, zethus_op_desc merge) {
+    const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
+    if (Status s = ensure_flash_scratch(*call.context, T, H, d); !s.ok()) return s;
+    FlashScratch& sc = flash_;
+    const std::uint64_t cols = static_cast<std::uint64_t>(H) * d;
+    auto convert = [&](DType to, DType from, const host::Buffer* src, const host::Buffer* dst) {
+      zethus_op_desc d = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, to, T, cols);
+      d.aux_dtype = zethus::ltx25::detail::code(from);
+      return run_op(*call.context, d, {{src, 0}, {dst, 0}});
+    };
+    if (Status s = convert(DType::BF16, DType::F32, call.q, &*sc.q); !s.ok()) return s;
+    if (Status s = convert(DType::BF16, DType::F32, call.k, &*sc.k); !s.ok()) return s;
+    if (Status s = convert(DType::BF16, DType::F32, call.v, &*sc.v); !s.ok()) return s;
+    if (Status s = run_op(*call.context, flash,
+                          {{&*sc.q, 0}, {&*sc.k, 0}, {&*sc.v, 0}, {&*sc.out, 0}, {&*sc.vt, 0}});
+        !s.ok()) {
+      return s;
+    }
+    // Flash has finished reading q/k/v on this ordered stream. Reuse q for the split heads and k for the
+    // gated packed result; no individual operation aliases an input with its output.
+    if (Status s = run_op(*call.context, split, {{&*sc.out, 0}, {&*sc.q, 0}}); !s.ok()) return s;
+    if (Status s = run_op(*call.context, merge, {{&*sc.q, 0}, {&*sc.k, 0}, {call.gate, 0}}); !s.ok()) return s;
+    return convert(DType::F32, DType::BF16, &*sc.k, call.out);
+  }
+
+  FlashScratch flash_;
+
   struct Scratch {
     std::uint32_t tokens{0};
     std::optional<host::Buffer> qh, kh, vh, scores, probs, ctxh, merged;

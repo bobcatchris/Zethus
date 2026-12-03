@@ -5,9 +5,11 @@
 // mock backend: the output must be shaped, finite and non-zero. (The attention gate and the
 // GQA expansion are documented, not numerically verified, this turn - there is no golden for
 // the gate product yet; the H3Block machinery the block runs on is the Qwen21 smoke test's.)
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,17 @@ host::Context mock_context() {
   ZT_REQUIRE_OK(ctx);
   return std::move(ctx).value();
 }
+
+struct CaptureOps final : host::OpGate {
+  Status before_op(const zethus_op_desc& desc) override {
+    kinds.push_back(desc.kind);
+    descs.push_back(desc);
+    return {};
+  }
+  Status after_op(const zethus_op_desc&) override { return {}; }
+  std::vector<zethus_op_kind> kinds;
+  std::vector<zethus_op_desc> descs;
+};
 
 // An I8 ConvRot linear + F32 row scales, as the checkpoint stores it.
 void push_i8(std::vector<Tensor>& out, const std::string& stem, std::uint32_t rows, std::uint32_t cols, int seed) {
@@ -105,16 +118,16 @@ ZT_TEST(dit2d_krea, rope_table_is_interleaved_and_centered) {
 }
 
 ZT_TEST(dit2d_krea, device_attention_matches_a_float64_reference) {
-  // Full (unmasked) dense attention plus the per-channel sigmoid gate, pinned on the F32 mock.
+  // Full (unmasked) Flash attention plus the per-channel sigmoid gate, pinned on the F32 mock.
   host::Context ctx = mock_context();
-  constexpr std::uint32_t T = 5, H = 3, d = 4;
+  constexpr std::uint32_t T = 5, H = 3, d = 128;
   constexpr std::size_t kInner = H * d, kCount = T * kInner;
   std::vector<float> q(kCount), k(kCount), v(kCount), gate(kCount);
   for (std::size_t i = 0; i < kCount; ++i) {
-    q[i] = static_cast<float>((i % 11) - 5) * 0.11F;
-    k[i] = static_cast<float>((i % 7) - 3) * 0.13F;
-    v[i] = static_cast<float>((i % 5) - 2) * 0.17F;
-    gate[i] = static_cast<float>((i % 9) - 4) * 0.19F;
+    q[i] = static_cast<float>(static_cast<int>(i % 11) - 5) * 0.11F;
+    k[i] = static_cast<float>(static_cast<int>(i % 7) - 3) * 0.13F;
+    v[i] = static_cast<float>(static_cast<int>(i % 5) - 2) * 0.17F;
+    gate[i] = static_cast<float>(static_cast<int>(i % 9) - 4) * 0.19F;
   }
   Result<host::Buffer> qb = ctx.allocate(kCount * 4), kb = ctx.allocate(kCount * 4), vb = ctx.allocate(kCount * 4);
   Result<host::Buffer> gb = ctx.allocate(kCount * 4), out = ctx.allocate((static_cast<std::size_t>(T) + 1) * kInner * 4);
@@ -143,7 +156,23 @@ ZT_TEST(dit2d_krea, device_attention_matches_a_float64_reference) {
   call.out = &out.value();
   auto provider = make_krea_attention_provider();
   ZT_REQUIRE(provider != nullptr);
-  ZT_REQUIRE_OK(provider->attend(call));
+  CaptureOps capture;
+  host::OpGate* previous = ctx.set_op_gate(&capture);
+  const Status attended = provider->attend(call);
+  (void)ctx.set_op_gate(previous);
+  ZT_REQUIRE_OK(attended);
+  const std::vector<zethus_op_kind> expected{ZETHUS_OP_CONVERT_ROWS, ZETHUS_OP_CONVERT_ROWS, ZETHUS_OP_CONVERT_ROWS,
+                                             ZETHUS_OP_FLASH_ATTN,   ZETHUS_OP_HEADS_SPLIT,  ZETHUS_OP_HEADS_MERGE,
+                                             ZETHUS_OP_CONVERT_ROWS};
+  ZT_CHECK(capture.kinds == expected);
+  ZT_REQUIRE_EQ(capture.descs.size(), expected.size());
+  const zethus_op_desc& flash = capture.descs[3];
+  ZT_CHECK_EQ(flash.dtype, ZETHUS_DTYPE_BF16);
+  ZT_CHECK_EQ(flash.heads, H);
+  ZT_CHECK_EQ(flash.head_dim, d);
+  ZT_CHECK_EQ(flash.attn_batch, 1);
+  ZT_CHECK_EQ(flash.attn_key_rows, T);
+  ZT_CHECK(std::abs(flash.scalar - std::numbers::log2e / std::sqrt(static_cast<double>(d))) < 1e-6);
   std::vector<float> got(kCount, 0.0F);
   ZT_REQUIRE_OK(ctx.download(out.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 4)));
   const double inv = 1.0 / std::sqrt(static_cast<double>(d));
@@ -169,10 +198,54 @@ ZT_TEST(dit2d_krea, device_attention_matches_a_float64_reference) {
         }
         const std::size_t oi = (static_cast<std::size_t>(t) * H + h) * d + j;
         const float want = static_cast<float>(acc * static_cast<double>(krea_gate_multiplier(gate[oi])));
-        ZT_CHECK(std::fabs(got[oi] - want) < 2e-4F);
+        ZT_CHECK(std::fabs(got[oi] - want) < 2e-2F);
       }
     }
   }
+}
+
+ZT_TEST(dit2d_krea, dense_fallback_for_other_head_widths) {
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t T = 2, H = 1, d = 4;
+  constexpr std::size_t count = T * H * d;
+  std::vector<float> zeros(count, 0.0F), values(count, 1.0F);
+  std::fill(values.begin() + H * d, values.end(), 3.0F);
+  Result<host::Buffer> q = ctx.allocate(count * 4), k = ctx.allocate(count * 4), v = ctx.allocate(count * 4);
+  Result<host::Buffer> gate = ctx.allocate(count * 4), out = ctx.allocate((count + H * d) * 4);
+  ZT_REQUIRE_OK(q);
+  ZT_REQUIRE_OK(k);
+  ZT_REQUIRE_OK(v);
+  ZT_REQUIRE_OK(gate);
+  ZT_REQUIRE_OK(out);
+  auto put = [&](const host::Buffer& b, const std::vector<float>& src) {
+    return ctx.upload(b, 0, std::span<const std::byte>(reinterpret_cast<const std::byte*>(src.data()), src.size() * 4));
+  };
+  ZT_REQUIRE_OK(put(q.value(), zeros));
+  ZT_REQUIRE_OK(put(k.value(), zeros));
+  ZT_REQUIRE_OK(put(v.value(), values));
+  ZT_REQUIRE_OK(put(gate.value(), zeros));
+  h3::AttentionCall call;
+  call.context = &ctx;
+  call.tokens = T;
+  call.heads = H;
+  call.head_dim = d;
+  call.activation = DType::F32;
+  call.q = &q.value();
+  call.k = &k.value();
+  call.v = &v.value();
+  call.gate = &gate.value();
+  call.out = &out.value();
+  auto provider = make_krea_attention_provider();
+  CaptureOps capture;
+  (void)ctx.set_op_gate(&capture);
+  const Status attended = provider->attend(call);
+  (void)ctx.set_op_gate(nullptr);
+  ZT_REQUIRE_OK(attended);
+  ZT_CHECK(std::find(capture.kinds.begin(), capture.kinds.end(), ZETHUS_OP_FLASH_ATTN) == capture.kinds.end());
+  std::vector<float> got(count);
+  ZT_REQUIRE_OK(ctx.download(out.value(), 0, std::span<std::byte>(reinterpret_cast<std::byte*>(got.data()), got.size() * 4)));
+  // Mean(1,3)=2, followed once by sigmoid(0)=0.5.
+  for (const float x : got) ZT_CHECK(std::abs(x - 1.0F) < 1e-6F);
 }
 
 ZT_TEST(dit2d_krea, block_runs_finite) {
@@ -189,7 +262,9 @@ ZT_TEST(dit2d_krea, block_runs_finite) {
   constexpr std::uint32_t T = 5;
   XVec x(static_cast<std::size_t>(T) * kHidden);
   for (std::size_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
-  DitBlockIO io{&x, T};
+  DitBlockIO io;
+  io.src = &x;
+  io.tokens = T;
   Result<DitBlockResult> got = block.value().run(io);
   ZT_REQUIRE_OK(got);
   ZT_REQUIRE_EQ(got.value().tokens, T);
@@ -255,7 +330,9 @@ ZT_TEST(dit2d_krea, zero_centered_norm_with_zero_scale_updates_stream) {
   constexpr std::uint32_t T = 2;
   XVec x(static_cast<std::size_t>(T) * kHidden);
   for (std::size_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
-  DitBlockIO io{&x, T};
+  DitBlockIO io;
+  io.src = &x;
+  io.tokens = T;
   Result<DitBlockResult> got = block.value().run(io);
   ZT_REQUIRE_OK(got);
 
