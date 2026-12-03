@@ -256,6 +256,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // When every block is resident in VRAM, the transformer mmap is no longer needed during denoise:
   // close it and trim the host working set before step 1.
   const std::uint32_t resident_blocks = krea ? krea_dit->resident_block_count() : qwen_dit->resident_block_count();
+  const std::uint64_t resident_weight_bytes = krea ? krea_dit->resident_weight_bytes() : 0;
   const bool all_resident = resident_blocks == blocks;
   if (all_resident) {
     file->close();
@@ -366,6 +367,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.served_height = plan_res->height;
   outcome.steps_executed = total_steps;
   outcome.blocks_resident = resident_blocks;
+  outcome.resident_weight_bytes = resident_weight_bytes;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";

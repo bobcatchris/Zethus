@@ -219,6 +219,7 @@ ZT_TEST(dit2d_pipeline, krea_renders_a_real_image_from_a_mid_layer_stack) {
   ZT_REQUIRE_OK(res);
   ZT_CHECK_EQ(res->served_width, 32u);
   ZT_CHECK_EQ(res->blocks_resident, 1u);
+  ZT_CHECK(res->resident_weight_bytes > 0u);
   ZT_CHECK(std::filesystem::exists(out_file));
 }
 

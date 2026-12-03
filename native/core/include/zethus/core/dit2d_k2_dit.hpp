@@ -29,6 +29,7 @@ class K2DiT {
 
   std::uint32_t block_count() const noexcept;
   std::uint32_t resident_block_count() const noexcept;
+  std::uint64_t resident_weight_bytes() const noexcept;
 
   // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
   // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's

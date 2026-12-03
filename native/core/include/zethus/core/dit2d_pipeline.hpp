@@ -55,6 +55,7 @@ struct PipelineOutcome {
   std::uint32_t served_height = 0;
   std::uint32_t steps_executed = 0;
   std::uint32_t blocks_resident = 0;
+  std::uint64_t resident_weight_bytes = 0;
   double duration_ms = 0.0;
   std::size_t peak_memory_bytes = 0;
   std::string format;

@@ -553,6 +553,7 @@ struct K2DiT::Impl {
   std::uint32_t block_total{0};
   std::unique_ptr<DitBlock> block;  // holds resident weight sets on one shared scratch pool; last slot streams any tail
   std::uint32_t resident_count{1};  // number of resident weight sets in `block` (1 = streaming only)
+  std::uint64_t resident_weight_bytes{0};
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
   mutable std::vector<float> cached_context_in;
@@ -643,6 +644,8 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
       }
     }
   }
+  const std::uint64_t after_bank = context.allocation_stats().live_bytes;
+  impl->resident_weight_bytes = after_bank > before_b0 ? after_bank - before_b0 : 0;
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
     if (!ml) return std::move(ml).take_error();
@@ -660,6 +663,7 @@ K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 
 std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
 std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resident_count; }
+std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w) const {
