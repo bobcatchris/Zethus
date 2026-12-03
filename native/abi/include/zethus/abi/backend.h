@@ -1323,6 +1323,7 @@ enum {
   ZETHUS_SOFTMAX_OUTPUT_AUX = 1u << 0,
   ZETHUS_HEADS_SPLIT_ROPE = 1u << 0,
   ZETHUS_HEADS_MERGE_GATE = 1u << 0,
+  ZETHUS_HEADS_MERGE_GATE_CHANNEL = 1u << 1, /* per-(token, channel) sigmoid gate: y[e] *= scalar * sigmoid(gate[e]) */
   /* ABI 1.2 */
   ZETHUS_CONV_BIAS = 1u << 0,
   ZETHUS_CONV_REPLICATE_AXIS0 = 1u << 1,

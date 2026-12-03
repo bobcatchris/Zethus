@@ -35,7 +35,7 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
   switch (kind) {
     case OpKind::RowNorm: return kRowNormFlags;
     case OpKind::HeadsSplit: return ZETHUS_HEADS_SPLIT_ROPE;
-    case OpKind::HeadsMerge: return ZETHUS_HEADS_MERGE_GATE;
+    case OpKind::HeadsMerge: return ZETHUS_HEADS_MERGE_GATE | ZETHUS_HEADS_MERGE_GATE_CHANNEL;
     case OpKind::SoftmaxRows: return ZETHUS_SOFTMAX_OUTPUT_AUX;
     case OpKind::Conv: return kConvFlags;
     case OpKind::ConvTranspose: return kConvTransposeFlags;
@@ -98,7 +98,7 @@ bool op_uses_aux(OpKind kind, std::uint32_t flags) noexcept {
     case OpKind::HeadRope: return (flags & ZETHUS_HEAD_ROPE_NORM) != 0;  // ABI 1.11: the norm's weight; cos and sin have the type of x
     case OpKind::FlashAttn: return false;
     case OpKind::HeadsSplit: return (flags & ZETHUS_HEADS_SPLIT_ROPE) != 0;
-    case OpKind::HeadsMerge: return (flags & ZETHUS_HEADS_MERGE_GATE) != 0;
+    case OpKind::HeadsMerge: return (flags & (ZETHUS_HEADS_MERGE_GATE | ZETHUS_HEADS_MERGE_GATE_CHANNEL)) != 0;
     case OpKind::SoftmaxRows: return (flags & ZETHUS_SOFTMAX_OUTPUT_AUX) != 0;  // aux_dtype is the type of y
     case OpKind::GeluTanh:
     case OpKind::Add:
@@ -881,7 +881,7 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                          p.kind == OpKind::QwenGdnConv || p.kind == OpKind::QwenGdnHeads || p.kind == OpKind::QwenAttnPrep;
   const bool rotate_quant = p.kind == OpKind::RotateQuantInt8;  // scalar is the ConvRot group
   const bool nvfp4 = p.kind == OpKind::DequantNvfp4 || p.kind == OpKind::QuantNvfp4;  // scalar is the tensor scale
-  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE)) || clamp || op_is_attention(p.kind) || tile_scores ||
+  const bool wants_scalar = (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE | ZETHUS_HEADS_MERGE_GATE_CHANNEL)) || clamp || op_is_attention(p.kind) || tile_scores ||
                             rotate_quant || nvfp4;
   if (p.kind == OpKind::RowNorm) {
     if (p.flags == 0) return invalid("op: ROW_NORM with no flag would be a copy; it is rejected");
@@ -1067,7 +1067,9 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
     case OpKind::HeadsMerge: {
       if (Status s = add(buffer("x", p.dtype, {heads, rows, d}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("y", p.dtype, {rows, heads, d}, true, -1)); !s.ok()) return std::move(s).take_error();
-      if (p.has(ZETHUS_HEADS_MERGE_GATE)) {
+      if (p.has(ZETHUS_HEADS_MERGE_GATE_CHANNEL)) {
+        if (Status s = add(buffer("gate", p.aux_dtype, {rows, heads, d}, false, -1)); !s.ok()) return std::move(s).take_error();
+      } else if (p.has(ZETHUS_HEADS_MERGE_GATE)) {
         if (Status s = add(buffer("gate", p.aux_dtype, {rows, heads}, false, -1)); !s.ok()) return std::move(s).take_error();
       }
       break;

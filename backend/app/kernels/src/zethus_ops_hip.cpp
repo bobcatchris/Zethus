@@ -270,9 +270,10 @@ class HipOpRunner final : public backend::OpRunner {
                        o.ptr[1], cos_table, sin_table, rows, heads, head_dim, rotate);
       }
       case OpKind::HeadsMerge: {
-        const bool gated = p.has(ZETHUS_HEADS_MERGE_GATE);
+        const bool gate_ch = p.has(ZETHUS_HEADS_MERGE_GATE_CHANNEL);
+        const bool gated = gate_ch || p.has(ZETHUS_HEADS_MERGE_GATE);
         const void* gate = gated ? o.ptr[2] : none;
-        const std::uint32_t gate_on = gated ? 1u : 0u;
+        const std::uint32_t gate_on = gate_ch ? 2u : (gated ? 1u : 0u);
         return enqueue(ctx, function.value(), blocks_for(std::uint64_t{rows} * heads * head_dim), static_cast<const void*>(o.ptr[0]),
                        o.ptr[1], gate, rows, heads, head_dim, gate_on, p.scalar);
       }

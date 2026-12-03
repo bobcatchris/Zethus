@@ -431,7 +431,7 @@ __device__ __forceinline__ void heads_merge(const void* x, void* y, const void* 
     const uint32_t t = e / (head_dim * heads);
     float value = A::load(x, (h * tokens + t) * head_dim + i);
     if (gated != 0u) {
-      const float g = X::load(gate, t * heads + h);
+      const float g = (gated & 2u) != 0u ? X::load(gate, e) : X::load(gate, t * heads + h);
       value *= scalar * (1.0f / (1.0f + expf(-g)));
     }
     A::store(y, e, value);

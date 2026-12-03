@@ -231,12 +231,17 @@ Status run_heads_merge(const OpProblem& p, const OpOperands& o) {
   const auto heads = static_cast<std::uint64_t>(p.heads);
   const auto d = static_cast<std::uint64_t>(p.head_dim);
   const bool gated = p.has(ZETHUS_HEADS_MERGE_GATE);
+  const bool gate_channel = p.has(ZETHUS_HEADS_MERGE_GATE_CHANNEL);
   std::vector<float> row(static_cast<std::size_t>(d));
+  std::vector<float> gate_row(gate_channel ? static_cast<std::size_t>(d) : 0);
   float gate = 0.0f;
   for (std::uint64_t t = 0; t < tokens; ++t) {
     for (std::uint64_t h = 0; h < heads; ++h) {
       load_row(p.dtype, o.ptr[0], (h * tokens + t) * d, d, row.data());
-      if (gated) {
+      if (gate_channel) {
+        load_row(p.aux_dtype, o.ptr[2], t * heads * d + h * d, d, gate_row.data());
+        for (std::size_t c = 0; c < row.size(); ++c) row[c] *= p.scalar * sigmoid(gate_row[c]);
+      } else if (gated) {
         load_row(p.aux_dtype, o.ptr[2], t * heads + h, 1, &gate);
         const float factor = p.scalar * sigmoid(gate);
         for (float& v : row) v *= factor;

@@ -294,7 +294,7 @@ class KreaAttentionProvider : public AttentionProvider {
     using zethus::ltx25::detail::op_desc;
     using zethus::ltx25::detail::run_gemm;
     const std::uint32_t T = call.tokens, H = call.heads, d = call.head_dim;
-    const std::uint64_t inn = static_cast<std::uint64_t>(H) * d, a = activation_bytes(call.activation);
+    const std::uint64_t a = activation_bytes(call.activation);
     if (call.gate == nullptr) return make_error(Errc::InvalidArgument, "dit2d(Krea): the attention provider needs the gate");
     if (Status s = ensure_scratch(*call.context, T, call.activation); !s.ok()) return s;
     Scratch& sc = scratch_;
@@ -350,21 +350,14 @@ class KreaAttentionProvider : public AttentionProvider {
         return s;
       }
     }
+    // Merge heads and apply per-channel sigmoid gate directly on the GPU (zero PCIe round-trips).
     zethus_op_desc merge = op_desc(ZETHUS_OP_HEADS_MERGE, call.activation, T, 0);
     merge.heads = H;
     merge.head_dim = d;
-    if (Status s = run_op(*call.context, merge, {{&*sc.ctxh, 0}, {&*sc.merged, 0}}); !s.ok()) return s;
-
-    // The gate is per (token, head channel), so the final sigmoid product has no ABI op. It is one
-    // download of the merged attention output and the gate, both [tokens, inner], not of q/k/v.
-    Result<std::vector<float>> attn = fetch(*call.context, *sc.merged, call.activation, T * inn, 0);
-    if (!attn) return std::move(attn).take_error();
-    Result<std::vector<float>> gate = fetch(*call.context, *call.gate, call.activation, T * inn, 0);
-    if (!gate) return std::move(gate).take_error();
-    for (std::size_t i = 0; i < attn.value().size(); ++i) {
-      attn.value()[i] = static_cast<float>(static_cast<double>(attn.value()[i]) * ::zethus::core::dit2d::krea_gate_multiplier(gate.value()[i]));
-    }
-    return store(*call.context, *call.out, call.activation, 0, attn.value());
+    merge.aux_dtype = call.activation == DType::BF16 ? ZETHUS_DTYPE_BF16 : ZETHUS_DTYPE_F32;
+    merge.flags = ZETHUS_HEADS_MERGE_GATE_CHANNEL;
+    merge.scalar = 1.0f;
+    return run_op(*call.context, merge, {{&*sc.ctxh, 0}, {call.out, 0}, {call.gate, 0}});
   }
 
  private:
