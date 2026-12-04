@@ -1242,6 +1242,35 @@ Status run_rotate_quant_int8(const OpProblem& p, const OpOperands& o) {
   auto* scale = static_cast<float*>(o.ptr[2]);
   const auto rows = static_cast<std::uint64_t>(p.rows);
   const auto cols = static_cast<std::uint64_t>(p.cols);
+  if (p.scalar == 0.0f) {
+    // ABI 1.28: no rotation. BF16 inputs widen exactly; only the scale and quantization run.
+    for (std::uint64_t r = 0; r < rows; ++r) {
+      const std::uint16_t* source = x + r * cols;
+      std::int8_t* target = q + r * cols;
+      float amax = 1e-10f;
+      bool has_non_finite = false;
+      for (std::uint64_t c = 0; c < cols; ++c) {
+        const float v = bf16_to_f32(source[c]);
+        if (!std::isfinite(v)) {
+          has_non_finite = true;
+          break;
+        }
+        amax = std::max(amax, std::fabs(v));
+      }
+      if (has_non_finite) {
+        scale[r] = std::numeric_limits<float>::quiet_NaN();
+        std::fill_n(target, static_cast<std::size_t>(cols), static_cast<std::int8_t>(0));
+        continue;
+      }
+      scale[r] = amax * (1.0f / 127.0f);
+      const float inverse = 127.0f * (1.0f / amax);
+      for (std::uint64_t c = 0; c < cols; ++c) {
+        const float rounded = std::nearbyint(bf16_to_f32(source[c]) * inverse);
+        target[c] = static_cast<std::int8_t>(std::min(std::max(rounded, -128.0f), 127.0f));
+      }
+    }
+    return {};
+  }
   std::vector<float> row(static_cast<std::size_t>(cols));
   for (std::uint64_t r = 0; r < rows; ++r) {
     const std::uint16_t* source = x + r * cols;

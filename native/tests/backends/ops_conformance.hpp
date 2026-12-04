@@ -2625,7 +2625,8 @@ inline void op_check_rules(Fixture& f) {
     d.scalar = 128.0;
     expect_check(f, d, kUnsupportedStatus, "ROTATE_QUANT_INT8 with a group of 128", "scalar");
     d.scalar = 0.0;
-    expect_check(f, d, kUnsupportedStatus, "ROTATE_QUANT_INT8 with no group", "scalar");
+    d.cols = 300;  // identity quantization (ABI 1.28) does not require whole groups
+    expect_check(f, d, kOk, "ROTATE_QUANT_INT8 identity with scalar 0");
     d = valid_desc(ZETHUS_OP_DEQUANT_ACC);
     d.dtype = static_cast<zethus_dtype>(DType::F64);
     expect_check(f, d, kUnsupportedStatus, "DEQUANT_ACC into F64", "DEQUANT_ACC");

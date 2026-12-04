@@ -1912,5 +1912,40 @@ ZETHUS_CONVERT_ROWS(BF16, bf16, BF16, bf16)
 ZETHUS_ROTATE_QUANT_INT8(zethus_rotate_quant_int8_bf16_f32, 8192)
 ZETHUS_ROTATE_QUANT_INT8(zethus_rotate_quant_int8_bf16_f32_wide, 16384)
 
+// ABI 1.28: scalar 0, identity quantization. No ConvRot scratch is needed; the same scale and rounding applies.
+ZETHUS_KERNEL void zethus_quant_int8_bf16_f32(const void* x, void* q, void* scale_out, uint32_t rows, uint32_t cols) {
+  const uint16_t* source = static_cast<const uint16_t*>(x);
+  int8_t* target = static_cast<int8_t*>(q);
+  float* scales = static_cast<float*>(scale_out);
+  __shared__ float lds[kThreads];
+  for (uint32_t row = blockIdx.x; row < rows; row += gridDim.x) {
+    const uint16_t* in = source + static_cast<uint64_t>(row) * cols;
+    float peak = 0.0f;
+    uint32_t non_finite = 0u;
+    for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+      const uint16_t bits = in[c];
+      if ((bits & 0x7f80u) == 0x7f80u) {
+        non_finite = 1u;
+      } else {
+        peak = fmaxf(peak, fabsf(__uint_as_float(static_cast<uint32_t>(bits) << 16)));
+      }
+    }
+    int8_t* out = target + static_cast<uint64_t>(row) * cols;
+    if (block_any(non_finite != 0u, lds)) {
+      if (threadIdx.x == 0) scales[row] = __uint_as_float(0x7fc00000u);
+      for (uint32_t c = threadIdx.x; c < cols; c += kThreads) out[c] = 0;
+    } else {
+      const float amax = fmaxf(block_max(peak, lds), 1e-10f);
+      if (threadIdx.x == 0) scales[row] = amax * (1.0f / 127.0f);
+      const float inverse = 127.0f * (1.0f / amax);
+      for (uint32_t c = threadIdx.x; c < cols; c += kThreads) {
+        const float value = __uint_as_float(static_cast<uint32_t>(in[c]) << 16);
+        out[c] = static_cast<int8_t>(quantize_value(value, inverse));
+      }
+    }
+    __syncthreads();
+  }
+}
+
 // ABI 1.2: ADD, DEPTH_TO_SPACE and CONV. ABI 1.3: CONV_TRANSPOSE.
 #include "zethus_conv_kernels.hpp"

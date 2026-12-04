@@ -196,7 +196,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 27u
+#define ZETHUS_ABI_VERSION_MINOR 28u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -794,12 +794,14 @@ typedef struct zethus_gemm_report {
  * backend knows"), which a host reads as "keep the weights as float and rotate with a GEMM": the other way to form the same layer.
  *
  * ROTATE_QUANT_INT8  rows x cols. dtype is the type of x (BF16: any other is Unsupported, well formed but not what the kernels are
- *                written for), aux_dtype the type of the scale (F32, any other Unsupported) and scalar the ConvRot group (256; any other
- *                value is Unsupported). cols must be a multiple of the group (InvalidArgument otherwise). Buffers: x, q, scale.
+ *                written for), aux_dtype the type of the scale (F32, any other Unsupported) and scalar the ConvRot group: 256, or 0 for
+ *                identity quantization since ABI 1.28 (any other value is Unsupported). With 256, cols must be a multiple of the group
+ *                (InvalidArgument otherwise); with 0 every positive width is accepted. Buffers: x, q, scale.
  *                  x      dtype [rows, cols]
  *                  q      I8 [rows, cols]
  *                  scale  F32 [rows]
- *                The operation works on one row of x at a time, in three steps.
+ *                The operation works on one row of x at a time, in three steps. Scalar 0 skips step 1 and reads the BF16 input values directly;
+ *                steps 2 and 3 are identical for both scalar values.
  *                1. The rotation, applied to every group of 256 consecutive columns of the row on its own. With v the 256 values of a
  *                   group as float32 and R = kron(h4, h4, h4, h4) / 16, h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (the
  *                   checkpoint's own rotation, WanGP's form and not the Sylvester matrix), r[j] = bf16( sum over i of v[i] * R[i][j] ).

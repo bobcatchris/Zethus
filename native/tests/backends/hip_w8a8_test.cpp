@@ -189,23 +189,26 @@ struct Quantized {
   std::vector<float> scale;
 };
 
-Quantized device_rotate(const std::vector<std::uint16_t>& x, std::int64_t rows, std::int64_t cols) {
+Quantized device_rotate(const std::vector<std::uint16_t>& x, std::int64_t rows, std::int64_t cols, double scalar = 256.0) {
   host::Buffer bx = to_device(x);
   host::Buffer bq = empty_buffer(static_cast<std::uint64_t>(rows * cols));
   host::Buffer bs = empty_buffer(static_cast<std::uint64_t>(rows) * 4);
   const BufferRef refs[] = {{&bx, 0}, {&bq, 0}, {&bs, 0}};
-  ZT_REQUIRE_OK(device().ctx.op(rotate_desc(rows, cols), refs));
+  zethus_op_desc desc = rotate_desc(rows, cols);
+  desc.scalar = scalar;
+  ZT_REQUIRE_OK(device().ctx.op(desc, refs));
   Quantized out;
   out.q = from_device<std::int8_t>(bq, static_cast<std::size_t>(rows * cols));
   out.scale = from_device<float>(bs, static_cast<std::size_t>(rows));
   return out;
 }
 
-Quantized host_rotate(const std::vector<std::uint16_t>& x, std::int64_t rows, std::int64_t cols) {
+Quantized host_rotate(const std::vector<std::uint16_t>& x, std::int64_t rows, std::int64_t cols, double scalar = 256.0) {
   Quantized out;
   out.q.assign(static_cast<std::size_t>(rows * cols), 0x55);
   out.scale.assign(static_cast<std::size_t>(rows), -1.0f);
-  const zethus_op_desc d = rotate_desc(rows, cols);
+  zethus_op_desc d = rotate_desc(rows, cols);
+  d.scalar = scalar;
   const auto p = backend::validate_op_desc(&d);
   ZT_REQUIRE_OK(p);
   backend::OpOperands operands;
@@ -528,6 +531,35 @@ ZT_TEST(hip_w8a8, what_the_two_operations_cost_at_the_packed_length_of_the_basel
     dequant_step += seconds * acc_calls[oi];
   }
   std::printf("    DEQUANT_ACC per FastH3 step (qkv x3, gate, fc1 x2, out, fc2 per block over 50 blocks)  %.3f s\n", dequant_step);
+}
+
+ZT_TEST(hip_w8a8, identity_quantizer_matches_host) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  for (const std::int64_t cols : {std::int64_t{13}, std::int64_t{257}, std::int64_t{3072}}) {
+    std::vector<std::uint16_t> x(static_cast<std::size_t>(4 * cols));
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const int signed_value = static_cast<int>(i % 23) - 11;
+      x[i] = f32_to_bf16(static_cast<float>(signed_value) * (i % 5 == 0 ? 0.001F : 0.75F));
+    }
+    x[static_cast<std::size_t>(cols + 1)] = 0x7FC0;
+    x[static_cast<std::size_t>(2 * cols + 2)] = 0xFF80;
+    const Quantized got = device_rotate(x, 4, cols, 0.0);
+    for (std::int64_t r = 0; r < 4; ++r) {
+      const std::vector<std::uint16_t> row(x.begin() + r * cols, x.begin() + (r + 1) * cols);
+      const Quantized want = host_rotate(row, 1, cols, 0.0);
+      ZT_CHECK_EQ(bits_of(got.scale[static_cast<std::size_t>(r)]), bits_of(want.scale[0]));
+      Quantized actual;
+      actual.q.assign(got.q.begin() + r * cols, got.q.begin() + (r + 1) * cols);
+      actual.scale.assign(1, got.scale[static_cast<std::size_t>(r)]);
+      const Difference diff = compare(actual, want, 1, cols);
+      ZT_CHECK_EQ(diff.q_off_by_more, 0u);
+      ZT_CHECK(diff.q_differ * 1000 <= static_cast<std::size_t>(cols));
+    }
+  }
+  const std::vector<std::uint16_t> zeros(13, 0);
+  const Quantized empty = device_rotate(zeros, 1, 13, 0.0);
+  ZT_CHECK_EQ(bits_of(empty.scale[0]), bits_of(1e-10F * (1.0F / 127.0F)));
+  for (const std::int8_t q : empty.q) ZT_CHECK_EQ(static_cast<int>(q), 0);
 }
 
 ZT_TEST(hip_w8a8, r_nf_nan_and_infinity_device_conformance) {

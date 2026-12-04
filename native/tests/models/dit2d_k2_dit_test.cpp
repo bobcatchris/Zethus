@@ -26,6 +26,7 @@ using namespace zethus;
 using namespace zethus::core::dit2d;
 
 const std::filesystem::path kK2Checkpoint = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+const std::filesystem::path kQuantoCheckpoint = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "krea" / "Krea2Turbo_quanto_bf16_int8.safetensors";
 
 // The mock device size is read when a context is made; the DiT-level pieces plus one block
 // need a few GB.
@@ -119,6 +120,18 @@ ZT_TEST(dit2d_k2_dit, block_weights_retain_int8_storage) {
   ZT_REQUIRE_OK(dit);
   const double block_mib = static_cast<double>(ctx.allocation_stats().live_bytes) / (1024.0 * 1024.0);
   // One block is ~469 MiB as INT8, versus ~1.83 GiB after the F32 dequantization path.
+  ZT_CHECK(block_mib < 768.0);
+}
+
+ZT_TEST(dit2d_k2_dit, quanto_block_weights_retain_int8_storage) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQuantoCheckpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), /*block_count=*/1);
+  ZT_REQUIRE_OK(dit);
+  const double block_mib = static_cast<double>(ctx.allocation_stats().live_bytes) / (1024.0 * 1024.0);
+  // rotation_group=0 means no rotation, not W8A16. The same ~469 MiB INT8 payload must remain compressed.
   ZT_CHECK(block_mib < 768.0);
 }
 

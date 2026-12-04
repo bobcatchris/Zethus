@@ -218,7 +218,7 @@ Status StageOps::gated_residual(const host::Buffer& x, const host::Buffer& a, st
 }
 
 Result<BufferRef> StageOps::input_for(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows) {
-  if (layer.group == 0) return BufferRef{&src, 0};
+  if (layer.group == 0 && !layer.int8) return BufferRef{&src, 0};
   const std::uint64_t cols = layer.in;
   if (layer.int8) {
     // W8A8: rotate and quantize in one operation, once per source (the qkv and gate layers read the same normalised input)
@@ -912,10 +912,10 @@ Status StageOps::check_w4a8_layer(const std::string& what, const W4a8Linear& w, 
       return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(), static_cast<unsigned long long>(w.bias.size()), w.out_features));
     }
   }
-  if (w.rotation_group != 256) {
-    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
+  if (w.rotation_group != 0 && w.rotation_group != 256) {
+    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are identity (0) or 256", what.c_str(), w.rotation_group));
   }
-  if (w.in_features % w.rotation_group != 0) {
+  if (w.rotation_group == 256 && w.in_features % w.rotation_group != 0) {
     return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(), w.in_features, w.rotation_group));
   }
   return {};
@@ -2100,10 +2100,10 @@ Status StageOps::check_int8_layer(const std::string& what, const QuantizedLinear
       return make_error(Errc::InvalidArgument, strf("%s has %llu bias values, expected %u", what.c_str(), static_cast<unsigned long long>(w.bias.size()), w.out_features));
     }
   }
-  if (w.rotation_group != 256) {
-    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are for 256", what.c_str(), w.rotation_group));
+  if (w.rotation_group != 0 && w.rotation_group != 256) {
+    return make_error(Errc::Unsupported, strf("%s has ConvRot group %u, the W8A8 operations are identity (0) or 256", what.c_str(), w.rotation_group));
   }
-  if (w.in_features % w.rotation_group != 0) {
+  if (w.rotation_group == 256 && w.in_features % w.rotation_group != 0) {
     return make_error(Errc::InvalidArgument, strf("%s has %u input features, not a multiple of its ConvRot group %u", what.c_str(),
                                                   w.in_features, w.rotation_group));
   }

@@ -154,7 +154,8 @@ std::string kernel_name(const OpProblem& p) {
       return strf("zethus_convert_rows_%s_to_%s", storage_name(p.aux_dtype), activation);
     case OpKind::HeadRope: return strf("zethus_head_rope_%s_%s", activation, vector_name(p));  // ABI 1.11: the vector is the norm's weight
     case OpKind::RotateQuantInt8:
-      // ABI 1.9: bf16 in, float32 scales; the entry point is chosen by the row's width (the LDS it holds)
+      // ABI 1.28: scalar 0 is the identity path; group 256 keeps its row in LDS and chooses width.
+      if (p.scalar == 0.0f) return "zethus_quant_int8_bf16_f32";
       return strf("zethus_rotate_quant_int8_bf16_f32%s", p.cols > kQuantNarrowCols ? "_wide" : "");
     case OpKind::FlashAttn:
     case OpKind::VedaSparseAttn:
@@ -554,7 +555,7 @@ class HipOpRunner final : public backend::OpRunner {
                              "behind the caller's back)",
                              static_cast<long long>(kHeadRopeMaxHeadDim), describe_op_text(p).c_str(), static_cast<long long>(p.head_dim)));
     }
-    if (p.kind == OpKind::RotateQuantInt8 && p.cols > kQuantWideCols) {
+    if (p.kind == OpKind::RotateQuantInt8 && p.scalar == 256.0f && p.cols > kQuantWideCols) {
       return make_error(Errc::Unsupported,
                         strf("the HIP ROTATE_QUANT_INT8 kernel keeps the rotated row in LDS, up to %lld columns; %s has %lld (the row is not split "
                              "behind the caller's back)",

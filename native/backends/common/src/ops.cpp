@@ -942,15 +942,15 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
                                               static_cast<double>(p.scalar)));
   }
 
-  // ROTATE_QUANT_INT8 (ABI 1.9): scalar is the ConvRot group. 256 is the group of the checkpoints' int8 layers; any other group is a well
-  // formed request nothing computes. The columns must be whole groups, which is a malformed request when they are not.
+  // ROTATE_QUANT_INT8: scalar 256 rotates whole ConvRot groups; scalar 0 (ABI 1.28) is the identity-quantizer.
+  // Only the rotating form requires its column count to be a whole group.
   if (rotate_quant) {
-    if (p.scalar != 256.0f) {
-      return make_error(Errc::Unsupported, strf("op: ROTATE_QUANT_INT8 rotates in groups of 256 (scalar 256); a group of %g is not something its kernels "
-                                                "compute",
+    if (p.scalar != 0.0f && p.scalar != 256.0f) {
+      return make_error(Errc::Unsupported, strf("op: ROTATE_QUANT_INT8 accepts identity (scalar 0) or ConvRot groups (scalar 256); "
+                                                "a group of %g is not something its kernels compute",
                                                 static_cast<double>(p.scalar)));
     }
-    if (p.cols % 256 != 0) {
+    if (p.scalar == 256.0f && p.cols % 256 != 0) {
       return invalid(strf("op: ROTATE_QUANT_INT8 rotates whole groups of 256 columns; cols %lld is not a multiple of 256", static_cast<long long>(p.cols)));
     }
   }

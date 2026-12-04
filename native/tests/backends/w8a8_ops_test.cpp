@@ -169,11 +169,13 @@ struct RotateResult {
   std::vector<float> scale;
 };
 
-RotateResult run_rotate(const std::vector<std::uint16_t>& x, std::int64_t rows, std::int64_t cols) {
+RotateResult run_rotate(const std::vector<std::uint16_t>& x, std::int64_t rows, std::int64_t cols, double scalar = 256.0) {
   RotateResult out;
   out.q.assign(static_cast<std::size_t>(rows * cols), 0x55);
   out.scale.assign(static_cast<std::size_t>(rows), -1.0f);
-  ZT_REQUIRE_OK(run_host(rotate_desc(rows, cols), {const_cast<std::uint16_t*>(x.data()), out.q.data(), out.scale.data()}));
+  zethus_op_desc desc = rotate_desc(rows, cols);
+  desc.scalar = scalar;
+  ZT_REQUIRE_OK(run_host(desc, {const_cast<std::uint16_t*>(x.data()), out.q.data(), out.scale.data()}));
   return out;
 }
 
@@ -261,6 +263,35 @@ ZT_TEST(w8a8_ops, a_good_rotate_descriptor_becomes_a_problem_with_three_buffers)
   ZT_CHECK(text.find("group=256") != std::string::npos);
 }
 
+ZT_TEST(w8a8_ops, scalar_zero_quantizes_identity_rows_without_rotation) {
+  for (const std::int64_t cols : {std::int64_t{37}, std::int64_t{300}, std::int64_t{3072}}) {
+    std::vector<std::uint16_t> x(static_cast<std::size_t>(3 * cols));
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const int signed_value = static_cast<int>(i % 23) - 11;
+      x[i] = f32_to_bf16(static_cast<float>(signed_value) * (i % 5 == 0 ? 0.001F : 0.75F));
+    }
+    // Non-finite values poison only their own row; the valid rows before and after stay exact.
+    x[static_cast<std::size_t>(cols + 5)] = 0x7FC0;
+    const RotateResult got = run_rotate(x, 3, cols, 0.0);
+    for (std::int64_t r = 0; r < 3; ++r) {
+      const std::vector<std::uint16_t> row(x.begin() + r * cols, x.begin() + (r + 1) * cols);
+      const Quantized want = quantize_row(row);
+      ZT_CHECK_EQ(bits_of(got.scale[static_cast<std::size_t>(r)]), bits_of(want.scale));
+      ZT_CHECK_EQ(std::memcmp(got.q.data() + r * cols, want.q.data(), static_cast<std::size_t>(cols)), 0);
+    }
+  }
+  const std::vector<std::uint16_t> zeros(37, 0);
+  const RotateResult empty = run_rotate(zeros, 1, 37, 0.0);
+  ZT_CHECK_EQ(bits_of(empty.scale[0]), bits_of(1e-10F * (1.0F / 127.0F)));
+  for (const std::int8_t q : empty.q) ZT_CHECK_EQ(static_cast<int>(q), 0);
+
+  zethus_op_desc bad = rotate_desc(1, 300);
+  bad.scalar = 128.0;
+  ZT_CHECK_ERR(validate_op_desc(&bad), Errc::Unsupported);
+  bad.scalar = 256.0;
+  ZT_CHECK_ERR(validate_op_desc(&bad), Errc::InvalidArgument);
+}
+
 ZT_TEST(w8a8_ops, a_good_dequant_acc_descriptor_becomes_a_problem_with_four_buffers) {
   const zethus_op_desc d = acc_desc(7, 96);
   const auto p = validate_op_desc(&d);
@@ -302,7 +333,10 @@ ZT_TEST(w8a8_ops, what_the_kernels_do_not_compute_is_unsupported_not_malformed) 
     d.aux_dtype = type;
     ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "F32");
   }
-  for (const double group : {0.0, 64.0, 128.0, 512.0, 255.0}) {
+  zethus_op_desc identity = rotate_desc(2, 37);
+  identity.scalar = 0.0;
+  ZT_CHECK_OK(validate_op_desc(&identity));
+  for (const double group : {64.0, 128.0, 512.0, 255.0}) {
     zethus_op_desc d = rotate_desc(2, 512);
     d.scalar = group;
     ZT_CHECK_ERR_MSG(validate_op_desc(&d), Errc::Unsupported, "scalar");
