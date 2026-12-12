@@ -244,12 +244,19 @@ export type StepsFixedReason = "model" | "engine";
  * "engine": every other model on a native or hybrid route. The core's H3 loop reads `spec.steps` (`pjob.steps = spec.steps != 0 ? ... `), but
  * no run on this card has shown a count other than the recipe's being honoured, so the row stays locked on every core route until one has (the
  * promise made to the owner with his msg-61 picks). The old worker takes a count of its own: Wan 2.2, and a base family routed there.
+ *
+ * Exemption - the six native 2D DiT families (`qwen21_*`, `krea*`): their core validator
+ * (`validate_dit2d_job` -> `dit2d::plan`) honours ANY count the request names
+ * (`out.steps = request.steps == 0 ? spec->steps : request.steps`), turbo/noct builds
+ * included - the name regex above locked them by mistake and the owner's slider was
+ * silently ignored (2026-12-12). They are exempt before either regex runs.
  */
 export function stepsFixedReason(
   route: Pick<ModelRoute, "mode"> | null | undefined,
   family: string | null | undefined,
   solver: string | null | undefined
 ): StepsFixedReason | null {
+  if (typeof family === "string" && LORA_TAKING_FAMILIES.has(family) && (family.startsWith("qwen21") || family.startsWith("krea"))) return null;
   if (typeof solver === "string" && /distilled|turbo|pdd/i.test(solver)) return "model";
   if (typeof family === "string" && /(^|_)(distilled|turbo|omni|noct\w*)(_|$)/i.test(family)) return "model";
   if (!routeIsCore(route)) return null;

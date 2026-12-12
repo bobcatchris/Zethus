@@ -1728,6 +1728,10 @@ check(
 );
 
 check("the request sends the sentinel, not the store's raw value", /steps: stepsForRequest\(stepsFixed \? null : settings\.steps\)/.test(gwSrc));
+// The six dit2d families are exempt from the lock: their core validator honours any count
+// (dit2d::plan), so the turbo/noct name regex must not force the sentinel for them.
+check("dit2d families are exempt from the steps lock (core honours any count)",
+  /family\.startsWith\("qwen21"\) \|\| family\.startsWith\("krea"\)/.test(readSrc(path.join(frontend, "src", "lib", "routeLimits.ts"))) && /return null;\s*\n\s*if \(typeof solver/.test(readSrc(path.join(frontend, "src", "lib", "routeLimits.ts"))));
 check("the request sends the route-pinned guidance", /cfg: cfgForRequest\(call\.cfg \?\? settings\.cfgScale\)/.test(gwSrc));
 const topBarSrc = readSrc(path.join(frontend, "src", "components", "shell", "TopBar.tsx"));
 check("the popover's sliders print the readout, not a raw number", /format=\{\(\) => stepsShown\.text\}/.test(topBarSrc) && /format=\{\(\) => cfgShown\.text\}/.test(topBarSrc));
