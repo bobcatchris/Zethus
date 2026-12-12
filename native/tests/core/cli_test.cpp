@@ -348,11 +348,13 @@ ZT_TEST(cli, inspect_adapter_says_whether_the_family_takes_the_adapter) {
   ZT_CHECK_EQ(lost_doc->find("binding")->find("problems")->as_array().size(), 1u);
   ZT_CHECK(lost_doc->find("usable")->as_bool());  // the file is a fine adapter; it is the model that does not take it
 
-  // What cannot be checked is said, and is not a pass: a family whose adapter naming is not ported, and a checkpoint that is not there.
+  // What cannot be checked is said, and is not a pass: a checkpoint that is not there.
+  // (h3_fl2va's naming ported with the H3 LoRA wiring, 20983184a, so the unavailable
+  // here is the absent H3 checkpoint under the scratch root, not unported naming.)
   const Run h3 = run_cli({"inspect-adapter", fits, "--family", "h3_fl2va", "--ckpts", ckpts});
   ZT_CHECK_EQ(h3.code, zethus::cli::kExitFailure);
   ZT_CHECK(contains(h3.out, "family:     h3_fl2va"));
-  ZT_CHECK(contains(h3.out, "binding:    not checked: the adapter naming of family 'h3_fl2va' is not ported yet"));
+  ZT_CHECK(contains(h3.out, "binding:    not checked: cannot find"));
   const Run h3_json = run_cli({"inspect-adapter", fits, "--family", "h3_fl2va", "--ckpts", ckpts, "--json"});
   const Result<json::Value> h3_doc = json::parse(h3_json.out);
   ZT_REQUIRE_OK(h3_doc);
