@@ -172,3 +172,40 @@ ZT_TEST(dit2d_k2_dit, reuses_device_scratch_when_text_changes) {
   ZT_REQUIRE_OK(dit.value().run(img, medium_context, 0.5));
   ZT_CHECK(ctx.allocation_stats().allocations - medium_before <= 32u);
 }
+
+// Conditioning tokens (edit/style/pose): the same image run with and without a conditioning
+// frame must differ (the tokens attend), a mismatched span count is refused, and the plain
+// run's output shape is unchanged.
+ZT_TEST(dit2d_k2_dit, conditioning_tokens_change_the_velocity_and_refuse_mismatch) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), /*block_count=*/1);
+  ZT_REQUIRE_OK(dit);
+
+  constexpr std::uint32_t T = 4, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.01F * (static_cast<float>(i % 7) - 3.0F);
+  std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+
+  Result<std::vector<float>> plain = dit.value().run(img, context, 0.5, 2, 2);
+  ZT_REQUIRE_OK(plain);
+
+  std::vector<float> cond(static_cast<std::size_t>(2) * 64, 0.05F);  // one 1x2 frame
+  const std::vector<CondSpan> spans{CondSpan{1, 2}};
+  Result<std::vector<float>> conditioned = dit.value().run(img, context, 0.5, 2, 2, cond, spans);
+  ZT_REQUIRE_OK(conditioned);
+  ZT_REQUIRE_EQ(conditioned.value().size(), static_cast<std::size_t>(T) * 64);
+  double diff = 0.0;
+  for (std::size_t i = 0; i < plain.value().size(); ++i) {
+    const double d = plain.value()[i] - conditioned.value()[i];
+    diff += d * d;
+  }
+  ZT_CHECK(diff > 0.0);
+
+  // A span count that disagrees with the token count is refused by name.
+  Result<std::vector<float>> bad =
+      dit.value().run(img, context, 0.5, 2, 2, cond, std::vector<CondSpan>{CondSpan{2, 2}});
+  ZT_CHECK(!bad);
+}

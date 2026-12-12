@@ -136,14 +136,15 @@ SmartSize smart_resize(std::uint32_t height, std::uint32_t width) {
 struct VisionTower::Impl {
   explicit Impl(host::Context& c) : ctx(c) {}
   host::Context& ctx;
+  // Block weights stream in per encode (the fleet's discipline): resident f32 copies of the
+  // whole tower are ~1.7 GB of pinned staging, which the shared-memory guard rightly reads
+  // as spill. One block at a time (~120 MB) stays inside the contract bound.
+  std::shared_ptr<const SafetensorsFile> weights_file;
   std::optional<host::Buffer> patch_weight;  // [1152, 1536] Conv3d kernel flattened (out, c, t, kh, kw is
                                              // the stored order; the GEMM reads rows directly, and the
                                              // patchify below lays values out in that same order)
   std::optional<host::Buffer> patch_bias;    // [1152]
   std::vector<float> pos_embed;  // host copy [2304, 1152] (bilinear source)
-  std::vector<BlockDev> blocks;
-  std::optional<NormDev> merger_norm;
-  std::optional<LinearDev> merger_fc1, merger_fc2;
 };
 
 Result<VisionTower> VisionTower::create(host::Context& context, const std::filesystem::path& checkpoint_dir) {
@@ -152,7 +153,14 @@ Result<VisionTower> VisionTower::create(host::Context& context, const std::files
   if (!file) return std::move(file).take_error();
   const SafetensorsFile& f = file.value();
 
+  // Fail fast on the first missing/misshapen tensor (named), then stream per encode.
+  {
+    Result<std::vector<float>> probe = read_tensor(f, "model.visual.blocks.0.attn.q_proj.weight",
+                                                   static_cast<std::uint64_t>(kHidden) * kHidden);
+    if (!probe) return std::move(probe).take_error();
+  }
   std::unique_ptr<Impl> impl(new Impl(context));
+  impl->weights_file = std::make_shared<SafetensorsFile>(f);
   {
     Result<std::vector<float>> w = read_tensor(f, "model.visual.patch_embed.proj.weight",
                                                static_cast<std::uint64_t>(kHidden) * kPatchDim);
@@ -171,47 +179,6 @@ Result<VisionTower> VisionTower::create(host::Context& context, const std::files
                                                static_cast<std::uint64_t>(kPosGrid) * kPosGrid * kHidden);
     if (!p) return std::move(p).take_error();
     impl->pos_embed = std::move(p).value();
-  }
-  impl->blocks.reserve(kBlocks);
-  for (std::uint32_t i = 0; i < kBlocks; ++i) {
-    const std::string stem = "model.visual.blocks." + std::to_string(i) + ".";
-    BlockDev blk;
-    Result<NormDev> n1 = load_norm(context, f, stem + "norm1", kHidden);
-    if (!n1) return std::move(n1).take_error();
-    blk.norm1 = std::move(n1).value();
-    Result<NormDev> n2 = load_norm(context, f, stem + "norm2", kHidden);
-    if (!n2) return std::move(n2).take_error();
-    blk.norm2 = std::move(n2).value();
-    Result<LinearDev> q = load_linear(context, f, stem + "attn.q_proj", kHidden, kHidden);
-    if (!q) return std::move(q).take_error();
-    blk.q = std::move(q).value();
-    Result<LinearDev> k = load_linear(context, f, stem + "attn.k_proj", kHidden, kHidden);
-    if (!k) return std::move(k).take_error();
-    blk.k = std::move(k).value();
-    Result<LinearDev> v = load_linear(context, f, stem + "attn.v_proj", kHidden, kHidden);
-    if (!v) return std::move(v).take_error();
-    blk.v = std::move(v).value();
-    Result<LinearDev> pr = load_linear(context, f, stem + "attn.proj", kHidden, kHidden);
-    if (!pr) return std::move(pr).take_error();
-    blk.proj = std::move(pr).value();
-    Result<LinearDev> f1 = load_linear(context, f, stem + "mlp.linear_fc1", kHidden, kInter);
-    if (!f1) return std::move(f1).take_error();
-    blk.fc1 = std::move(f1).value();
-    Result<LinearDev> f2 = load_linear(context, f, stem + "mlp.linear_fc2", kInter, kHidden);
-    if (!f2) return std::move(f2).take_error();
-    blk.fc2 = std::move(f2).value();
-    impl->blocks.push_back(std::move(blk));
-  }
-  {
-    Result<NormDev> mn = load_norm(context, f, "model.visual.merger.norm", kHidden);
-    if (!mn) return std::move(mn).take_error();
-    impl->merger_norm = std::move(mn).value();
-    Result<LinearDev> f1 = load_linear(context, f, "model.visual.merger.linear_fc1", kHidden * 4, kHidden * 4);
-    if (!f1) return std::move(f1).take_error();
-    impl->merger_fc1 = std::move(f1).value();
-    Result<LinearDev> f2 = load_linear(context, f, "model.visual.merger.linear_fc2", kHidden * 4, kOutHidden);
-    if (!f2) return std::move(f2).take_error();
-    impl->merger_fc2 = std::move(f2).value();
   }
   return VisionTower(std::move(impl));
 }
@@ -416,7 +383,37 @@ Result<std::vector<float>> VisionTower::encode(const VisionInput& image) const {
   }
 
   const double scale = 1.0 / std::sqrt(static_cast<double>(kHeadDim));
-  for (const BlockDev& blk : im.blocks) {
+  const SafetensorsFile& wf = *im.weights_file;
+  for (std::uint32_t bi = 0; bi < kBlocks; ++bi) {
+    // Stream this block's weights in; they die at the end of the iteration (see Impl).
+    const std::string stem = "model.visual.blocks." + std::to_string(bi) + ".";
+    BlockDev blk;
+    {
+      Result<NormDev> n1 = load_norm(ctx, wf, stem + "norm1", kHidden);
+      if (!n1) return std::move(n1).take_error();
+      blk.norm1 = std::move(n1).value();
+      Result<NormDev> n2 = load_norm(ctx, wf, stem + "norm2", kHidden);
+      if (!n2) return std::move(n2).take_error();
+      blk.norm2 = std::move(n2).value();
+      Result<LinearDev> q = load_linear(ctx, wf, stem + "attn.q_proj", kHidden, kHidden);
+      if (!q) return std::move(q).take_error();
+      blk.q = std::move(q).value();
+      Result<LinearDev> k = load_linear(ctx, wf, stem + "attn.k_proj", kHidden, kHidden);
+      if (!k) return std::move(k).take_error();
+      blk.k = std::move(k).value();
+      Result<LinearDev> v = load_linear(ctx, wf, stem + "attn.v_proj", kHidden, kHidden);
+      if (!v) return std::move(v).take_error();
+      blk.v = std::move(v).value();
+      Result<LinearDev> pr = load_linear(ctx, wf, stem + "attn.proj", kHidden, kHidden);
+      if (!pr) return std::move(pr).take_error();
+      blk.proj = std::move(pr).value();
+      Result<LinearDev> f1 = load_linear(ctx, wf, stem + "mlp.linear_fc1", kHidden, kInter);
+      if (!f1) return std::move(f1).take_error();
+      blk.fc1 = std::move(f1).value();
+      Result<LinearDev> f2 = load_linear(ctx, wf, stem + "mlp.linear_fc2", kInter, kHidden);
+      if (!f2) return std::move(f2).take_error();
+      blk.fc2 = std::move(f2).value();
+    }
     Result<host::Buffer*> xn = use(b1, static_cast<std::uint64_t>(tokens) * kHidden);
     if (!xn) return std::move(xn).take_error();
     if (Status s = layernorm(blk.norm1.value(), *cur.value(), tokens, kHidden, *xn.value()); !s.ok()) {
@@ -545,13 +542,12 @@ Result<std::vector<float>> VisionTower::encode(const VisionInput& image) const {
   if (Status s = ctx.download(*cur.value(), 0, std::as_writable_bytes(std::span<float>(feat))); !s.ok()) {
     return std::move(s).take_error();
   }
-  std::vector<float> mnw(kHidden), mnb(kHidden);
-  if (Status s = ctx.download(im.merger_norm->weight, 0, std::as_writable_bytes(std::span<float>(mnw))); !s.ok()) {
-    return std::move(s).take_error();
-  }
-  if (Status s = ctx.download(im.merger_norm->bias, 0, std::as_writable_bytes(std::span<float>(mnb))); !s.ok()) {
-    return std::move(s).take_error();
-  }
+  Result<std::vector<float>> mnw_r = read_tensor(wf, "model.visual.merger.norm.weight", kHidden);
+  if (!mnw_r) return std::move(mnw_r).take_error();
+  Result<std::vector<float>> mnb_r = read_tensor(wf, "model.visual.merger.norm.bias", kHidden);
+  if (!mnb_r) return std::move(mnb_r).take_error();
+  const std::vector<float>& mnw = mnw_r.value();
+  const std::vector<float>& mnb = mnb_r.value();
   for (std::uint32_t t = 0; t < tokens; ++t) {
     float* row = feat.data() + static_cast<std::size_t>(t) * kHidden;
     double mean = 0.0;
@@ -575,11 +571,15 @@ Result<std::vector<float>> VisionTower::encode(const VisionInput& image) const {
   }
   Result<host::Buffer*> mhidden = use(b2, static_cast<std::uint64_t>(mtokens) * kHidden * 4);
   if (!mhidden) return std::move(mhidden).take_error();
-  if (Status s = lin(im.merger_fc1.value(), *gcur.value(), mtokens, *mhidden.value()); !s.ok()) return std::move(s).take_error();
+  Result<LinearDev> merger_fc1 = load_linear(ctx, wf, "model.visual.merger.linear_fc1", kHidden * 4, kHidden * 4);
+  if (!merger_fc1) return std::move(merger_fc1).take_error();
+  if (Status s = lin(merger_fc1.value(), *gcur.value(), mtokens, *mhidden.value()); !s.ok()) return std::move(s).take_error();
   if (Status s = gelu_inplace(*mhidden.value(), mtokens, kHidden * 4); !s.ok()) return std::move(s).take_error();
   Result<host::Buffer*> mout = use(b3, static_cast<std::uint64_t>(mtokens) * kOutHidden);
   if (!mout) return std::move(mout).take_error();
-  if (Status s = lin(im.merger_fc2.value(), *mhidden.value(), mtokens, *mout.value()); !s.ok()) return std::move(s).take_error();
+  Result<LinearDev> merger_fc2 = load_linear(ctx, wf, "model.visual.merger.linear_fc2", kHidden * 4, kOutHidden);
+  if (!merger_fc2) return std::move(merger_fc2).take_error();
+  if (Status s = lin(merger_fc2.value(), *mhidden.value(), mtokens, *mout.value()); !s.ok()) return std::move(s).take_error();
   if (Status s = ctx.synchronize(); !s.ok()) return std::move(s).take_error();
   std::vector<float> out(static_cast<std::size_t>(mtokens) * kOutHidden);
   if (Status s = ctx.download(*mout.value(), 0, std::as_writable_bytes(std::span<float>(out))); !s.ok()) {

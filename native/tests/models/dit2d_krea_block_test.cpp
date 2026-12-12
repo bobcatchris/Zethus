@@ -104,6 +104,48 @@ ZT_TEST(dit2d_krea, gate_is_sigmoid) {
   ZT_CHECK(krea_gate_multiplier(-12.0F) > 0.0F);
 }
 
+// Conditioning (edit/style/pose) rope: text rows are zero; each reference frame's tokens
+// carry (frame_no 1..N, row+offset, col+offset) with the frame centered on the target grid -
+// the reference's reference_positions (krea2_main.py __call__), and the plain table's
+// extension: with no spans it must equal krea2_rope_table exactly.
+ZT_TEST(dit2d_krea, rope_table_with_conditioning_frames_matches_the_reference_layout) {
+  constexpr std::uint32_t L = 2, GH = 2, GW = 3;
+  Result<std::vector<float>> plain = krea2_rope_table(L, GH, GW);
+  ZT_REQUIRE_OK(plain);
+  const std::vector<CondSpan> spans{CondSpan{1, 2}};  // frame 1, grid 1x2
+  Result<std::vector<float>> with_refs = krea2_rope_table(L, GH, GW, spans);
+  ZT_REQUIRE_OK(with_refs);
+  const std::uint32_t T = L + 2 + GH * GW;
+  ZT_REQUIRE_EQ(with_refs.value().size(), static_cast<std::size_t>(T) * 64 * 2);
+  // Text rows identical to the plain table.
+  for (std::uint32_t t = 0; t < L; ++t) {
+    for (std::size_t p = 0; p < 128; ++p) {
+      ZT_CHECK(std::fabs(with_refs.value()[(static_cast<std::size_t>(t) * 64) * 2 + p] -
+                         plain.value()[(static_cast<std::size_t>(t) * 64) * 2 + p]) < 1e-6F);
+    }
+  }
+  // Image rows identical to the plain table's image rows (frame 0).
+  for (std::uint32_t r = 0; r < GH * GW; ++r) {
+    const std::uint32_t plain_row = L + r, cond_row = L + 2 + r;
+    for (std::size_t p = 0; p < 128; ++p) {
+      ZT_CHECK(std::fabs(with_refs.value()[(static_cast<std::size_t>(cond_row) * 64) * 2 + p] -
+                         plain.value()[(static_cast<std::size_t>(plain_row) * 64) * 2 + p]) < 1e-6F);
+    }
+  }
+  // Reference rows: frame axis = 1 (pairs 32..63 of axis 0 carry angle 1.0*omega), so the
+  // first reference token differs from the (0,0,0) identity exactly on the frame-axis pairs.
+  const std::uint32_t ref0 = L;
+  bool frame_axis_differs = false;
+  for (std::size_t pair = 0; pair < 64; ++pair) {
+    const float c = with_refs.value()[(static_cast<std::size_t>(ref0) * 64 + pair) * 2];
+    // axis 0 (the frame axis) owns pairs 0..15 (dim 32); a frame-1 token differs from the
+    // identity there (cos(omega) < 1 for the low frequencies), axes 1/2 agree (row/col 0).
+    if (pair < 16 && std::fabs(c - 1.0F) > 1e-3F) frame_axis_differs = true;
+  }
+  ZT_CHECK(frame_axis_differs);
+  for (const float v : with_refs.value()) ZT_CHECK(std::isfinite(v));
+}
+
 ZT_TEST(dit2d_krea, rope_table_is_interleaved_and_centered) {
   constexpr std::uint32_t L = 2, GH = 2, GW = 3, T = L + GH * GW;
   Result<std::vector<float>> rope = krea2_rope_table(L, GH, GW);

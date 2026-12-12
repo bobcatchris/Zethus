@@ -495,23 +495,25 @@ class KreaAttentionProvider : public AttentionProvider {
 
 }  // namespace
 
-Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
-                                            double theta) {
+namespace {
+
+Result<std::vector<float>> krea2_rope_table_impl(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
+                                                 const std::vector<CondSpan>& spans, double theta) {
   constexpr std::array<std::uint32_t, 3> kAxes{32, 48, 48};
   constexpr std::uint32_t kPairs = 64;
   if (grid_h == 0 || grid_w == 0) {
     return make_error(Errc::InvalidArgument, "dit2d(Krea): an empty image grid");
   }
-  const std::uint64_t tokens = static_cast<std::uint64_t>(text_tokens) + grid_h * grid_w;
-  std::vector<float> freqs(static_cast<std::size_t>(tokens) * kPairs * 2);
-  for (std::uint64_t t = 0; t < tokens; ++t) {
-    std::int64_t pos[3] = {0, 0, 0};
-    if (t >= text_tokens) {
-      const std::uint64_t r = t - text_tokens;
-      pos[0] = 0;
-      pos[1] = static_cast<std::int64_t>(r / grid_w);
-      pos[2] = static_cast<std::int64_t>(r % grid_w);
+  std::uint64_t cond_tokens = 0;
+  for (const CondSpan& s : spans) {
+    if (s.grid_h == 0 || s.grid_w == 0) {
+      return make_error(Errc::InvalidArgument, "dit2d(Krea): a conditioning frame has an empty grid");
     }
+    cond_tokens += static_cast<std::uint64_t>(s.grid_h) * s.grid_w;
+  }
+  const std::uint64_t tokens = static_cast<std::uint64_t>(text_tokens) + cond_tokens + grid_h * grid_w;
+  std::vector<float> freqs(static_cast<std::size_t>(tokens) * kPairs * 2);
+  auto emit = [&](std::uint64_t t, const std::int64_t pos[3]) {
     std::uint32_t pair = 0;
     for (std::size_t axis = 0; axis < 3; ++axis) {
       const std::uint32_t dim = kAxes[axis];
@@ -522,8 +524,36 @@ Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint
         freqs[(static_cast<std::size_t>(t) * kPairs + pair) * 2 + 1] = static_cast<float>(std::sin(angle));
       }
     }
+  };
+  const std::int64_t zero[3] = {0, 0, 0};
+  for (std::uint32_t t = 0; t < text_tokens; ++t) emit(t, zero);
+  std::uint64_t row = text_tokens;
+  for (std::size_t k = 0; k < spans.size(); ++k) {
+    const CondSpan& s = spans[k];
+    const std::int64_t off_h = (static_cast<std::int64_t>(grid_h) - static_cast<std::int64_t>(s.grid_h)) / 2;
+    const std::int64_t off_w = (static_cast<std::int64_t>(grid_w) - static_cast<std::int64_t>(s.grid_w)) / 2;
+    for (std::uint32_t r = 0; r < s.grid_h * s.grid_w; ++r, ++row) {
+      const std::int64_t pos[3] = {static_cast<std::int64_t>(k) + 1, off_h + r / s.grid_w, off_w + r % s.grid_w};
+      emit(row, pos);
+    }
+  }
+  for (std::uint32_t r = 0; r < grid_h * grid_w; ++r, ++row) {
+    const std::int64_t pos[3] = {0, static_cast<std::int64_t>(r / grid_w), static_cast<std::int64_t>(r % grid_w)};
+    emit(row, pos);
   }
   return freqs;
+}
+
+}  // namespace
+
+Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
+                                            double theta) {
+  return krea2_rope_table_impl(text_tokens, grid_h, grid_w, {}, theta);
+}
+
+Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
+                                            const std::vector<CondSpan>& spans, double theta) {
+  return krea2_rope_table_impl(text_tokens, grid_h, grid_w, spans, theta);
 }
 
 std::unique_ptr<AttentionProvider> make_krea_attention_provider() { return std::make_unique<KreaAttentionProvider>(); }

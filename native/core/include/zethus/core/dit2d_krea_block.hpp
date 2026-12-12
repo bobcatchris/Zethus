@@ -25,6 +25,19 @@ inline const BlockDims kKrea2{ "krea", "blocks", 28, 6144, 48, 12, 128, 16384 };
 Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
                                             double theta = 1e3);
 
+// One conditioning picture's span in the packed stream: its patch grid. The reference assigns
+// frame numbers 1..N in order and centers each frame on the target grid.
+struct CondSpan {
+  std::uint32_t grid_h{0}, grid_w{0};
+};
+
+// The same table with conditioning frames inserted between the text rows and the image rows:
+// text (0,0,0), reference k's tokens (k+1, row+off_h, col+off_w) with the frame centered on
+// the target grid, then the target image (0, row, col) - the reference's reference_positions
+// (krea2_main.py). With no spans this is exactly krea2_rope_table above.
+Result<std::vector<float>> krea2_rope_table(std::uint32_t text_tokens, std::uint32_t grid_h, std::uint32_t grid_w,
+                                            const std::vector<CondSpan>& spans, double theta = 1e3);
+
 // The Krea 2 attention provider: full dense attention on the card, with the per-channel sigmoid
 // gate applied on the host to the merged output. Exposed so a host test can pin it.
 std::unique_ptr<zethus::h3::AttentionProvider> make_krea_attention_provider();

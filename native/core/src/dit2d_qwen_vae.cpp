@@ -1379,9 +1379,11 @@ Result<std::vector<float>> QwenVaeEncoder16::encode(const std::vector<float>& rg
   }
   Result<wan22::VaeTensor> latent = im.encoder->encode(in);
   if (!latent) return std::move(latent).take_error();
-  // latent: [32, 1, h/8, w/8] channels-first (posterior 32ch; first 16 = mean). Normalize by
-  // qwen_scale's (mean, std) then patchify 2x2 into the DiT's [gh*gw, 64], gh = h/16.
-  const wan22::VaeScale scale = qwen_scale();
+  // The Wan encoder already applies qwen_scale (subtract mean, multiply by inverse std) to
+  // the posterior mean before returning - normalizing again here would apply the affine
+  // twice and crush the latent statistics (the poor-quality conditioning this fixes).
+  // latent: [16, 1, h/8, w/8] channels-first, normalized. Patchify 2x2 into the DiT's
+  // [gh*gw, 64], gh = h/16.
   const std::size_t lh = latent.value().shape.h, lw = latent.value().shape.w;
   const std::size_t gh = lh / 2, gw = lw / 2;
   std::vector<float> out(gh * gw * 64);
@@ -1389,13 +1391,10 @@ Result<std::vector<float>> QwenVaeEncoder16::encode(const std::vector<float>& rg
     for (std::size_t x = 0; x < gw; ++x) {
       float* dst = out.data() + (y * gw + x) * 64;
       for (std::size_t c = 0; c < 16; ++c) {
-        const float mean = scale.mean[c];
-        const float inv_std = scale.inverse_std[c];
         for (std::size_t first = 0; first < 2; ++first) {
           for (std::size_t second = 0; second < 2; ++second) {
             const std::size_t sy = y * 2 + first, sx = x * 2 + second;
-            const float raw = latent.value().values[(c * lh + sy) * lw + sx];
-            dst[c * 4 + first * 2 + second] = (raw - mean) * inv_std;
+            dst[c * 4 + first * 2 + second] = latent.value().values[(c * lh + sy) * lw + sx];
           }
         }
       }

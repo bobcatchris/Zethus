@@ -53,6 +53,18 @@ struct PipelineJob {
   // with the in-core Qwen VAE encoder before the denoise stage opens its mapping.
   std::vector<float> start_rgb;
   float denoise{1.0F};
+  // Krea conditioning pictures (edit/style/pose), each [3, height, width] float planes in
+  // [0, 1] at the picture's OWN size (the reference grounds the source picture and encodes
+  // latents at the target size; the pipeline resizes for the latter), in order (pose first
+  // when present, then references). Empty for every other family.
+  struct CondPicture {
+    std::vector<float> planes;  // [3, height, width]
+    std::uint32_t height{0}, width{0};
+  };
+  std::vector<CondPicture> cond_pictures;
+  // The vision checkpoint the grounding tower reads (the Krea 4B vision file beside the
+  // family's text checkpoint). Empty when no conditioning picture is carried.
+  std::filesystem::path vision_checkpoint;
   std::filesystem::path output_file;
 };
 

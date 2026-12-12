@@ -556,6 +556,10 @@ class ZethusCoreClient:
             spec["image_start"] = {"inline_bytes": _b64_to_bytes(job["image_b64"])}
         elif job.get("image_path"):
             spec["image_start"] = {"path": job["image_path"]}
+        # Krea conditioning pictures (dit2d prestage): ordered inline bytes, pose first.
+        cond_pictures = job.get("cond_picture_b64") or []
+        if cond_pictures:
+            spec["image_refs"] = [{"inline_bytes": _b64_to_bytes(p)} for p in cond_pictures if p]
         if job.get("mask_png"):
             spec["mask"] = {"inline_bytes": _b64_to_bytes(job["mask_png"])}
         if job.get("base_image_url"):

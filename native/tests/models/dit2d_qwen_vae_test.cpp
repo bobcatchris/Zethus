@@ -265,10 +265,16 @@ ZT_TEST(dit2d_qwen_vae, qwen16_encode_then_decode_reproduces_a_vertical_gradient
   ZT_REQUIRE_OK(latent);
   ZT_CHECK_EQ(latent.value().size(), std::size_t(4 * 4 * 64));
   bool finite = true;
+  double lmax = 0.0;
   for (const float v : latent.value()) {
     if (!std::isfinite(v)) finite = false;
+    else if (std::fabs(v) > lmax) lmax = std::fabs(v);
   }
   ZT_CHECK(finite);
+  // Normalized latents sit near unit scale. The Wan encoder applies qwen_scale internally;
+  // applying it again here (the bug this pins) shrinks every channel by ~1/std and shifts
+  // means - a smooth gradient's latent max stays O(1), not O(0.1).
+  ZT_CHECK(lmax > 0.3);
 
   Result<QwenVaeDecoder> decoder = QwenVaeDecoder::create(ctx, file.value(), /*grid_h=*/4, /*grid_w=*/4);
   ZT_REQUIRE_OK(decoder);

@@ -227,6 +227,7 @@ struct EncodedPrompt {
 };
 Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
                                            const std::function<bool()>& cancelled = {}, ltx25::BlockOptions options = {},
-                                           std::span<const std::uint32_t> capture_layers = {});
+                                           std::span<const std::uint32_t> capture_layers = {},
+                                           std::span<const TextVisual> visuals = {});
 
 }  // namespace zethus::h3

@@ -1077,7 +1077,8 @@ Result<H3TextEncoder> H3TextEncoder::create(host::Context& context, const TextDi
 }
 
 Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::filesystem::path& checkpoint, std::span<const std::int32_t> ids,
-                                           const std::function<bool()>& cancelled, BlockOptions options, std::span<const std::uint32_t> capture_layers) {
+                                           const std::function<bool()>& cancelled, BlockOptions options, std::span<const std::uint32_t> capture_layers,
+                                           std::span<const TextVisual> visuals) {
   const auto begun = std::chrono::steady_clock::now();
   Result<SafetensorsFile> file = SafetensorsFile::open(checkpoint);
   if (!file) return with_context(std::move(file).take_error(), strf("%s checkpoint '%s'", kLabel, path_to_utf8(checkpoint).c_str()));
@@ -1090,6 +1091,7 @@ Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::fi
   TextInputs inputs;
   inputs.ids = ids;
   inputs.cancelled = cancelled;
+  inputs.visuals = visuals;
   Result<TextResult> run = encoder->run(inputs, !capture_layers.empty(), capture_layers);
   // the card is given back whatever the run did (the encoder's resident layers and scratch), before the file or the encoder go
   Status released = encoder->release();

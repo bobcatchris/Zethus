@@ -431,7 +431,9 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
     accepts = entry.get("accepts") or {}
     # Z-668 / Z-831: reference pictures (image_refs) are accepted by FastH3 Omni routes declaring accepts.image_refs.
     # When not accepted by the route, refuse so the job runs on worker instead.
-    if inputs.get("image_refs") and not accepts.get("image_refs"):
+    # dit2d takes them too: on the Krea families they are the conditioning pictures
+    # (edit/style/pose) the core encodes itself and prepends as tokens.
+    if inputs.get("image_refs") and not accepts.get("image_refs") and accepts.get("kind") != "dit2d":
         return "image_refs", INPUT_LABELS["image_refs"], "reference pictures (image_refs) are not defined by this route"
     if inputs.get("krea_conditioning") and not accepts.get("krea_conditioning") and accepts.get("kind") != "dit2d":
         return (
@@ -499,8 +501,10 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
             # still-image routes: a partial strength with no start image is refused by the core validator
             # (validate_dit2d_job / validate_ph3 family) before any model is read, so name it here instead
             # of dispatching a job the core will refuse at the door. takes_denoise covers the video routes.
-            if kind in IMAGE_IMG2IMG_KINDS and not inputs.get("image_start") and value is not None \
-                    and value != 0.0 and abs(value - 1.0) > 1e-9:
+            # Krea conditioning pictures (refs, no start mix) also carry a partial strength: the core
+            # shortens the ladder tail from noise, as the reference does.
+            if kind in IMAGE_IMG2IMG_KINDS and not inputs.get("image_start") and not inputs.get("image_refs") \
+                    and value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
                 return name, f"a denoising strength of {value:g}", \
                     "denoising_strength must be 0 (unset) or 1 on this route (a denoise below 1 needs a start image)"
             if not takes_denoise and not image_img2img:

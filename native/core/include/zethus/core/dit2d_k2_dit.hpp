@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "zethus/core/dit2d_block.hpp"
+#include "zethus/core/dit2d_krea_block.hpp"
 #include "zethus/core/dit2d_weights.hpp"
 #include "zethus/core/h3_block.hpp"
 #include "zethus/models/adapter_stack.hpp"
@@ -36,8 +37,12 @@ class K2DiT {
   // layer stack) -> the velocity of the image tokens [T, 64].
   // grid_h/grid_w: the target image's patch grid, for the real interleaved rope. Passing zero
   // keeps the old identity-rope path (used by the one-block host smoke test).
+  // cond_tokens: the packed conditioning latents ([sum(grid_h*grid_w) of the spans, 64]) the
+  // reference prepends to the image tokens with frame-numbered rope - empty for a plain run.
   Result<std::vector<float>> run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
-                                std::uint32_t grid_h = 0, std::uint32_t grid_w = 0) const;
+                                std::uint32_t grid_h = 0, std::uint32_t grid_w = 0,
+                                const std::vector<float>& cond_tokens = {},
+                                const std::vector<CondSpan>& cond_spans = {}) const;
 
  private:
   struct Impl;

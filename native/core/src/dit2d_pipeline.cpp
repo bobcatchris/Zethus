@@ -21,6 +21,7 @@
 #include "zethus/core/dit2d_qwen_vae.hpp"
 #include "zethus/core/h3_text.hpp"
 #include "zethus/core/h3_torch_rng.hpp"
+#include "zethus/core/h3_vision.hpp"
 #include "zethus/formats/safetensors.hpp"
 #include "zethus/media/geometry.hpp"
 #include "zethus/media/image.hpp"
@@ -114,6 +115,24 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   Result<host::Context> ctx = plugin.value().create_context(0);
   if (!ctx) return std::move(ctx).take_error();
 
+  // Stage unload (the fleet's one-stage-at-a-time rule, enforced): freeing a stage's buffers
+  // is not enough on WDDM - the driver keeps the freed segments committed to this process, so
+  // the next stage's allocations stack on top of the last stage's cache until the card pages
+  // into host RAM (the live Krea-conditioning guard-stop: 1.47 GB shared). Destroying the
+  // context returns every segment at once; the next stage starts from a fresh context.
+  std::size_t peak_live_bytes = 0;
+  const auto unload_stage = [&]() -> Result<void> {
+    if (Status s = ctx.value().synchronize(); !s.ok()) return std::move(s).take_error();
+    peak_live_bytes = std::max(peak_live_bytes, ctx.value().allocation_stats().peak_live_bytes);
+    (void)ctx.value().destroy();
+    ctx = plugin.value().create_context(0);
+    if (!ctx) return std::move(ctx).take_error();
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+    return {};
+  };
+
   // ---- stage 1: the text states. Either staged states, or the job's token ids through the native Qwen3-VL
   // encoder. There is no third route: without one of them the job is refused, never fabricated. No checkpoint of the
   // denoise stage is opened until they exist (Z-819): one stage's pages in host RAM at a time.
@@ -138,7 +157,111 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       static constexpr std::uint32_t kSelect[12] = {1, 4, 7, 10, 13, 16, 19, 22, 25, 28, 31, 34};
       constexpr std::uint32_t kPrefix = 34, kLayers = 12, kHidden = 2560;
       const std::vector<std::uint32_t> capture(std::begin(kSelect), std::end(kSelect));
-      Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel, {}, capture);
+      // Conditioning grounding (edit/style/pose): the gateway's ids carry one
+      // <|vision_start|><|image_pad|>xN<|vision_end|> span per picture after the prefix; the
+      // tower's merged rows replace the pad embeddings (the reference's masked_scatter), and
+      // the mrope axes split over the picture rows. No picture, no tower, no span.
+      std::vector<h3::TextVisual> visuals;
+      std::vector<std::vector<float>> grounding_store;
+      if (!job.cond_pictures.empty()) {
+        if (job.vision_checkpoint.empty()) {
+          return make_error(Errc::Unsupported,
+                            "dit2d: conditioning pictures need the Qwen3-VL vision checkpoint, none is configured");
+        }
+        Result<SafetensorsFile> vision_file = SafetensorsFile::open(job.vision_checkpoint);
+        if (!vision_file) return std::move(vision_file).take_error();
+        const std::filesystem::path vision_config = job.vision_checkpoint.parent_path() / "config.json";
+        Result<h3::vision::VisionDims> vdims = h3::vision::read_vision_dims(vision_config, vision_file.value());
+        if (!vdims) return std::move(vdims).take_error();
+        Result<h3::vision::VisionEncoder> tower_r =
+            h3::vision::VisionEncoder::create(ctx.value(), vdims.value(), DType::BF16, vision_file.value());
+        if (!tower_r) return std::move(tower_r).take_error();
+        std::optional<h3::vision::VisionEncoder> tower;
+        tower.emplace(std::move(tower_r).value());
+        emit_phase("vision_encode");
+        constexpr std::int32_t kVisionStart = 151652, kVisionEnd = 151653;
+        std::uint32_t cursor = kPrefix;
+        for (const PipelineJob::CondPicture& pic : job.cond_pictures) {
+          const std::vector<float>& planes = pic.planes;
+          // planes are [3, pic_h, pic_w] in [0, 1] at the picture's own size; the tower path
+          // wants 8-bit RGB.
+          const std::uint32_t ph = pic.height, pw = pic.width;
+          std::vector<std::uint8_t> rgb8(static_cast<std::size_t>(ph) * pw * 3);
+          for (std::size_t p = 0; p < static_cast<std::size_t>(ph) * pw; ++p) {
+            for (std::uint32_t c = 0; c < 3; ++c) {
+              const float v = planes[static_cast<std::size_t>(c) * ph * pw + p];
+              rgb8[p * 3 + c] = static_cast<std::uint8_t>(std::clamp(std::lround(v * 255.0F), 0L, 255L));
+            }
+          }
+          // The reference caps grounding pictures at a 768 edge before the processor resize;
+          // the gateway's pad counts use the same cap, and this path recomputes the grid from
+          // the capped size so the two agree (a mismatch refuses by name below).
+          std::uint32_t cap_h = ph, cap_w = pw;
+          if (std::max(ph, pw) > 768) {
+            const double s = 768.0 / static_cast<double>(std::max(ph, pw));
+            cap_h = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(ph) * s)));
+            cap_w = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(pw) * s)));
+          }
+          std::vector<std::uint8_t> capped;
+          const std::uint8_t* rgb_ptr = rgb8.data();
+          if (cap_h != ph || cap_w != pw) {
+            std::vector<std::vector<float>> resized_planes;
+            for (std::uint32_t c = 0; c < 3; ++c) {
+              std::vector<float> plane(static_cast<std::size_t>(ph) * pw);
+              for (std::size_t p = 0; p < static_cast<std::size_t>(ph) * pw; ++p) plane[p] = rgb8[p * 3 + c] / 255.0F;
+              resized_planes.push_back(h3::vision::resize_bicubic_aa(plane, ph, pw, cap_h, cap_w));
+            }
+            capped.resize(static_cast<std::size_t>(cap_h) * cap_w * 3);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(cap_h) * cap_w; ++p) {
+              for (std::uint32_t c = 0; c < 3; ++c) {
+                capped[p * 3 + c] =
+                    static_cast<std::uint8_t>(std::clamp(std::lround(resized_planes[c][p] * 255.0F), 0L, 255L));
+              }
+            }
+            rgb_ptr = capped.data();
+          }
+          h3::vision::PictureGrid grid;
+          Result<std::vector<float>> patches =
+              h3::vision::picture_patches(std::span<const std::uint8_t>(rgb_ptr, static_cast<std::size_t>(cap_h) * cap_w * 3),
+                                          cap_h, cap_w, &grid);
+          if (!patches) return std::move(patches).take_error();
+          Result<h3::vision::VisionResult> feats =
+              tower.value().run(patches.value(), grid.grid_h, grid.grid_w, cancel);
+          if (!feats) return std::move(feats).take_error();
+          if (feats.value().merged.size() != static_cast<std::size_t>(grid.tokens()) * kHidden) {
+            return make_error(Errc::Corrupt, "dit2d: the vision tower returned the wrong merged width for Krea grounding");
+          }
+          // The gateway's ids put <|vision_start|> then the pads then <|vision_end|>: skip
+          // the start marker row, which is where the first placeholder sits.
+          if (cursor >= ids.size() || ids[cursor] != kVisionStart) {
+            return make_error(Errc::Corrupt, "dit2d: the conditioning ids carry no vision span where the picture sits");
+          }
+          ++cursor;  // <|vision_start|>
+          h3::TextVisual span;
+          span.start = cursor;
+          span.rows = grid.merged_rows();
+          span.cols = grid.merged_cols();
+          grounding_store.push_back(std::move(feats.value().merged));
+          span.merged = grounding_store.back();
+          for (std::vector<float>& deep : feats.value().deepstack) {
+            grounding_store.push_back(std::move(deep));
+            span.deepstack.push_back(grounding_store.back());
+          }
+          cursor += span.rows * span.cols;
+          if (cursor >= ids.size() || ids[cursor] != kVisionEnd) {
+            return make_error(Errc::Corrupt, "dit2d: the conditioning ids do not bracket the picture's placeholders");
+          }
+          ++cursor;  // <|vision_end|>
+          visuals.push_back(std::move(span));
+        }
+        vision_file.value().close();
+        // The tower's context goes before the text encoder allocates (stage unload): its
+        // weights and scratch return to the driver instead of stacking under the LM.
+        tower.reset();
+        if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
+      }
+      Result<h3::EncodedPrompt> encoded =
+          h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel, {}, capture, visuals);
       if (!encoded) return std::move(encoded).take_error();
       if (encoded.value().run.tokens <= kPrefix) {
         return make_error(Errc::InvalidArgument, "dit2d: the Krea conditioning is shorter than its 34-token template prefix");
@@ -211,10 +334,9 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   }
 
   // The text stage is over: the encoder gave the card back on its way out and its checkpoint is unmapped. The pages
-  // it read go back to the OS here, before the denoise stage opens its own mapping.
-#if defined(_WIN32)
-  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
-#endif
+  // it read go back to the OS here, and the context goes too (stage unload), before the VAE
+  // encode or the denoise stage opens its own mapping on a fresh context.
+  if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
 
   // ---- img2img pre-stage: the start image is encoded with the in-core Qwen VAE encoder (its buffers die with
   // this scope, before the transformer maps). The ladder is cut to the denoise fraction below and the initial
@@ -271,6 +393,73 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 #endif
   }
+
+  // ---- conditioning latents (Krea edit/style/pose): each picture encodes at the target size
+  // (the reference's resize_to_target path) into packed DiT tokens the denoise stage prepends.
+  std::vector<float> cond_tokens;
+  std::vector<CondSpan> cond_spans;
+  if (!job.cond_pictures.empty()) {
+    if (!krea) {
+      return make_error(Errc::InvalidArgument, "dit2d: conditioning pictures are a Krea-family input");
+    }
+    emit_phase("vae_encode");
+    Result<SafetensorsFile> vae_enc_file = SafetensorsFile::open(files_.vae);
+    if (!vae_enc_file) return std::move(vae_enc_file).take_error();
+    Result<QwenVaeEncoder16> enc16 = QwenVaeEncoder16::create(ctx.value(), vae_enc_file.value());
+    if (!enc16) return std::move(enc16).take_error();
+    const std::size_t plane_size = static_cast<std::size_t>(plan_res->width) * plan_res->height;
+    for (const PipelineJob::CondPicture& pic : job.cond_pictures) {
+      const std::vector<float>& planes = pic.planes;
+      if (planes.size() != static_cast<std::size_t>(pic.height) * pic.width * 3) {
+        return make_error(Errc::InvalidArgument, "dit2d: a conditioning picture's planes do not match its size");
+      }
+      // Resize to the target size first (the reference's resize_to_target for frame 1; the
+      // fit-proportional variant for later frames is a fidelity nuance left to the worker).
+      std::vector<float> rgb_pm1(plane_size * 3);
+      if (pic.height == plan_res->height && pic.width == plan_res->width) {
+        for (std::size_t i = 0; i < plane_size; ++i) {
+          for (std::uint32_t c = 0; c < 3; ++c) {
+            rgb_pm1[i * 3 + c] = planes[static_cast<std::size_t>(c) * plane_size + i] * 2.0F - 1.0F;
+          }
+        }
+      } else {
+        // Resize through the media path with Lanczos (the reference's resize_to_target filter,
+        // krea2_main.py): the float-plane bicubic helper produced ringing latents at this
+        // downscale (the speckled outputs).
+        media::RgbaImage src_img;
+        src_img.width = static_cast<int>(pic.width);
+        src_img.height = static_cast<int>(pic.height);
+        src_img.pixels.resize(static_cast<std::size_t>(pic.height) * pic.width * 4);
+        for (std::size_t p = 0; p < static_cast<std::size_t>(pic.height) * pic.width; ++p) {
+          for (std::uint32_t c = 0; c < 3; ++c) {
+            const float v = planes[static_cast<std::size_t>(c) * pic.height * pic.width + p];
+            src_img.pixels[p * 4 + c] = static_cast<std::uint8_t>(std::clamp(std::lround(v * 255.0F), 0L, 255L));
+          }
+          src_img.pixels[p * 4 + 3] = 255;
+        }
+        auto resized = media::resize_rgba(src_img, static_cast<int>(plan_res->width),
+                                          static_cast<int>(plan_res->height), media::ResizeFilter::Lanczos);
+        if (!resized) return std::move(resized).take_error();
+        const media::RgbaImage& dst_img = resized.value();
+        for (std::size_t i = 0; i < plane_size; ++i) {
+          for (std::uint32_t c = 0; c < 3; ++c) {
+            rgb_pm1[i * 3 + c] = static_cast<float>(dst_img.pixels[i * 4 + c]) / 127.5F - 1.0F;
+          }
+        }
+      }
+      Result<std::vector<float>> encoded = enc16.value().encode(rgb_pm1, plan_res->height, plan_res->width);
+      if (!encoded) return std::move(encoded).take_error();
+      if (encoded.value().size() != tokens * 64) {
+        return make_error(Errc::Corrupt, "dit2d: a conditioning picture encoded to the wrong latent size");
+      }
+      cond_tokens.insert(cond_tokens.end(), encoded.value().begin(), encoded.value().end());
+      cond_spans.push_back(CondSpan{gh, gw});
+      if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during conditioning encode");
+    }
+  }
+  // The VAE encode stage is over: its encoder's context goes before the denoise stage
+  // allocates (stage unload), so the DiT's resident bank never stacks on it.
+  if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
 
   // ---- stage 2: denoise. The transformer mapping, the adapters and the DiT live from here to the release after the
   // ladder. The DiT streams one block at a time and reads the mapping and the adapters through raw pointers, so it
@@ -342,7 +531,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     const auto step_begun = std::chrono::steady_clock::now();
     const double t = sigmas[step];
     auto predict = [&](const std::vector<float>& states) -> Result<std::vector<float>> {
-      if (krea) return krea_dit.value().run(latent.value(), states, t, gh, gw);
+      if (krea) return krea_dit.value().run(latent.value(), states, t, gh, gw, cond_tokens, cond_spans);
       return qwen_dit.value().run(latent.value(), states, gh, gw, t);
     };
     Result<std::vector<float>> velocity = predict(text);
@@ -373,9 +562,8 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   qwen_dit.reset();
   stack.reset();
   file.value().close();
-#if defined(_WIN32)
-  ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
-#endif
+  // Stage unload again: the denoise context goes before the decoder allocates.
+  if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
   emit_vram(ctx.value());
 
   // ---- stage 3: decode. The VAE mapping and its decoder live to the release below; nothing of the denoise stage
@@ -398,10 +586,12 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (!rgb) return std::move(rgb).take_error();
   emit_vram(ctx.value());
 
-  // The peak is read before the context goes: with the stages taking turns it is the larger stage alone, not the two
-  // of them together. The VAE stage's release hands the card back before the export runs, which is host only; what
-  // the plugin answers to the destruction has nobody left to tell (the image is already decoded).
-  const std::size_t peak_bytes = ctx.value().allocation_stats().peak_live_bytes;
+  // The peak is the largest single stage's live footprint (each stage ran on its own context
+  // and handed the card back - unload_stage accumulated their peaks). The VAE stage's release
+  // hands the card back before the export runs, which is host only; what the plugin answers
+  // to the destruction has nobody left to tell (the image is already decoded).
+  const std::size_t peak_bytes =
+      std::max(peak_live_bytes, ctx.value().allocation_stats().peak_live_bytes);
   vae.reset();
   vae_file.reset();
   emit_vram(ctx.value());

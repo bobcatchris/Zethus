@@ -5142,25 +5142,81 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
                           "tokens": len(ids), "token_ids_sha256": text_token_ids_digest(ids),
                           "tokenizer": tokenizer_file.name,
                           "conditioning": "krea_cond" if krea else "qwen21_cond"}}
-    # Reference conditioning (native img2img): the core's dit2d route encodes the start
-    # image itself (Qwen VAE encoder) - the gateway only has to name it. Krea refs ride
-    # image_refs (first slot = the start picture); a pose picture with no refs rides it
-    # the same way. A Qwen start picture arrives as image_b64/image_path and already
-    # becomes image_start in the spec builder, so only Krea fields are mapped here.
+    # Krea conditioning (edit/style/pose), native: every picture rides as a conditioning
+    # picture - grounded in the text encoding (vision spans spliced into the ids after the
+    # 34-token prefix) and prepended as latent tokens in the denoise stage, the reference's
+    # two halves (krea2_main.py: grounding_images + reference_tokens). Order: pose first,
+    # then references (the worker's construction). A PV pose is extracted here (the DWPose
+    # detector is the one Python island left; generation itself is all core).
     if krea:
         refs = [r for r in (job.get("krea_ref_images") or []) if r]
         pose = job.get("krea_pose_image")
-        start_ref = refs[0] if refs else pose
-        if start_ref:
-            picture = _load_ref_image(start_ref)
-            if picture is None:
+        pose_mode = (job.get("krea_pose_mode") or "PV").strip().upper()
+        pictures = []
+        if pose:
+            pose_img = _load_ref_image(pose)
+            if pose_img is None:
+                raise HybridStagingRefused(f"the Krea pose image could not be read for family {family!r}")
+            if pose_mode != "V":
+                try:
+                    from .krea_pose import extract_openpose
+
+                    _res = str(job.get("resolution") or "1024x1024").lower()
+                    _w_s, _, _h_s = _res.partition("x")
+                    res_w, res_h = int(_w_s or 1024), int(_h_s or 1024)
+                    pose_img = extract_openpose(pose_img, res_w, res_h)
+                except Exception as exc:  # noqa: BLE001 - named refusal, never a silent drop
+                    raise HybridStagingRefused(
+                        f"Krea pose extraction (PV) failed for family {family!r}: {exc}") from exc
+            pictures.append(pose_img)
+        for ref_src in refs:
+            ref_img = _load_ref_image(ref_src)
+            if ref_img is None:
                 raise HybridStagingRefused(f"the Krea reference image could not be read for family {family!r}")
+            pictures.append(ref_img)
+        if pictures:
             import io as _io
-            buf = _io.BytesIO()
-            picture.save(buf, format="PNG")
-            staged["image_b64"] = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+            # Grounding span sizes: the reference caps grounding pictures at a 768 edge, then
+            # the processor smart-resizes (factor 32). Mirror that arithmetic here; the core
+            # recomputes the same grid in its tower path and refuses on any mismatch.
+            def _merged_tokens(w: int, h: int) -> int:
+                import math
+
+                if max(w, h) > 768:
+                    s = 768.0 / max(w, h)
+                    w, h = max(1, round(w * s)), max(1, round(h * s))
+                factor = 32.0
+                hb = max(factor, round(h / factor) * factor)
+                wb = max(factor, round(w / factor) * factor)
+                px = float(h * w)
+                if hb * wb > 16777216:
+                    beta = math.sqrt(px / 16777216.0)
+                    hb = max(factor, math.floor(h / beta / factor) * factor)
+                    wb = max(factor, math.floor(w / beta / factor) * factor)
+                elif hb * wb < 65536:
+                    beta = math.sqrt(65536.0 / px)
+                    hb = math.ceil(h * beta / factor) * factor
+                    wb = math.ceil(w * beta / factor) * factor
+                return int(hb) // 32 * (int(wb) // 32)
+
+            spans = []
+            cond_b64 = []
+            for pic in pictures:
+                buf = _io.BytesIO()
+                pic.convert("RGB").save(buf, format="PNG")
+                cond_b64.append("data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii"))
+                spans.append(_merged_tokens(pic.width, pic.height))
+            prefix_len = qwen_tokens.QwenPromptTokenizer.KREA_PREFIX_TOKENS
+            ids_with_spans = list(ids[:prefix_len])
+            for count in spans:
+                ids_with_spans += [151652] + [151655] * count + [151653]
+            ids_with_spans += list(ids[prefix_len:])
+            staged["text_token_ids"] = ids_with_spans
+            staged["cond_picture_b64"] = cond_b64
             staged["staging"]["conditioning_refs"] = len(refs)
             staged["staging"]["conditioning_pose"] = bool(pose)
+            staged["staging"]["conditioning_tokens"] = sum(spans)
     return staged
 
 

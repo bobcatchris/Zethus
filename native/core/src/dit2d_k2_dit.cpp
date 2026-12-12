@@ -666,7 +666,9 @@ std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resid
 std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
-                                          std::uint32_t grid_h, std::uint32_t grid_w) const {
+                                          std::uint32_t grid_h, std::uint32_t grid_w,
+                                          const std::vector<float>& cond_tokens,
+                                          const std::vector<CondSpan>& cond_spans) const {
   const Impl& im = *impl_;
   if (img_tokens.size() % 64 != 0 || img_tokens.empty()) {
     return make_error(Errc::InvalidArgument, "dit2d(K2): the patchified latent is not a multiple of 64 values");
@@ -752,13 +754,35 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   for (std::uint32_t j = 0; j < kFeatures; ++j) tm_proj[j] = silu(tm[j]);
   if (Status s = matvec(im.ctx, im.tproj, tm_proj.data(), 1, tvec.data()); !s.ok()) return std::move(s).take_error();
 
-  // 4. Patch projection and the packed stream [ctx, img].
+  // 4. Patch projection and the packed stream [ctx, cond..., img]: the conditioning latents
+  // ride through the same `first` projection and sit between the text and the image tokens,
+  // exactly the reference's torch.cat(reference_tokens + [latents]) (krea2_main.py).
+  std::uint32_t cond_count = 0;
+  for (const CondSpan& s : cond_spans) cond_count += s.grid_h * s.grid_w;
+  if (!cond_tokens.empty() || !cond_spans.empty()) {
+    if (cond_tokens.size() != static_cast<std::size_t>(cond_count) * 64) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): the conditioning tokens do not match the spans");
+    }
+    if (grid_h == 0 || grid_w == 0) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): conditioning needs the target grid for its rope");
+    }
+  }
   std::vector<float> img(static_cast<std::size_t>(T) * kFeatures);
   if (Status s = matvec(im.ctx, im.first, img_tokens.data(), T, img.data()); !s.ok()) return std::move(s).take_error();
-  const std::uint32_t T_total = L + T;
+  std::vector<float> cond;
+  if (cond_count > 0) {
+    cond.resize(static_cast<std::size_t>(cond_count) * kFeatures);
+    if (Status s = matvec(im.ctx, im.first, cond_tokens.data(), cond_count, cond.data()); !s.ok()) {
+      return std::move(s).take_error();
+    }
+  }
+  const std::uint32_t T_total = L + cond_count + T;
   std::vector<float> stream(static_cast<std::size_t>(T_total) * kFeatures);
   std::memcpy(stream.data(), ctx.data(), ctx.size() * 4);
-  std::memcpy(stream.data() + static_cast<std::size_t>(L) * kFeatures, img.data(), img.size() * 4);
+  if (cond_count > 0) {
+    std::memcpy(stream.data() + static_cast<std::size_t>(L) * kFeatures, cond.data(), cond.size() * 4);
+  }
+  std::memcpy(stream.data() + static_cast<std::size_t>(L + cond_count) * kFeatures, img.data(), img.size() * 4);
 
   // The real interleaved 3-axis rope, built once and shared by the blocks. Without a grid the
   // host smoke test keeps the identity rope it always used.
@@ -767,7 +791,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     if (static_cast<std::uint64_t>(grid_h) * grid_w != T) {
       return make_error(Errc::InvalidArgument, "dit2d(K2): the image grid is not the latent's token count");
     }
-    Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w);
+    Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w, cond_spans);
     if (!freqs) return std::move(freqs).take_error();
     constexpr std::uint32_t kPairs = 64;
     std::vector<float> cos(static_cast<std::size_t>(T_total) * kPairs), sin(cos.size());
@@ -841,7 +865,8 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // Keep the worker's two affine steps (and their rounding) instead of algebraically folding them.
   if (Status s = im.device.ensure_final(im.ctx, T); !s.ok()) return std::move(s).take_error();
   if (Status s = ensure_dev_vector(im.ctx, im.last_norm, im.dev_last_norm); !s.ok()) return std::move(s).take_error();
-  const std::uint64_t image_offset = static_cast<std::uint64_t>(L) * kFeatures * sizeof(std::uint16_t);
+  const std::uint64_t image_offset =
+      static_cast<std::uint64_t>(L + cond_count) * kFeatures * sizeof(std::uint16_t);
   if (Status s = zero_center_rms_norm(im.ctx, {&dev_stream.value(), image_offset}, {&*im.device.last_y, 0}, T,
                                       kFeatures, *im.dev_last_norm, DType::BF16);
       !s.ok()) {

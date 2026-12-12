@@ -1256,6 +1256,12 @@ std::string validate_dit2d_job(const GenerateSpec& spec, const models::Manifest*
     if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength <= 0.0 || spec.denoising_strength > 1.0) {
       return "img2img needs a denoising strength above 0 and at most 1 (the fraction of the ladder to run)";
     }
+  } else if (!spec.image_refs.empty()) {
+    // Krea conditioning-only job (edit/style/pose references, no start mix): a partial
+    // strength shortens the ladder tail from noise, as in the reference.
+    if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength < 0.0 || spec.denoising_strength > 1.0) {
+      return "denoising_strength must be a number from 0 to 1 when reference pictures are carried";
+    }
   } else if (!std::isfinite(spec.denoising_strength) ||
              (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9)) {
     return "denoising_strength must be 0 (unset) or 1 on this route (a denoise below 1 needs a start image)";
@@ -4629,61 +4635,86 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   // and resized to the job's own sides here, as [3, height, width] float planes in [0, 1]
   // for the pipeline's in-core VAE encoder. Same decode as the PH3 route.
   pjob.denoise = static_cast<float>(spec.denoising_strength > 0.0 && spec.denoising_strength <= 1.0 ? spec.denoising_strength : 1.0);
+  const auto load_picture_planes = [&](const PayloadRef& ref, std::vector<float>& planes, bool resize_to_job,
+                                       std::uint32_t* out_h = nullptr, std::uint32_t* out_w = nullptr) -> bool {
+    std::vector<std::uint8_t> bytes_buf;
+    std::span<const std::uint8_t> raw;
+    if (ref.inline_bytes.has_value() && !ref.inline_bytes->empty()) {
+      raw = *ref.inline_bytes;
+    } else if (!ref.path.empty()) {
+      std::filesystem::path image_path(ref.path);
+      const std::string& named = ref.path;
+      if (named.rfind("/outputs/", 0) == 0) {
+        image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("/outputs/").size()));
+      } else if (named.rfind("outputs/", 0) == 0) {
+        image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("outputs/").size()));
+      }
+      auto read = read_file_bytes(image_path);
+      if (!read) {
+        fail("a picture could not be read: " + read.error().message);
+        return false;
+      }
+      bytes_buf = std::move(read).value();
+      raw = bytes_buf;
+    } else {
+      fail("a picture carries neither bytes nor a path");
+      return false;
+    }
+    auto decoded = media::decode_image_bytes(raw, /*keep_alpha=*/false);
+    if (!decoded) {
+      fail("a picture could not be decoded: " + decoded.error().message);
+      return false;
+    }
+    media::RgbaImage img = std::move(decoded).value().image;
+    const std::uint32_t tw = resize_to_job ? spec.width : static_cast<std::uint32_t>(img.width);
+    const std::uint32_t th = resize_to_job ? spec.height : static_cast<std::uint32_t>(img.height);
+    if (img.width != static_cast<int>(tw) || img.height != static_cast<int>(th)) {
+      auto resized = media::resize_rgba_pil_bicubic(img, static_cast<int>(tw), static_cast<int>(th));
+      if (!resized) {
+        fail("a picture could not be resized: " + resized.error().message);
+        return false;
+      }
+      img = std::move(resized).value();
+    }
+    if (out_h) *out_h = th;
+    if (out_w) *out_w = tw;
+    planes.resize(static_cast<std::size_t>(3) * tw * th);
+    const std::size_t plane = static_cast<std::size_t>(tw) * th;
+    for (std::uint32_t y = 0; y < th; ++y) {
+      for (std::uint32_t x = 0; x < tw; ++x) {
+        const std::size_t src = (static_cast<std::size_t>(y) * tw + x) * 4;
+        for (int c = 0; c < 3; ++c) {
+          planes[static_cast<std::size_t>(c) * plane + static_cast<std::size_t>(y) * tw + x] =
+              static_cast<float>(img.pixels[src + static_cast<std::size_t>(c)]) / 255.0F;
+        }
+      }
+    }
+    return true;
+  };
   {
     std::optional<PayloadRef> start_ref;
     if (spec.image_start) start_ref = spec.image_start;
     else if (!spec.image_refs.empty()) start_ref = spec.image_refs.front();
     if (start_ref && spec.first_frame_pixels) start_ref = spec.first_frame_pixels;
-    if (start_ref) {
-      std::vector<std::uint8_t> bytes_buf;
-      std::span<const std::uint8_t> raw;
-      if (start_ref->inline_bytes.has_value() && !start_ref->inline_bytes->empty()) {
-        raw = *start_ref->inline_bytes;
-      } else if (!start_ref->path.empty()) {
-        std::filesystem::path image_path(start_ref->path);
-        const std::string& named = start_ref->path;
-        if (named.rfind("/outputs/", 0) == 0) {
-          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("/outputs/").size()));
-        } else if (named.rfind("outputs/", 0) == 0) {
-          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("outputs/").size()));
-        }
-        auto read = read_file_bytes(image_path);
-        if (!read) {
-          fail("the start image could not be read: " + read.error().message);
-          return;
-        }
-        bytes_buf = std::move(read).value();
-        raw = bytes_buf;
-      } else {
-        fail("the start image carries neither bytes nor a path");
-        return;
-      }
-      auto decoded = media::decode_image_bytes(raw, /*keep_alpha=*/false);
-      if (!decoded) {
-        fail("the start image could not be decoded: " + decoded.error().message);
-        return;
-      }
-      media::RgbaImage start_img = std::move(decoded).value().image;
-      if (start_img.width != static_cast<int>(spec.width) || start_img.height != static_cast<int>(spec.height)) {
-        auto resized = media::resize_rgba_pil_bicubic(start_img, static_cast<int>(spec.width), static_cast<int>(spec.height));
-        if (!resized) {
-          fail("the start image could not be resized: " + resized.error().message);
-          return;
-        }
-        start_img = std::move(resized).value();
-      }
-      pjob.start_rgb.resize(static_cast<std::size_t>(3) * spec.width * spec.height);
-      const std::size_t plane = static_cast<std::size_t>(spec.width) * spec.height;
-      for (std::uint32_t y = 0; y < spec.height; ++y) {
-        for (std::uint32_t x = 0; x < spec.width; ++x) {
-          const std::size_t src = (static_cast<std::size_t>(y) * spec.width + x) * 4;
-          for (int c = 0; c < 3; ++c) {
-            pjob.start_rgb[static_cast<std::size_t>(c) * plane + static_cast<std::size_t>(y) * spec.width + x] =
-                static_cast<float>(start_img.pixels[src + static_cast<std::size_t>(c)]) / 255.0F;
-          }
-        }
-      }
+    if (start_ref && !load_picture_planes(*start_ref, pjob.start_rgb, true)) return;
+  }
+  // Krea conditioning (edit/style/pose): every image_refs entry, in order, becomes a
+  // conditioning picture at its own size - grounded in the text stage, prepended as tokens
+  // in the denoise stage. The vision checkpoint sits beside the family's text checkpoint.
+  if (!spec.image_refs.empty()) {
+    const std::string fam = pjob.family;
+    const bool krea_family = fam == "krea_noct" || fam == "krea2_turbo" || fam == "krea2_raw";
+    if (!krea_family) {
+      fail("reference pictures are not defined by this route (the core would refuse them: conditioning inputs are not defined by this route)");
+      return;
     }
+    for (const PayloadRef& ref : spec.image_refs) {
+      core::dit2d::PipelineJob::CondPicture pic;
+      if (!load_picture_planes(ref, pic.planes, false, &pic.height, &pic.width)) return;
+      pjob.cond_pictures.push_back(std::move(pic));
+    }
+    const std::filesystem::path text_dir = files.text_encoder.parent_path();
+    pjob.vision_checkpoint = text_dir / "Qwen3-VL-4B-Instruct_vision_bf16.safetensors";
   }
   pjob.output_file = config_.output_dir / "images" / (job->id + ".png");
 
