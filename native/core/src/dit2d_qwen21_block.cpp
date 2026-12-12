@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -29,46 +30,8 @@ inline Status run_op(host::Context& ctx, const zethus_op_desc& desc, std::initia
   return ctx.op(desc, std::span<const host::BufferRef>(refs.begin(), refs.size()));
 }
 
-// A device activation buffer as host float32. The mock and the production backend both use
-// F32 or BF16; the caller of a run that uses BF16 has already rounded the projections to BF16.
-Result<std::vector<float>> fetch(host::Context& ctx, const host::Buffer& buffer, DType type, std::uint64_t count,
-                                 std::uint64_t offset_values) {
-  std::vector<float> out(static_cast<std::size_t>(count));
-  const std::uint64_t offset = offset_values * activation_bytes(type);
-  if (type == DType::F32) {
-    if (Status s = ctx.download(buffer, offset,
-                                std::span<std::byte>(reinterpret_cast<std::byte*>(out.data()), out.size() * 4));
-        !s.ok()) {
-      return std::move(s).take_error();
-    }
-  } else if (type == DType::BF16) {
-    std::vector<std::uint16_t> half(out.size());
-    if (Status s = ctx.download(buffer, offset,
-                                std::span<std::byte>(reinterpret_cast<std::byte*>(half.data()), half.size() * 2));
-        !s.ok()) {
-      return std::move(s).take_error();
-    }
-    for (std::size_t i = 0; i < out.size(); ++i) out[i] = bf16_to_f32(half[i]);
-  } else {
-    return make_error(Errc::Unsupported, "dit2d(Qwen21): the providers run F32 and BF16 activations");
-  }
-  return out;
-}
-
-Status store(host::Context& ctx, const host::Buffer& buffer, DType type, std::uint64_t offset_values,
-             const std::vector<float>& values) {
-  if (type == DType::F32) {
-    return ctx.upload(buffer, offset_values * 4,
-                      std::span<const std::byte>(reinterpret_cast<const std::byte*>(values.data()), values.size() * 4));
-  }
-  if (type == DType::BF16) {
-    std::vector<std::uint16_t> half(values.size());
-    for (std::size_t i = 0; i < values.size(); ++i) half[i] = f32_to_bf16(values[i]);
-    return ctx.upload(buffer, offset_values * 2,
-                      std::span<const std::byte>(reinterpret_cast<const std::byte*>(half.data()), half.size() * 2));
-  }
-  return make_error(Errc::Unsupported, "dit2d(Qwen21): the providers run F32 and BF16 activations");
-}
+// No host<->device activation transfers live here any more: both attention halves and the
+// modulated norm run entirely on the card (the host prefix round trip is gone).
 
 // --------------------------------------------------------------------------- the modulated norm
 
@@ -198,10 +161,11 @@ Result<std::vector<float>> rope_table(std::uint32_t text_tokens, std::uint32_t h
 // -------------------------------------------------------------------------------------- attention
 
 // The worker's joint attention: the prefix (text) rows are causal and the target rows attend
-// every key. Only the prefix - a few hundred tokens at most - is handled on the host, with its
-// small causal mask; the target tokens never leave the card: their scores, softmax and values are
-// the same batched GEMM/ROW_NEXT operations H3Block's Dense attention queues. q and k already carry
-// the real interleaved 3-axis rope, applied by RopeTables on the device.
+// every key. Both halves run on the card through the same batched GEMM/softmax composition
+// H3Block's Dense attention queues; the causal half carries its mask as an additive -inf bias
+// (a host-built [prefix, prefix] table, uploaded once per shape) so no prefix tensor ever makes
+// the PCIe round trip. q and k already carry the real interleaved 3-axis rope, applied by
+// RopeTables on the device.
 class Qwen21AttentionProvider final : public AttentionProvider {
  public:
   explicit Qwen21AttentionProvider(const Qwen21AttentionState& state) : state_(state) {}
@@ -218,42 +182,75 @@ class Qwen21AttentionProvider final : public AttentionProvider {
     }
     if (Status s = ensure_scratch(*call.context, T, target, call.activation, H, d); !s.ok()) return s;
 
+    const bool narrow = call.activation != DType::F32;
+    const host::Buffer& prob_buffer = narrow ? *scratch_.probs : *scratch_.scores;
+
     if (prefix != 0) {
-      // The causal prefix, on the host: O(prefix^2) in the few hundred text tokens, not in the
-      // thousands of image tokens. q/k/v arrive already rotated, in [token, head, dim] order.
-      Result<std::vector<float>> q = fetch(*call.context, *call.q, call.activation, prefix * inn, 0);
-      if (!q) return std::move(q).take_error();
-      Result<std::vector<float>> k = fetch(*call.context, *call.k, call.activation, prefix * inn, 0);
-      if (!k) return std::move(k).take_error();
-      Result<std::vector<float>> v = fetch(*call.context, *call.v, call.activation, prefix * inn, 0);
-      if (!v) return std::move(v).take_error();
-      std::vector<float> out(static_cast<std::size_t>(prefix) * inn, 0.0F);
-      const double inv_sqrt_d = 1.0 / std::sqrt(static_cast<double>(d));
-      std::vector<double> probs(prefix);
-      for (std::uint32_t h = 0; h < H; ++h) {
-        for (std::uint32_t t = 0; t < prefix; ++t) {
-          double mx = -1e300;
-          for (std::uint32_t s = 0; s <= t; ++s) {
-            double acc = 0.0;
-            for (std::uint32_t j = 0; j < d; ++j) {
-              acc += static_cast<double>(q.value()[(static_cast<std::size_t>(t) * H + h) * d + j]) *
-                     static_cast<double>(k.value()[(static_cast<std::size_t>(s) * H + h) * d + j]);
-            }
-            probs[s] = acc * inv_sqrt_d;
-            if (probs[s] > mx) mx = probs[s];
-          }
-          double sum = 0.0;
-          for (std::uint32_t s = 0; s <= t; ++s) sum += (probs[s] = std::exp(probs[s] - mx));
-          for (std::uint32_t s = 0; s <= t; ++s) {
-            const double p = probs[s] / sum;
-            for (std::uint32_t j = 0; j < d; ++j) {
-              out[(static_cast<std::size_t>(t) * H + h) * d + j] +=
-                  static_cast<float>(p * static_cast<double>(v.value()[(static_cast<std::size_t>(s) * H + h) * d + j]));
-            }
-          }
-        }
+      // The causal prefix on the card: split the rotated prefix rows, score them with one
+      // batched GEMM, add the -inf causal bias, softmax, and mix the values - the same op
+      // composition the target half below queues. The [heads, prefix, prefix] bias table is built on
+      // the host once per shape and uploaded; scores above the diagonal become -inf, so the
+      // softmax row maximum (row 0's own score) stays finite and exp(-inf - m) is exactly 0.
+      if (Status s = ensure_causal_mask(*call.context, prefix, H); !s.ok()) return s;
+      zethus_op_desc split = op_desc(ZETHUS_OP_HEADS_SPLIT, call.activation, prefix, 0);
+      split.heads = H;
+      split.head_dim = d;
+      if (Status s = run_op(*call.context, split, {{call.q, 0}, {&*scratch_.qh, 0}}); !s.ok()) return s;
+      if (Status s = run_op(*call.context, split, {{call.k, 0}, {&*scratch_.kh, 0}}); !s.ok()) return s;
+      if (Status s = run_op(*call.context, split, {{call.v, 0}, {&*scratch_.vh, 0}}); !s.ok()) return s;
+
+      GemmShape pscores;
+      pscores.m = static_cast<std::int64_t>(prefix);
+      pscores.n = static_cast<std::int64_t>(prefix);
+      pscores.k = static_cast<std::int64_t>(d);
+      pscores.batch = H;
+      pscores.trans_b = true;
+      pscores.a = pscores.b = call.activation;
+      pscores.c = DType::F32;
+      pscores.lda = pscores.ldb = static_cast<std::int64_t>(d);
+      pscores.ldc = static_cast<std::int64_t>(prefix);
+      pscores.stride_a = pscores.stride_b = static_cast<std::int64_t>(prefix) * d;
+      pscores.stride_c = static_cast<std::int64_t>(prefix) * prefix;
+      pscores.alpha = 1.0 / std::sqrt(static_cast<double>(d));
+      if (Status s = run_gemm(*call.context, "", pscores, {&*scratch_.qh, 0}, {&*scratch_.kh, 0},
+                              {&*scratch_.scores, 0});
+          !s.ok()) {
+        return s;
       }
-      if (Status s = store(*call.context, *call.out, call.activation, 0, out); !s.ok()) return s;
+      zethus_op_desc bias_mask = op_desc(ZETHUS_OP_ADD, DType::F32, static_cast<std::uint64_t>(H) * prefix, prefix);
+      if (Status s = run_op(*call.context, bias_mask,
+                            {{&*scratch_.scores, 0}, {&*causal_mask_, 0}, {&*scratch_.scores, 0}});
+          !s.ok()) {
+        return s;
+      }
+      zethus_op_desc psoftmax = op_desc(ZETHUS_OP_SOFTMAX_ROWS, DType::F32, static_cast<std::uint64_t>(H) * prefix, prefix);
+      if (narrow) {
+        psoftmax.flags = ZETHUS_SOFTMAX_OUTPUT_AUX;
+        psoftmax.aux_dtype = zethus::ltx25::detail::code(call.activation);
+        if (Status s = run_op(*call.context, psoftmax, {{&*scratch_.scores, 0}, {&prob_buffer, 0}}); !s.ok()) return s;
+      } else {
+        if (Status s = run_op(*call.context, psoftmax, {{&*scratch_.scores, 0}, {&*scratch_.scores, 0}}); !s.ok()) return s;
+      }
+      GemmShape pvalues;
+      pvalues.m = static_cast<std::int64_t>(prefix);
+      pvalues.n = static_cast<std::int64_t>(d);
+      pvalues.k = static_cast<std::int64_t>(prefix);
+      pvalues.batch = H;
+      pvalues.a = pvalues.b = pvalues.c = call.activation;
+      pvalues.lda = static_cast<std::int64_t>(prefix);
+      pvalues.ldb = pvalues.ldc = static_cast<std::int64_t>(d);
+      pvalues.stride_a = static_cast<std::int64_t>(prefix) * prefix;
+      pvalues.stride_b = static_cast<std::int64_t>(prefix) * d;
+      pvalues.stride_c = static_cast<std::int64_t>(prefix) * d;
+      if (Status s = run_gemm(*call.context, "", pvalues, {&prob_buffer, 0}, {&*scratch_.vh, 0},
+                              {&*scratch_.ctxh, 0});
+          !s.ok()) {
+        return s;
+      }
+      zethus_op_desc pmerge = op_desc(ZETHUS_OP_HEADS_MERGE, call.activation, prefix, 0);
+      pmerge.heads = H;
+      pmerge.head_dim = d;
+      if (Status s = run_op(*call.context, pmerge, {{&*scratch_.ctxh, 0}, {call.out, 0}}); !s.ok()) return s;
     }
     if (target == 0) return {};
 
@@ -264,9 +261,6 @@ class Qwen21AttentionProvider final : public AttentionProvider {
     if (Status s = run_op(*call.context, split, {{call.q, 0}, {&*sc.qh, 0}}); !s.ok()) return s;
     if (Status s = run_op(*call.context, split, {{call.k, 0}, {&*sc.kh, 0}}); !s.ok()) return s;
     if (Status s = run_op(*call.context, split, {{call.v, 0}, {&*sc.vh, 0}}); !s.ok()) return s;
-
-    const bool narrow = call.activation != DType::F32;
-    const host::Buffer& prob_buffer = narrow ? *sc.probs : *sc.scores;
     constexpr std::uint64_t kRows = 64;  // bounded score scratch: H * 64 * T float32
     for (std::uint64_t q0 = 0; q0 < target; q0 += kRows) {
       const std::uint64_t rows = std::min<std::uint64_t>(kRows, target - q0);
@@ -316,7 +310,8 @@ class Qwen21AttentionProvider final : public AttentionProvider {
     zethus_op_desc merge = op_desc(ZETHUS_OP_HEADS_MERGE, call.activation, target, 0);
     merge.heads = H;
     merge.head_dim = d;
-    return run_op(*call.context, merge, {{&*sc.ctxh, 0}, {call.out, static_cast<std::uint64_t>(prefix) * inn * a}});
+    return run_op(*call.context, merge, {{&*sc.ctxh, 0},
+                                         {call.out, static_cast<std::uint64_t>(prefix) * inn * a}});
   }
 
  private:
@@ -324,6 +319,34 @@ class Qwen21AttentionProvider final : public AttentionProvider {
     std::uint32_t tokens{0}, target{0};
     std::optional<host::Buffer> qh, kh, vh, scores, probs, ctxh;
   };
+
+  // The additive causal bias for the prefix half: [heads, prefix, prefix] float32 (one table
+  // per head, since the scores GEMM batches heads contiguously), 0 on and below the diagonal,
+  // -inf above it. Rebuilt only when the prefix length or head count changes (the tensor is
+  // small: a few hundred text tokens).
+  Status ensure_causal_mask(host::Context& ctx, std::uint32_t prefix, std::uint32_t heads) {
+    if (causal_mask_ && causal_prefix_ == prefix && causal_heads_ == heads) return {};
+    if (causal_mask_) {
+      if (Status s = ctx.synchronize(); !s.ok()) return s;
+    }
+    const std::size_t table = static_cast<std::size_t>(prefix) * prefix;
+    std::vector<float> bias(table * heads, 0.0F);
+    for (std::uint32_t h = 0; h < heads; ++h) {
+      float* head_bias = bias.data() + static_cast<std::size_t>(h) * table;
+      for (std::uint32_t t = 0; t < prefix; ++t) {
+        for (std::uint32_t s = t + 1; s < prefix; ++s) {
+          head_bias[static_cast<std::size_t>(t) * prefix + s] = -std::numeric_limits<float>::infinity();
+        }
+      }
+    }
+    Result<host::Buffer> made = ctx.allocate(bias.size() * sizeof(float));
+    if (!made) return std::move(made).take_error();
+    if (Status s = ctx.upload(made.value(), 0, std::as_bytes(std::span<const float>(bias))); !s.ok()) return s;
+    causal_mask_.emplace(std::move(made).value());
+    causal_prefix_ = prefix;
+    causal_heads_ = heads;
+    return {};
+  }
 
   Status ensure_scratch(host::Context& ctx, std::uint32_t tokens, std::uint32_t target, DType act, std::uint32_t heads, std::uint32_t dim) {
     if (scratch_.tokens == tokens && scratch_.target == target && heads_ == heads && head_dim_ == dim) return {};
@@ -336,7 +359,8 @@ class Qwen21AttentionProvider final : public AttentionProvider {
     heads_ = heads;
     head_dim_ = dim;
     const std::uint64_t H = heads, d = dim, a = activation_bytes(act);
-    const std::uint64_t rows = std::min<std::uint64_t>(64, target ? target : 1);
+    const std::uint64_t prefix_rows = tokens > target ? tokens - target : 0;
+    const std::uint64_t rows = std::min<std::uint64_t>(64, std::max<std::uint64_t>(prefix_rows, target ? target : 1));
     struct Item {
       std::optional<host::Buffer>* slot;
       std::uint64_t bytes;
@@ -346,7 +370,7 @@ class Qwen21AttentionProvider final : public AttentionProvider {
                           {&fresh.vh, H * tokens * d * a},
                           {&fresh.scores, H * rows * tokens * 4},
                           {&fresh.probs, act == DType::F32 ? 0 : H * rows * tokens * a},
-                          {&fresh.ctxh, H * target * d * a}};
+                          {&fresh.ctxh, H * tokens * d * a}};
     for (const Item& item : items) {
       if (item.bytes == 0) continue;
       Result<host::Buffer> buffer = ctx.allocate(std::max<std::uint64_t>(item.bytes, 16));
@@ -359,6 +383,8 @@ class Qwen21AttentionProvider final : public AttentionProvider {
 
   const Qwen21AttentionState& state_;
   Scratch scratch_;
+  std::optional<host::Buffer> causal_mask_;
+  std::uint32_t causal_prefix_{0}, causal_heads_{0};
   std::uint32_t heads_{32}, head_dim_{128};
 };
 
