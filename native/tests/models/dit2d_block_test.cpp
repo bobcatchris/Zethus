@@ -249,7 +249,9 @@ ZT_TEST(dit2d_block, qwen21_block_runs_finite) {
   Weights w = decode_weights(tensors);
   XVec x(kT * kD);
   for (std::uint32_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
-  DitBlockIO io{&x, kT};
+  DitBlockIO io;
+  io.src = &x;
+  io.tokens = kT;
   Result<DitBlockResult> got = block.value().run(io);
   ZT_REQUIRE_OK(got);
   ZT_REQUIRE_EQ(got.value().tokens, kT);
@@ -340,7 +342,9 @@ ZT_TEST(dit2d_block, norm_provider_invalidates_convrot_activation_cache_between_
 
   XVec x(kT * kD);
   for (std::uint32_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
-  DitBlockIO io{&x, kT};
+  DitBlockIO io;
+  io.src = &x;
+  io.tokens = kT;
 
   Result<DitBlock> baseline = DitBlock::create(ctx, file.value(), dims, 0, DType::F32);
   ZT_REQUIRE_OK(baseline);
