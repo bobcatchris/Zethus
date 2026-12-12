@@ -12,9 +12,13 @@
 #
 # What it promises:
 #   * Nothing is half started. Everything that can be checked first is checked before a process exists (a start already running, a
-#     missing or stale core, a core already on the pipe, a held lease, a held port, a missing interpreter), and each refusal is one
-#     sentence that says what to do. If a step after the core has started fails, the core and whatever else this script started are
-#     stopped, by PID, before it exits.
+#     missing core, a held lease, a missing interpreter), and each refusal is one sentence that says what to do. If a step after the
+#     core has started fails, the core and whatever else this script started are stopped, by PID, before it exits.
+#   * It cleans up after itself (owner direction, 2026-12-12): before the checks, the sweep stops a dead launcher's recorded
+#     children, live Zethus workloads, whoever holds our port, and releases a stale lease - so a closed window or a hand-started
+#     core never needs a human round-trip. A stale deployed core is rebuilt from this tree and redeployed instead of refused
+#     (-NoRebuild restores the refusal; -AllowStaleCore starts on it knowingly). A launcher that is genuinely still running in
+#     another window is never swept: check 1 refuses, naming that window.
 #   * Closing this window stops everything. The script puts itself in a Windows job object that kills its members when it ends, so the
 #     core, the gateway and the worker (all started after that) die with the window, with Ctrl+C, or with a kill of this process. A core
 #     does not outlive its launcher and does not keep holding the card. Where the OS refuses the job (a shell already inside a job that
@@ -43,6 +47,7 @@ param(
     [string]$Backend = 'hip',
     [int]$WaitSeconds = 180,
     [switch]$AllowStaleCore,
+    [switch]$NoRebuild,
     [switch]$TakeLease,
     [string]$GatewayCommand = ''
 )
@@ -157,6 +162,99 @@ function Stop-Recorded($st) {
     }
 }
 
+# The sweep (owner direction, 2026-12-12): a start attempt cleans up what blocks it instead of
+# refusing - a dead launcher's recorded children, live Zethus workloads the lease tool names
+# (an orphan core, a worker python started by hand), whoever holds our port, and a stale lease.
+# System-critical processes are never touched, and a launcher that is genuinely still running in
+# another window still refuses below (check 1): sweeping a live owner's stack out from under
+# them is the one case this must not do.
+function Sweep-Blockers {
+    # A genuinely running start owns its children: never sweep under a live launcher (check 1
+    # refuses this start instead, naming that window).
+    $stAlive = Read-State
+    if ($null -ne $stAlive -and (Alive ([int]$stAlive.launcher_pid)) -and ([int]$stAlive.launcher_pid) -ne $PID) { return }
+    $doNotKill = @(0, 4, 'dwm', 'csrss', 'explorer', 'wininit', 'winlogon', 'services', 'lsass', 'smss')
+    $kill = [System.Collections.Generic.HashSet[int]]::new()
+    $note = [System.Collections.Generic.List[string]]::new()
+    # a dead launcher's recorded children
+    $st0 = Read-State
+    if ($null -ne $st0 -and -not (Alive ([int]$st0.launcher_pid))) {
+        foreach ($k in @('gateway_pid', 'core_pid')) {
+            $p = [int]$st0.$k
+            if ((Alive $p) -and $p -ne $PID) { [void]$kill.Add($p); $note.Add("recorded $k $p from the $($st0.started_utc) start") }
+        }
+    }
+    # live Zethus workloads + lease state, from the lease tool's own reading
+    $leaseJson = $null
+    try {
+        $raw = (& python $leaseTool status --json 2>$null | Out-String)
+        if ($raw) { $leaseJson = $raw | ConvertFrom-Json }
+    } catch { $leaseJson = $null }
+    if ($null -ne $leaseJson) {
+        foreach ($w in @($leaseJson.workloads)) {
+            $p = [int]$w.pid
+            if ((Alive $p) -and $p -ne $PID) { [void]$kill.Add($p); $note.Add("live workload $($w.process) $p") }
+        }
+        if ($leaseJson.state -eq 'stale' -and $leaseJson.lease -and [string]$leaseJson.lease.agent) {
+            Say "releasing the stale lease held by $($leaseJson.lease.agent) (its pid is gone)"
+            Release-Lease ([string]$leaseJson.lease.agent) | Out-Null
+        }
+    }
+    # a core already on our pipe (a hand-started core, or one a dead stack left behind): check 3
+    # would refuse on it, so the sweep stops it instead. Its pid is proven two ways, never by
+    # name alone (R1, msg-122): the registry start_native_core.ps1 wrote for this pipe base, and
+    # a zethus-core process whose own command line carries this pipe base.
+    $regPath = Join-Path $tempRoot "native_core\$PipeBase.pid.json"
+    if (Test-Path -LiteralPath $regPath) {
+        try {
+            $rp = [int]((Get-Content -LiteralPath $regPath -Raw | ConvertFrom-Json).pid)
+            if ((Alive $rp) -and $rp -ne $PID) { [void]$kill.Add($rp); $note.Add("registry core $rp on pipe '$PipeBase'") }
+        } catch { }
+    }
+    foreach ($cp in @(Get-CimInstance Win32_Process -Filter "Name='zethus-core.exe'" -ErrorAction SilentlyContinue)) {
+        if ($cp.CommandLine -match ("--pipe-base[= ]+`"?{0}" -f [regex]::Escape($PipeBase))) {
+            $p = [int]$cp.ProcessId
+            if ((Alive $p) -and $p -ne $PID) { [void]$kill.Add($p); $note.Add("core $p already on pipe '$PipeBase'") }
+        }
+    }
+    # whoever holds our port - but only when it is ours to kill: a leftover gateway/core of this
+    # tree (its command line names uvicorn/app.main, the core, or run-backend). A stranger's
+    # service on the port is check 4's refusal to name, never a sweep victim.
+    $heldNow = Get-Listener $Port
+    if ($null -ne $heldNow) {
+        $hp = [int]$heldNow.OwningProcess
+        if ((Alive $hp) -and $hp -ne $PID) {
+            $cmd = (Get-CimInstance Win32_Process -Filter "ProcessId=$hp" -ErrorAction SilentlyContinue).CommandLine
+            if ($cmd -match 'uvicorn|app\.main|zethus-core|run-backend') {
+                [void]$kill.Add($hp); $note.Add("port $Port holder $(Describe-Pid $hp)")
+            } else {
+                Say "port $Port is held by $(Describe-Pid $hp), which is not a Zethus process; leaving it for check 4 to refuse by name"
+            }
+        }
+    }
+    if ($kill.Count -eq 0) { return }
+    foreach ($p in $kill) {
+        $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
+        if ($null -eq $proc) { continue }
+        if ($doNotKill -contains $proc.ProcessName -or $doNotKill -contains $p) {
+            Say "not killing system-critical pid $p ($($proc.ProcessName)) named by the sweep"
+            continue
+        }
+        Say "sweeping $p ($($proc.ProcessName))"
+        & taskkill.exe /PID $p /T /F 2>&1 | Out-Null
+    }
+    foreach ($n in $note) { Say "  swept: $n" }
+    # give the OS a moment to actually release the port and the pipe
+    $until = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $until) {
+        $stillHeld = Get-Listener $Port
+        $anyAlive = $false
+        foreach ($p in $kill) { if (Alive $p) { $anyAlive = $true } }
+        if ($null -eq $stillHeld -and -not $anyAlive) { break }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 # ------------------------------------------------------------------------------------------------------------- -Status and -Stop
 if ($Status) {
     $st = Read-State
@@ -198,16 +296,16 @@ if ($Stop) {
 }
 
 # ------------------------------------------------------------------------------------------------------------------ the checks
-# 1. A start that is already running, or the remains of one.
+# 0. The sweep: clear what a previous attempt (or a hand-started core/gateway) left blocking.
+Sweep-Blockers
+
+# 1. A start that is already running (its launcher still alive - the sweep never kills a live
+#    owner's stack; everything else it could name has just been swept).
 $old = Read-State
 if ($null -ne $old) {
     $launcher = [int]$old.launcher_pid
     if ((Alive $launcher) -and $launcher -ne $PID) {
         Refuse 8 "a start is already running (launcher pid $launcher, started $($old.started_utc)): use that window, or stop it with: powershell -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Stop"
-    }
-    $remains = @(@($old.gateway_pid, $old.core_pid) | Where-Object { Alive ([int]$_) })
-    if ($remains.Count -gt 0) {
-        Refuse 8 "an earlier start left pid $($remains -join ', ') running: stop them with: powershell -NoProfile -ExecutionPolicy Bypass -File `"$self`" -Stop"
     }
     Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
 }
@@ -227,7 +325,40 @@ if ($freshCode -eq 1 -and $freshOut -match 'git did not answer' -and -not $Allow
     Refuse 3 "the lineage of the core at $coreExe could not be read: $freshOut. Nothing says the core is old. Wait for the other git (a landing, a CI run, another window's git) to finish and start again; or pass -AllowStaleCore to start on an unread lineage, knowingly"
 }
 if ($freshCode -eq 1 -and -not $AllowStaleCore) {
-    Refuse 3 "the core at $coreExe is stale: $freshOut. It was built before the last change to what a core is built from, so it answers with an old door. Build the core at this tree's head and copy it to $CoreDir"
+    if ($NoRebuild) {
+        Refuse 3 "the core at $coreExe is stale: $freshOut. It was built before the last change to what a core is built from, so it answers with an old door. Build the core at this tree's head and copy it to $CoreDir (or start without -NoRebuild and this script rebuilds it for you)"
+    }
+    # Owner direction (2026-12-12): rebuild and redeploy instead of refusing - the core in
+    # $CoreDir is this launcher's own, so keeping it current is this launcher's job.
+    Say "the deployed core is stale ($freshOut); rebuilding from this tree and redeploying to $CoreDir"
+    $buildPs1 = Join-Path $repo 'native\tools\build.ps1'
+    $buildBin = Join-Path $tempRoot 'build\windows-msvc-hip-release\bin'
+    $buildOk = $true
+    foreach ($target in @('zethus-core', 'zethus_backend_hip', 'zethus_backend_mock')) {
+        $bOut = (& powershell -NoProfile -ExecutionPolicy Bypass -File $buildPs1 -Preset windows-msvc-hip-release -Target $target 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            $buildOk = $false
+            Say "build of $target failed (exit $LASTEXITCODE); tail:"
+            ($bOut -split "`n" | Select-Object -Last 8) | ForEach-Object { Say "  $_" }
+            break
+        }
+    }
+    if ($buildOk) {
+        foreach ($f in @('zethus-core.exe', 'zethus_backend_hip.dll', 'zethus_backend_mock.dll')) {
+            $src = Join-Path $buildBin $f
+            if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $CoreDir $f) -Force }
+            else { $buildOk = $false; Say "build produced no $f at $src" }
+        }
+    }
+    if (-not $buildOk) {
+        Refuse 3 "the deployed core is stale ($freshOut) and the automatic rebuild from this tree failed (see above); fix the build, or pass -AllowStaleCore to start on the stale core knowingly"
+    }
+    $freshOut = (& python (Join-Path $PSScriptRoot 'core_freshness.py') $coreExe 2>&1 | Out-String).Trim()
+    $freshCode = $LASTEXITCODE
+    if ($freshCode -eq 1) {
+        Refuse 3 "the core at $coreExe is still stale after the rebuild: $freshOut. Build by hand (native\tools\build.ps1 -Preset windows-msvc-hip-release), copy zethus-core.exe and the two backend dlls to $CoreDir, or pass -AllowStaleCore"
+    }
+    Say "redeployed a fresh core: $freshOut"
 }
 if ($freshCode -eq 2) { Say "core lineage unknown ($freshOut); continuing, the core's own door verdicts still apply" } else { Say "core: $freshOut" }
 

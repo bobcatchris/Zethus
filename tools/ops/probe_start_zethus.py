@@ -6,9 +6,11 @@ stand-in (it answers the one health route the launcher reads). What is checked i
 doing the real thing:
 
   core_missing          no core at the directory -> exit 3, a sentence, and nothing started (no core, no state)
-  port_held             something holds the port -> exit 2 naming the holder, and no core was started
-  core_on_pipe          a core already answers on the pipe -> exit 3, that core untouched, nothing else started
-  stale_core            a core built before the last native change -> exit 3 (skipped when no stale binary exists here)
+  port_held             something foreign holds the port -> exit 2 naming the holder, and no core was started (a Zethus
+                        holder is swept instead; see core_on_pipe)
+  core_on_pipe          a core already answers on the pipe -> the sweep stops it and the start comes up on its own core
+  stale_core            a core built before the last native change -> exit 3 under -NoRebuild (bare runs rebuild+redeploy
+                        instead; skipped when no stale binary exists here)
   happy_path_and_stop   ready, a second start refused (exit 8), -Stop from another window leaves no core, no gateway, a clear port
   window_close          the launcher is killed (what a closed window comes to): the core, the gateway and its listener die with it,
                         and the next start comes up on the same port and pipe
@@ -226,11 +228,14 @@ class Case:
         return subprocess.list2cmdline([sys.executable, str(Path(__file__).resolve()), "--standin", str(self.port),
                                         "true" if connected else "false", *extra])
 
-    def args(self, *, stale_ok: bool = True, gateway: str | None = None, wait: int = 40, core_dir: Path | None = None) -> list[str]:
+    def args(self, *, stale_ok: bool = True, gateway: str | None = None, wait: int = 40, core_dir: Path | None = None,
+             no_rebuild: bool = False) -> list[str]:
         out = ["-Backend", "mock", "-CoreDir", str(core_dir or self.core_dir), "-Port", str(self.port), "-PipeBase", self.base,
                "-WaitSeconds", str(wait), "-GatewayCommand", gateway if gateway is not None else self.standin_command()]
         if stale_ok:
             out.append("-AllowStaleCore")
+        if no_rebuild:
+            out.append("-NoRebuild")
         return out
 
     def command(self, args: list[str]) -> list[str]:
@@ -329,15 +334,17 @@ def case_core_on_pipe(c: Case) -> list[str]:
     fails = []
     if not wait_for(lambda: core_connected(c.base), 30, 0.5):
         return ["the probe's own core never answered on its pipe"]
-    code, out = c.run(c.args())
-    if code != 3:
-        fails.append(f"exit {code}, wanted 3")
-    if "already answers" not in out:
-        fails.append("the refusal does not say a core already answers")
-    if not pid_alive(core.pid):
-        fails.append("the core that was already there was stopped")
-    if listening(c.port) or c.state_path.exists():
-        fails.append("a gateway or a state file exists although the start was refused")
+    # Owner direction (2026-12-12): the sweep stops a pre-existing core and starts its own -
+    # the refusal this case used to pin is gone; what must hold now is that the start comes up
+    # on its own core and the stranger core is gone (by pid, never left serving beside it).
+    proc = c.launch(c.args())
+    if not wait_for(lambda: listening(c.port) and core_connected(c.base), 60, 0.5):
+        return [f"the start did not come up over the pre-existing core: {c.text()[-300:]}"]
+    if pid_alive(core.pid):
+        fails.append("the pre-existing core was left serving beside the launcher's own")
+    stop = c.run(["-Stop", "-Port", str(c.port)])
+    if stop[0] != 0:
+        fails.append(f"-Stop exited {stop[0]}: {stop[1].strip()[:160]}")
     return fails
 
 
@@ -349,7 +356,9 @@ def case_stale_core(c: Case) -> list[str]:
     fresh = subprocess.run([sys.executable, str(REPO / "tools" / "ops" / "core_freshness.py"), str(exe)], capture_output=True, text=True)
     if fresh.returncode != 1:
         return [f"SKIP: that core reads fresh/unknown here (core_freshness exit {fresh.returncode}), so it cannot stand in for a stale one"]
-    code, out = c.run(c.args(stale_ok=False, core_dir=stale_dir))
+    # -NoRebuild pins the refusal path: without it the launcher rebuilds from this tree (minutes,
+    # and it would overwrite the stale fixture), which is the owner's bare-run behaviour.
+    code, out = c.run(c.args(stale_ok=False, core_dir=stale_dir, no_rebuild=True))
     fails = []
     if code != 3:
         fails.append(f"exit {code}, wanted 3")
@@ -767,7 +776,7 @@ CASES = [
 MUTANTS = {
     "no_job_object": ("window_close", [("$bound = [ZethusJob]::BindCurrentProcess()", "$bound = ''")]),
     "no_port_check": ("port_held", [("if ($held) {", "if ($false) {"), ("if (-not (Test-PortBindable $Port)) {", "if ($false) {")]),
-    "no_pipe_check": ("core_on_pipe", [("if (Get-CoreConnected) {", "if ($false) {")]),
+    "no_pipe_check": ("core_on_pipe", [("foreach ($cp in @(Get-CimInstance Win32_Process -Filter \"Name='zethus-core.exe'\" -ErrorAction SilentlyContinue)) {", "foreach ($cp in @()) {")]),
     "no_core_directory_check": ("core_missing", [("if (-not (Test-Path -LiteralPath $coreExe)) {", "if ($false) {")]),
     "no_cleanup_no_job": ("gateway_exits_early", [("$bound = [ZethusJob]::BindCurrentProcess()", "$bound = ''"),
                                                   ("Stop-Recorded ([pscustomobject]$state)", "$null = 0")]),
