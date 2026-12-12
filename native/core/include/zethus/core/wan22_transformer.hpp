@@ -8,6 +8,7 @@
 
 #include "zethus/core/wan22_model.hpp"
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/wan22.hpp"
 
 namespace zethus::wan22 {
@@ -30,10 +31,15 @@ class Wan22Transformer {
     bool resident_active{false};
   };
 
+  // `adapters` (optional): the job's opened LoRA stack, applied unmerged beside each
+  // block's linears (the reachable "blocks.N.*" modules) on every activation - streamed
+  // and resident alike - so the branch survives weight streaming. The stack must outlive
+  // this transformer; its factor bytes are borrowed at application time.
   static Result<Wan22Transformer> create(host::Context& context, const SafetensorsFile& high,
                                          const SafetensorsFile& low, ModelConfig config,
                                          ModelGrid grid, BlockOptions options = {},
-                                         const std::function<bool()>& cancel = {});
+                                         const std::function<bool()>& cancel = {},
+                                         const models::AdapterStack* adapters = nullptr);
   Wan22Transformer(Wan22Transformer&&) noexcept;
   Wan22Transformer& operator=(Wan22Transformer&&) noexcept;
   Wan22Transformer(const Wan22Transformer&) = delete;

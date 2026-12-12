@@ -8,8 +8,10 @@
 #include <optional>
 #include <utility>
 
+#include "zethus/core/ltx25_weights.hpp"
 #include "zethus/core/wan22_weights.hpp"
 #include "zethus/models/wan22_checkpoint.hpp"
+#include "zethus/runtime/strutil.hpp"
 
 namespace zethus::wan22 {
 namespace {
@@ -77,6 +79,7 @@ struct Wan22Transformer::Impl {
     bool operator==(const Identity&) const = default;
   };
   std::optional<Identity> current, pending;
+  const models::AdapterStack* adapters{nullptr};  // borrowed; must outlive this transformer
 
   Impl(host::Context& context, ModelConfig c, ModelGrid g) : ctx(&context), config(c), grid(g) {}
   ~Impl() { (void)ctx->synchronize(); }
@@ -114,6 +117,36 @@ struct Wan22Transformer::Impl {
     return {};
   }
 
+  // The job's adapters beside one block's ten linears, in Wan22Block slot order. The
+  // stack's reachable targets name modules "blocks.N.<stem>"; a module the stack does
+  // not hold clears the slot. Applied on every activation (streamed and resident), so
+  // streamed weights can never drop the branch and the next block's factors never leak.
+  Status apply_adapters(std::uint32_t index) {
+    if (adapters == nullptr) return {};
+    static constexpr std::array<const char*, 10> stems{
+        "self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o",
+        "cross_attn.q", "cross_attn.k", "cross_attn.v", "cross_attn.o", "ffn.0", "ffn.2"};
+    for (std::uint32_t i = 0; i < stems.size(); ++i) {
+      const std::string module = strf("blocks.%u.%s", index, stems[i]);
+      const std::span<const models::AdapterFactors> bound = adapters->layers(module);
+      std::vector<ltx25::LowRankFactors> factors;
+      factors.reserve(bound.size());
+      for (const models::AdapterFactors& f : bound) {
+        ltx25::LowRankFactors one;
+        one.rank = f.rank;
+        one.in_features = f.in_features;
+        one.out_features = f.out_features;
+        one.storage = f.storage;
+        one.factor = f.factor;
+        one.a = f.a;
+        one.b = f.b;
+        factors.push_back(one);
+      }
+      if (auto s = block->set_adapters(i, factors); !s) return s;
+    }
+    return {};
+  }
+
   Status activate() {
     const auto next = *pending;
     // The block consumes its pending bit even on activation failure. Invalidate our
@@ -121,6 +154,7 @@ struct Wan22Transformer::Impl {
     pending.reset();
     current.reset();
     if (auto s = block->activate_prefetched(); !s) return s;
+    if (auto s = apply_adapters(next.index); !s) return s;
     current = next;
     ++streamed_activations;
     return {};
@@ -162,6 +196,7 @@ struct Wan22Transformer::Impl {
       }
       current.reset();  // never run partially decoded weights
       if (auto s = block->activate_resident(cached); !s) return s;
+      if (auto s = apply_adapters(wanted.index); !s) return s;
       current = wanted;
       ++resident_activations;
       return {};
@@ -217,7 +252,8 @@ Wan22Transformer::ResidentStats Wan22Transformer::resident_stats() const {
 Result<Wan22Transformer> Wan22Transformer::create(host::Context& context, const SafetensorsFile& high,
                                                    const SafetensorsFile& low, ModelConfig config,
                                                    ModelGrid grid, BlockOptions options,
-                                                   const std::function<bool()>& cancel) {
+                                                   const std::function<bool()>& cancel,
+                                                   const models::AdapterStack* adapters) {
   if (context.raw() == nullptr) return invalid("missing context");
   if (auto s = check_geometry(config, grid, options); !s) return std::move(s).take_error();
   const std::array files{&high, &low};
@@ -232,6 +268,7 @@ Result<Wan22Transformer> Wan22Transformer::create(host::Context& context, const 
     }
   }
   auto impl = std::make_unique<Impl>(context, config, grid);
+  impl->adapters = adapters;
   for (std::size_t e = 0; e < files.size(); ++e) {
     impl->mappings[e] = files[e]->mapping();
     impl->views[e].reserve(config.blocks);
@@ -247,6 +284,7 @@ Result<Wan22Transformer> Wan22Transformer::create(host::Context& context, const 
   if (!block) return std::move(block).take_error();
   impl->block.emplace(std::move(block).value());
   impl->current = Impl::Identity{Component::High, 0};
+  if (auto s = impl->apply_adapters(0); !s) return std::move(s).take_error();
   for (std::size_t e = 0; e < files.size(); ++e) {
     // Scope bounds dense host globals to one expert. Wan22Model synchronizes its
     // uploads, so these finite typed-loader payloads are released immediately after.

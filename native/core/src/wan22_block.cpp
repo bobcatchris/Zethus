@@ -384,6 +384,7 @@ struct Wan22Block::Impl : StageOps {
           if (auto s = convert_rows({&*layer.bias, 0}, DType::F32, {&*layer.bias_act, 0}, act, 1, layer.out); !s) return s;
         }
       }
+      layer.branches.swap(layer.standby.branches);
     }
     for (std::size_t i = 0; i < params.size(); ++i) std::swap(params[i], *parameter_standby[i]);
     ready = true;
@@ -463,6 +464,7 @@ struct Wan22Block::Impl : StageOps {
           if (auto s = convert_rows({&*layer.bias, 0}, DType::F32, {&*layer.bias_act, 0}, act, 1, layer.out); !s) return s;
         }
       }
+      layer.branches.swap(layer.standby.branches);
     }
     for (std::size_t i = 0; i < params.size(); ++i) {
       const std::uint64_t elements = params[i].size_bytes() / sizeof(float);
@@ -496,6 +498,20 @@ struct Wan22Block::Impl : StageOps {
     }
     if (auto s = ctx->synchronize(); !s) return s;
     ready = true;
+    return {};
+  }
+
+  Status set_adapters(std::uint32_t linear_index, std::span<const ltx25::LowRankFactors> factors) {
+    if (linear_index >= weights.size()) return invalid("adapter linear index out of range");
+    auto& layer = weights[linear_index];
+    const std::string what = strf("Wan 2.2 block linear %u", linear_index);
+    // Both sets, so the branch is live now and survives the next activation swap: the
+    // fill checks every factor against the layer before either set is written (a
+    // synchronous fill to the standby set, queued behind a fresh mark).
+    if (auto s = refill_branches(layer, what, factors); !s) return s;
+    auto mark = ctx->mark();
+    if (!mark) return std::move(mark).take_error();
+    if (auto s = prefetch_branches(layer, what, factors, *mark); !s) return s;
     return {};
   }
 
@@ -686,6 +702,13 @@ Status Wan22Block::stage_resident(const QuantoBlockView& weights, ResidentQuanto
 Status Wan22Block::activate_resident(ResidentQuanto& from) {
   if (!impl_) return invalid("moved-from block");
   auto status = impl_->activate_resident(from);
+  if (!status) (void)impl_->ctx->synchronize();
+  return status;
+}
+
+Status Wan22Block::set_adapters(std::uint32_t linear_index, std::span<const ltx25::LowRankFactors> factors) {
+  if (!impl_) return invalid("moved-from block");
+  auto status = impl_->set_adapters(linear_index, factors);
   if (!status) (void)impl_->ctx->synchronize();
   return status;
 }

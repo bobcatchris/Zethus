@@ -16,6 +16,7 @@
 #include "zethus/core/wan22_vae.hpp"
 #include "zethus/core/wan22_vae_encoder.hpp"
 #include "zethus/formats/safetensors.hpp"
+#include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/wan22_vae.hpp"
 #include "zethus/runtime/result.hpp"
 
@@ -53,6 +54,9 @@ struct PipelineJob {
   // The attention the denoise runs, the family manifest's attention_modes name the values: "auto" takes the runner's qualified default
   // (FLASH_ATTN, refused as an error when the backend cannot), "sdpa" the score/softmax/merge composition.
   std::string attention{"auto"};
+  // The job's opened LoRA stack (borrowed; must outlive run()), applied unmerged beside
+  // every block's linears. Null: no adapters.
+  const models::AdapterStack* adapters{nullptr};
   std::filesystem::path work_dir;
   std::filesystem::path output_file;
   std::string ffmpeg{"ffmpeg"};

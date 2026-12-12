@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/ltx25_weights.hpp"
 #include "zethus/formats/dtype.hpp"
 #include "zethus/models/wan22_block.hpp"
 
@@ -83,6 +84,14 @@ class Wan22Block {
   Status stage_resident(const QuantoBlockView& weights, ResidentQuanto& into, std::uint64_t after_mark = 0,
                         const std::function<bool()>& cancel = {});
   Status activate_resident(ResidentQuanto& from);
+  // The low-rank adapters beside one of this block's ten linears (0=self q, 1=self k, 2=self v,
+  // 3=self o, 4=cross q, 5=cross k, 6=cross v, 7=cross o, 8=ffn.0, 9=ffn.2), applied unmerged
+  // beside the layer's product (factor * B(A x)) exactly as StageOps::linear does for every
+  // other family: the quantized weight is untouched. Written into BOTH the active set and the
+  // standby set, and swapped with them on activation, so a branch survives quanto
+  // prefetch/resident activation and the next block's factors never leak into this one.
+  // An empty span clears the layer. Checked against the layer's shape before anything writes.
+  Status set_adapters(std::uint32_t linear_index, std::span<const ltx25::LowRankFactors> factors);
   Wan22Block(Wan22Block&&) noexcept;
   Wan22Block& operator=(Wan22Block&&) noexcept;
   Wan22Block(const Wan22Block&) = delete;

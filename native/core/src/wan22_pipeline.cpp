@@ -307,7 +307,8 @@ Result<PipelineResult> Wan22PipelineRunner::run(const PipelineJob& job, const Pi
     Result<SafetensorsFile> low = SafetensorsFile::open(impl_->files.low_expert);
     if (!low) return std::move(low).take_error();
     auto transformer = Wan22Transformer::create(*impl_->ctx, high.value(), low.value(),
-                                                model_config, grid, block_opts, caller.cancelled);
+                                                model_config, grid, block_opts, caller.cancelled,
+                                                job.adapters);
     if (!transformer) return std::move(transformer).take_error();
 
     auto sampler = Wan22DeviceSampler::create(*impl_->ctx, job.sampler, latent_elements, {},

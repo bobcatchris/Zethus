@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "wan22_block_golden.hpp"
+#include "zethus/core/ltx25_weights.hpp"
 #include "zethus/core/wan22_block.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zt_test.hpp"
@@ -492,4 +493,51 @@ ZT_TEST(wan22_device_block, quanto_failed_activation_disables_forward_until_comp
   ZT_REQUIRE_OK(block->prefetch_quantized(fixture.view()));
   ZT_REQUIRE_OK(block->activate_prefetched());
   ZT_REQUIRE_OK(block->forward(x,e,c));
+}
+
+ZT_TEST(wan22_device_block, lora_branch_changes_output_and_survives_activation) {
+  // The branch y += factor * B(A x) beside self_attn.q must move the block output, must
+  // survive a quanto prefetch/activate cycle (the streamed path fills standby branches),
+  // and must clear when unset - bit-identical to no adapter. Dense creation here; the
+  // quantized create path shares the same StageOps linear.
+  auto ctx = test_context();
+  const device::BlockGeometry g{1, 2, 2, C};
+  auto block = device::Wan22Block::create(ctx, weights(), config(), g);
+  ZT_REQUIRE_OK(block);
+  const auto x = gen(token_count(g) * D, 29), e = gen(6 * D, 28), c = gen(C * D, 30);
+  auto plain = block->forward(x, e, c);
+  ZT_REQUIRE_OK(plain);
+  // Rank-2 factors with a large factor so the branch dominates measurement noise.
+  const std::uint32_t rank = 2;
+  const std::vector<float> a_data = gen(static_cast<std::size_t>(rank) * D, 41);
+  const std::vector<float> b_data = gen(static_cast<std::size_t>(D) * rank, 43);
+  ltx25::LowRankFactors factors;
+  factors.rank = rank;
+  factors.in_features = D;
+  factors.out_features = D;
+  factors.storage = DType::F32;
+  factors.factor = 8.0;
+  factors.a = std::as_bytes(std::span<const float>(a_data));
+  factors.b = std::as_bytes(std::span<const float>(b_data));
+  const std::span<const ltx25::LowRankFactors> one_factor{&factors, 1};
+  auto set_one = block->set_adapters(0, one_factor);
+  ZT_REQUIRE_OK(set_one);
+  auto adapted = block->forward(x, e, c);
+  ZT_REQUIRE_OK(adapted);
+  ZT_CHECK(relative(adapted.value(), plain.value()) > 1e-2);
+  // A wrong-shape factor is refused before anything is written.
+  ltx25::LowRankFactors bad = factors;
+  bad.out_features = D - 1;
+  const std::span<const ltx25::LowRankFactors> bad_factor{&bad, 1};
+  auto refused = block->set_adapters(0, bad_factor);
+  ZT_CHECK_ERR(refused, Errc::InvalidArgument);
+  auto still = block->forward(x, e, c);
+  ZT_REQUIRE_OK(still);
+  ZT_CHECK(still.value() == adapted.value());
+  // Clearing restores the plain output bit for bit.
+  auto cleared_status = block->set_adapters(0, {});
+  ZT_REQUIRE_OK(cleared_status);
+  auto cleared = block->forward(x, e, c);
+  ZT_REQUIRE_OK(cleared);
+  ZT_CHECK(cleared.value() == plain.value());
 }

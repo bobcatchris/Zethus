@@ -4415,6 +4415,9 @@ void JobEngine::run_wan22(const std::shared_ptr<Job>& job, const std::function<v
   pjob.ffmpeg = config_.ffmpeg;
   // The attention the gateway declared for the family (validated against the manifest's attention_modes in validate_wan22_job).
   pjob.attention = spec.attention_mode.empty() ? std::string("auto") : spec.attention_mode;
+  // The adapters this job opened, applied unmerged beside every block's linears; the
+  // provider (and its stack) outlives the runner, which the receipt below reports from.
+  pjob.adapters = adapters ? &adapters->stack() : nullptr;
 
   const std::uint32_t total_steps = pjob.sampler.steps;
   wan22::PipelineCallbacks callbacks;
