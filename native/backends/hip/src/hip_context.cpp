@@ -369,43 +369,32 @@ Status HipContext::release(void* device_ptr) {
 }
 
 Status HipContext::upload(void* device_dst, const void* host_src, std::uint64_t bytes) {
+  // The synchronous upload, overlapped: stage the source through the pinned ring on the copy
+  // stream (the host bytes are read into pinned slots before this returns, so the caller may
+  // reuse or free them at once - the ABI's buffer_upload contract), ordered behind everything
+  // queued so far by the mark, and fenced so everything queued after waits for the copy. The
+  // host never blocks on the DMA itself; the previous form synchronized the whole stream
+  // after every 16 MiB piece and starved the compute engine between pieces.
   if (Status current = make_current(); !current.ok()) return current;
-  auto* dst = static_cast<std::byte*>(device_dst);
-  const auto* src = static_cast<const std::byte*>(host_src);
-  std::uint64_t done = 0;
-  do {  // at least one pass, so an empty copy still waits for the earlier work like it always did
-    const std::uint64_t piece = std::min(kTransferPieceBytes, bytes - done);
-    if (const hipError_t e = hip_.memcpy_async(dst + done, src + done, static_cast<std::size_t>(piece), hipMemcpyHostToDevice, stream_);
-        e != hipSuccess) {
-      return hip_failure(hip_, e, "hipMemcpyAsync");
-    }
-    // The ABI keeps no host pointer after the call returns, and the pinned part of a copy lasts as long as the copy: finish
-    // this piece before the next one starts.
-    if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
-      return hip_failure(hip_, e, "hipStreamSynchronize");
-    }
-    done += piece;
-  } while (done < bytes);
-  return {};
+  std::uint64_t token = 0;
+  if (Status s = mark(token); !s.ok()) return s;
+  if (Status s = upload_async(device_dst, host_src, bytes, token); !s.ok()) return s;
+  return fence_uploads();
 }
 
 Status HipContext::download(void* host_dst, const void* device_src, std::uint64_t bytes) {
   if (Status current = make_current(); !current.ok()) return current;
   auto* dst = static_cast<std::byte*>(host_dst);
   const auto* src = static_cast<const std::byte*>(device_src);
-  std::uint64_t done = 0;
-  do {
-    const std::uint64_t piece = std::min(kTransferPieceBytes, bytes - done);
-    if (const hipError_t e = hip_.memcpy_async(dst + done, src + done, static_cast<std::size_t>(piece), hipMemcpyDeviceToHost, stream_);
-        e != hipSuccess) {
-      return hip_failure(hip_, e, "hipMemcpyAsync");
-    }
-    // Blocks until all earlier work on the context, the piece included, has finished.
-    if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
-      return hip_failure(hip_, e, "hipStreamSynchronize");
-    }
-    done += piece;
-  } while (done < bytes);
+  // One copy, one wait: the contract is that the call blocks until earlier work and the copy
+  // have finished - piecing it only added a full drain per 16 MiB for no ordering benefit.
+  if (const hipError_t e = hip_.memcpy_async(dst, src, static_cast<std::size_t>(bytes), hipMemcpyDeviceToHost, stream_);
+      e != hipSuccess) {
+    return hip_failure(hip_, e, "hipMemcpyAsync");
+  }
+  if (const hipError_t e = hip_.stream_synchronize(stream_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamSynchronize");
+  }
   return drain_copy_stream();  // ABI 1.10: when a download returns, nothing is in flight
 }
 
