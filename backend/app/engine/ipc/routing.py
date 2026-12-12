@@ -255,7 +255,9 @@ ROUTE_INPUT_ORDER = {
 # so a native or hybrid route would send nothing and drop it without a trace; the route refuses it.
 GATEWAY_ONLY_INPUTS = frozenset({"teacache", "step_cache", "continue_video", "continue_truncate", "image_refs"})
 # The accepts.kind values whose route takes a start image with a denoise fraction (native img2img).
-IMAGE_IMG2IMG_KINDS = frozenset({"ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"})
+# dit2d joined when its pipeline learned the in-core VAE encode + ladder tail (the PH3 shape);
+# the Krea reference slots ride image_start the same way (prestage maps the first ref).
+IMAGE_IMG2IMG_KINDS = frozenset({"ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid", "dit2d"})
 # Argon msg-602 (b): the core takes Prompt+ on the wire and runs none of it on the hybrid route; its result reports
 # prompt_enhancer_applied false with no note. So the route names it as skipped, not as dropped or refused.
 SILENT_SKIP_INPUTS = frozenset({"prompt_enhancer"})
@@ -431,7 +433,7 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
     # When not accepted by the route, refuse so the job runs on worker instead.
     if inputs.get("image_refs") and not accepts.get("image_refs"):
         return "image_refs", INPUT_LABELS["image_refs"], "reference pictures (image_refs) are not defined by this route"
-    if inputs.get("krea_conditioning") and not accepts.get("krea_conditioning"):
+    if inputs.get("krea_conditioning") and not accepts.get("krea_conditioning") and accepts.get("kind") != "dit2d":
         return (
             "krea_conditioning",
             INPUT_LABELS["krea_conditioning"],
@@ -494,6 +496,13 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
             # img2img: the native still-image routes take a strength in (0, 1] when the job carries a start
             # image (the fraction of the ladder to run); without one, only 0 (unset) or 1 (the full ladder).
             image_img2img = kind in IMAGE_IMG2IMG_KINDS and inputs.get("image_start")
+            # still-image routes: a partial strength with no start image is refused by the core validator
+            # (validate_dit2d_job / validate_ph3 family) before any model is read, so name it here instead
+            # of dispatching a job the core will refuse at the door. takes_denoise covers the video routes.
+            if kind in IMAGE_IMG2IMG_KINDS and not inputs.get("image_start") and value is not None \
+                    and value != 0.0 and abs(value - 1.0) > 1e-9:
+                return name, f"a denoising strength of {value:g}", \
+                    "denoising_strength must be 0 (unset) or 1 on this route (a denoise below 1 needs a start image)"
             if not takes_denoise and not image_img2img:
                 if value is not None and value != 0.0 and abs(value - 1.0) > 1e-9:
                     core = ("denoising_strength is not defined by this route" if staged_frames

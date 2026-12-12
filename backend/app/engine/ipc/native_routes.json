@@ -737,7 +737,9 @@
         "kind": "dit2d",
         "cfg": true,
         "negative": true,
-        "adapters": true
+        "adapters": true,
+        "krea_conditioning": true,
+        "image_start": true
       },
       "qualification": "e2e_verified",
       "reason": "qwen21_base: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012252.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -748,7 +750,9 @@
       "mode": "native",
       "accepts": {
         "kind": "dit2d",
-        "adapters": true
+        "adapters": true,
+        "krea_conditioning": true,
+        "image_start": true
       },
       "qualification": "e2e_verified",
       "reason": "qwen21_turbo: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001146.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -759,7 +763,9 @@
       "mode": "native",
       "accepts": {
         "kind": "dit2d",
-        "adapters": true
+        "adapters": true,
+        "krea_conditioning": true,
+        "image_start": true
       },
       "qualification": "e2e_verified",
       "reason": "qwen21_noctq: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012602.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -770,7 +776,9 @@
       "mode": "native",
       "accepts": {
         "kind": "dit2d",
-        "adapters": true
+        "adapters": true,
+        "krea_conditioning": true,
+        "image_start": true
       },
       "qualification": "e2e_verified",
       "reason": "krea_noct: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-001236.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -781,7 +789,9 @@
       "mode": "native",
       "accepts": {
         "kind": "dit2d",
-        "adapters": true
+        "adapters": true,
+        "krea_conditioning": true,
+        "image_start": true
       },
       "qualification": "e2e_verified",
       "reason": "krea2_turbo: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012637.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."
@@ -794,7 +804,9 @@
         "kind": "dit2d",
         "adapters": true,
         "cfg": true,
-        "negative": true
+        "negative": true,
+        "krea_conditioning": true,
+        "image_start": true
       },
       "qualification": "e2e_verified",
       "reason": "krea2_raw: native dit2d streaming pipeline verified end to end on windows+gfx1100 (receipt native_gpu_gemm_check_20261121-012811.json: real PNG, shared 40.5 MB within the 256 MB floor, W8A16 numerics preserved)."

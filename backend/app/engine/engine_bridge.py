@@ -5137,11 +5137,31 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
         ids = tok.encode_qwen21_conditioning(prompt)
     if not ids:
         raise HybridStagingRefused(f"the tokenizer produced no ids for family {family!r}")
-    return {"text_token_ids": ids, "hybrid_components": [],
-            "staging": {"family": family, "text_stage": "core_qwen3vl", "prompt": prompt,
-                        "tokens": len(ids), "token_ids_sha256": text_token_ids_digest(ids),
-                        "tokenizer": tokenizer_file.name,
-                        "conditioning": "krea_cond" if krea else "qwen21_cond"}}
+    staged = {"text_token_ids": ids, "hybrid_components": [],
+              "staging": {"family": family, "text_stage": "core_qwen3vl", "prompt": prompt,
+                          "tokens": len(ids), "token_ids_sha256": text_token_ids_digest(ids),
+                          "tokenizer": tokenizer_file.name,
+                          "conditioning": "krea_cond" if krea else "qwen21_cond"}}
+    # Reference conditioning (native img2img): the core's dit2d route encodes the start
+    # image itself (Qwen VAE encoder) - the gateway only has to name it. Krea refs ride
+    # image_refs (first slot = the start picture); a pose picture with no refs rides it
+    # the same way. A Qwen start picture arrives as image_b64/image_path and already
+    # becomes image_start in the spec builder, so only Krea fields are mapped here.
+    if krea:
+        refs = [r for r in (job.get("krea_ref_images") or []) if r]
+        pose = job.get("krea_pose_image")
+        start_ref = refs[0] if refs else pose
+        if start_ref:
+            picture = _load_ref_image(start_ref)
+            if picture is None:
+                raise HybridStagingRefused(f"the Krea reference image could not be read for family {family!r}")
+            import io as _io
+            buf = _io.BytesIO()
+            picture.save(buf, format="PNG")
+            staged["image_b64"] = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+            staged["staging"]["conditioning_refs"] = len(refs)
+            staged["staging"]["conditioning_pose"] = bool(pose)
+    return staged
 
 
 # ---------------------------------------------------------------------------

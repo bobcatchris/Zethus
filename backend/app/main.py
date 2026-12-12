@@ -2282,6 +2282,8 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
             "status": "completed",
             "enhanced_prompt": result.get("text", ""),
             "seconds": result.get("seconds", 0.0),
+            # the core names a picture it did not read (native enhancer is text-only); say so to the caller
+            "note": result.get("note", ""),
             "last_stage": (state.hub.job_progress(job_id) or {}).get("stage", ""),
             "stages": state.hub.job_stages(job_id),     # Z-463: every stage the call named, so a load that tokens followed is still named
         }

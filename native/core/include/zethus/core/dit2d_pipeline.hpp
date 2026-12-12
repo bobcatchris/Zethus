@@ -47,6 +47,12 @@ struct PipelineJob {
   std::uint32_t text_tokens{0};
   std::uint32_t block_count{0};  // 0 = the family's full stack; a block prefix is for host tests
   std::vector<models::AdapterRequest> adapters;  // bound to the family's transformer at the core door
+  // img2img: the start image's RGB planes [3, height, width] in [0, 1], channel-major (empty
+  // for text-to-image), and the fraction of the ladder to run (1 = the full ladder from pure
+  // noise; below 1 = the tail, from the start latent mixed with that much noise). Encoded
+  // with the in-core Qwen VAE encoder before the denoise stage opens its mapping.
+  std::vector<float> start_rgb;
+  float denoise{1.0F};
   std::filesystem::path output_file;
 };
 

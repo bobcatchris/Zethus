@@ -7,6 +7,8 @@
 // `_patchify`/`reshape(batch, 64, 1, h/16, w/16)` before post_quant_conv.
 #include "zethus/core/dit2d_qwen_vae.hpp"
 
+#include "zethus/core/wan22_vae_encoder.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -202,6 +204,78 @@ Result<VaeDecoderWeights> load_qwen_vae_decoder(const SafetensorsFile& file) {
   Result<VaeConvWeights> head = read_conv(file, "decoder.conv_out", 96, 3, {3, 3, 3});
   if (!head) return std::move(head).take_error();
   w.head = std::move(head).value();
+  return w;
+}
+
+// The encoder half of the same checkpoint, in the flat Wan layout the checkpoint ships:
+// down_blocks.0/1 are bare resnets, down_blocks.2 a resample, and so on - four stages of
+// (2 resnets + resample) with the last stage resample-free, widths 96/192/384/384.
+Result<models::wan22::VaeEncoderWeights> load_qwen_vae_encoder(const SafetensorsFile& file) {
+  models::wan22::VaeEncoderWeights w;
+  Result<VaeConvWeights> input = read_conv(file, "encoder.conv_in", 3, 96, {3, 3, 3});
+  if (!input) return std::move(input).take_error();
+  w.input = std::move(input).value();
+
+  const std::uint64_t widths[4] = {96, 192, 384, 384};
+  const int resnet_blocks[4][2] = {{0, 1}, {3, 4}, {6, 7}, {9, 10}};
+  const int resample_blocks[3] = {2, 5, 8};
+  std::uint64_t in = 96;
+  for (std::uint32_t stage = 0; stage < 4; ++stage) {
+    auto& target = w.stages[stage];
+    target.residuals.resize(2);
+    for (std::uint32_t res = 0; res < 2; ++res) {
+      Result<VaeResidualWeights> r =
+          read_resnet(file, strf("encoder.down_blocks.%d", resnet_blocks[stage][res]), widths[stage]);
+      if (!r) return std::move(r).take_error();
+      target.residuals[res] = std::move(r).value();
+      in = widths[stage];
+    }
+    if (stage < 3) {
+      const bool temporal = stage > 0;
+      VaeResampleWeights rr;
+      rr.mode = temporal ? models::wan22::VaeResampleMode::Down3d : models::wan22::VaeResampleMode::Down2d;
+      Result<VaeConvWeights> spatial =
+          read_conv(file, strf("encoder.down_blocks.%d.resample.1", resample_blocks[stage]), in, in, {1, 3, 3});
+      if (!spatial) return std::move(spatial).take_error();
+      rr.spatial = std::move(spatial).value();
+      if (temporal) {
+        Result<VaeConvWeights> time =
+            read_conv(file, strf("encoder.down_blocks.%d.time_conv", resample_blocks[stage]), in, in, {3, 1, 1});
+        if (!time) return std::move(time).take_error();
+        rr.temporal = std::move(time).value();
+      }
+      target.resample = std::move(rr);
+    }
+  }
+
+  Result<VaeResidualWeights> m0 = read_resnet(file, "encoder.mid_block.resnets.0", 384);
+  if (!m0) return std::move(m0).take_error();
+  w.middle.first = std::move(m0).value();
+  VaeAttentionWeights a;
+  Result<VaeNormWeights> an = read_norm(file, "encoder.mid_block.attentions.0.norm.gamma", 384);
+  if (!an) return std::move(an).take_error();
+  a.norm = std::move(an).value();
+  Result<VaeConvWeights> qkv = read_conv(file, "encoder.mid_block.attentions.0.to_qkv", 384, 3 * 384, {1, 1, 1});
+  if (!qkv) return std::move(qkv).take_error();
+  a.qkv = std::move(qkv).value();
+  Result<VaeConvWeights> proj = read_conv(file, "encoder.mid_block.attentions.0.proj", 384, 384, {1, 1, 1});
+  if (!proj) return std::move(proj).take_error();
+  a.projection = std::move(proj).value();
+  w.middle.attention = std::move(a);
+  Result<VaeResidualWeights> m1 = read_resnet(file, "encoder.mid_block.resnets.1", 384);
+  if (!m1) return std::move(m1).take_error();
+  w.middle.second = std::move(m1).value();
+
+  Result<VaeNormWeights> hn = read_norm(file, "encoder.norm_out.gamma", 384);
+  if (!hn) return std::move(hn).take_error();
+  w.head_norm = std::move(hn).value();
+  Result<VaeConvWeights> head = read_conv(file, "encoder.conv_out", 384, 32, {3, 3, 3});
+  if (!head) return std::move(head).take_error();
+  w.head = std::move(head).value();
+  // quant_conv [32, 32, 1, 1, 1]: first 16 channels are the posterior mean the DiT reads.
+  Result<VaeConvWeights> posterior = read_conv(file, "quant_conv", 32, 32, {1, 1, 1});
+  if (!posterior) return std::move(posterior).take_error();
+  w.posterior = std::move(posterior).value();
   return w;
 }
 
@@ -802,6 +876,532 @@ Result<VaeTensor> QwenVaeDecoder::decode(const std::vector<float>& latent_tokens
   in.shape = {16, 1, vh, vw};
   in.values = std::move(z);
   return impl_->decoder->decode(in);
+}
+
+// ----------------------------------------------------------------------------- Qwen-Image-2.1 (64-ch) VAE encoder
+//
+// The mirror of Qwen21VaeDecoder above: conv_in (4->96, the input is the 2x2 pixel
+// patchification of RGB), five down stages (96/192/384/768/768, resnets then a stride-2
+// resample except the last), mid resnet/attention/resnet, norm_out, conv_out to 128
+// channels, then quant_conv whose FIRST 64 channels are the latent (the posterior mean;
+// the second half is the log-variance the DiT never reads), normalized by the same
+// latents_mean/std the decoder undoes. Stride-2 downsampling uses ZETHUS_OP_CONV's
+// stride with pad_after 1 - the diffusers (1,1)-padded strided conv at even sizes.
+
+// ----------------------------------------------------------------------------- Qwen-Image-2.1 (64-ch) VAE encoder
+//
+// The mirror of Qwen21VaeDecoder above, following the reference AutoencoderKLQwenImage21
+// (backend/engine/models/qwen21/vae.py) at patch_size null: the input is a 4-channel RGBA
+// tensor at FULL resolution, conv_in takes it to 96 channels, five residual down blocks
+// (96/96/192/384/768, resnets then a stride-2 spatial downsample except the last) each add
+// their AvgDown3D shortcut, then mid resnet/attention/resnet, norm_out + SiLU, conv_out to
+// 128 channels and quant_conv whose FIRST 64 channels are the posterior mean, normalized by
+// latents_mean/std. The downsamplers' time_conv is a no-op at a single frame (feature caching
+// off, the reference encode path), so only the spatial resample runs. Stride-2 downsampling
+// is ZeroPad2d((0,1,0,1)) + stride-2 conv: pad_after 1 here.
+
+struct EncStageDev {
+  std::uint32_t in_channels{0}, out_channels{0};
+  std::vector<ResnetDev> resnets;
+  std::optional<ConvDev> downsampler;  // stage resample.1, after the resnets (stage 0..3 only)
+};
+
+class Qwen21VaeEncoder {
+ public:
+  static Result<Qwen21VaeEncoder> create(host::Context& ctx, const SafetensorsFile& file) {
+    Qwen21VaeEncoder e(ctx);
+    Result<ConvDev> cin = load_conv2d(ctx, file, "encoder.conv_in", 4, 96, 3, 3);
+    if (!cin) return std::move(cin).take_error();
+    e.conv_in = std::move(cin).value();
+
+    // dim_mult [1, 2, 4, 8, 8] over base 96, 2 resnets per block, the last block keeps its
+    // resolution (the is_residual layout the checkpoint ships).
+    struct StageSpec {
+      std::uint32_t in_c, out_c;
+      bool down;
+    };
+    constexpr std::array<StageSpec, 5> kStages{{
+        {96, 96, true}, {96, 192, true}, {192, 384, true}, {384, 768, true}, {768, 768, false},
+    }};
+    e.stages.reserve(kStages.size());
+    for (std::uint32_t si = 0; si < kStages.size(); ++si) {
+      const auto& sp = kStages[si];
+      EncStageDev st;
+      st.in_channels = sp.in_c;
+      st.out_channels = sp.out_c;
+      std::uint32_t cur = sp.in_c;
+      for (std::uint32_t ri = 0; ri < 2; ++ri) {
+        Result<ResnetDev> res = load_resnet21(ctx, file, strf("encoder.down_blocks.%u.resnets.%u", si, ri), cur, sp.out_c);
+        if (!res) return std::move(res).take_error();
+        st.resnets.push_back(std::move(res).value());
+        cur = sp.out_c;
+      }
+      if (sp.down) {
+        Result<ConvDev> ds = load_conv2d(ctx, file, strf("encoder.down_blocks.%u.downsampler.resample.1", si),
+                                         sp.out_c, sp.out_c, 3, 3);
+        if (!ds) return std::move(ds).take_error();
+        st.downsampler.emplace(std::move(ds).value());
+      }
+      e.stages.push_back(std::move(st));
+    }
+
+    Result<ResnetDev> mr0 = load_resnet21(ctx, file, "encoder.mid_block.resnets.0", 768, 768);
+    if (!mr0) return std::move(mr0).take_error();
+    Result<ResnetDev> mr1 = load_resnet21(ctx, file, "encoder.mid_block.resnets.1", 768, 768);
+    if (!mr1) return std::move(mr1).take_error();
+    Result<host::Buffer> anorm = load_norm21(ctx, file, "encoder.mid_block.attentions.0.norm.gamma", 768);
+    if (!anorm) return std::move(anorm).take_error();
+    Result<ConvDev> aqkv = load_conv2d(ctx, file, "encoder.mid_block.attentions.0.to_qkv", 768, 2304, 1, 1);
+    if (!aqkv) return std::move(aqkv).take_error();
+    Result<ConvDev> aproj = load_conv2d(ctx, file, "encoder.mid_block.attentions.0.proj", 768, 768, 1, 1);
+    if (!aproj) return std::move(aproj).take_error();
+    e.mid_res0 = std::move(mr0).value();
+    e.mid_attn = AttentionDev{768, std::move(anorm).value(), std::move(aqkv).value(), std::move(aproj).value()};
+    e.mid_res1 = std::move(mr1).value();
+
+    Result<host::Buffer> no = load_norm21(ctx, file, "encoder.norm_out.gamma", 768);
+    if (!no) return std::move(no).take_error();
+    e.norm_out = std::move(no).value();
+    Result<ConvDev> co = load_conv2d(ctx, file, "encoder.conv_out", 768, 128, 3, 3);
+    if (!co) return std::move(co).take_error();
+    e.conv_out = std::move(co).value();
+    Result<ConvDev> qc = load_conv2d(ctx, file, "quant_conv", 128, 128, 1, 1);
+    if (!qc) return std::move(qc).take_error();
+    e.quant_conv = std::move(qc).value();
+    return e;
+  }
+
+  // rgb interleaved [h, w, 3] in [-1, 1] -> latent tokens [gh*gw, 64] with gh = h/16 (the DiT
+  // grid). The reference feeds a 4-channel RGBA tensor at FULL resolution (patch_size null in
+  // the shipped config); the alpha plane is opaque, and the four downsamplers take it to /16.
+  // The output normalization ((x - mean) / std) is the pipeline's (encoded - mean) / std.
+  Result<std::vector<float>> encode(const std::vector<float>& rgb, std::uint32_t height, std::uint32_t width) const {
+    if (height == 0 || width == 0 || height % 32 != 0 || width % 32 != 0) {
+      return make_error(Errc::InvalidArgument, "dit2d(Qwen21VaeEnc): the image sides must be multiples of 32");
+    }
+    if (rgb.size() != static_cast<std::size_t>(height) * width * 3) {
+      return make_error(Errc::InvalidArgument, "dit2d(Qwen21VaeEnc): the RGB planes do not match the size");
+    }
+    const std::uint32_t gh = height / 16, gw = width / 16;
+    std::optional<host::Buffer> b0, b1, b2, b3, b4, b5;
+    auto use = [&](std::optional<host::Buffer>& slot, std::uint64_t elems) -> Result<host::Buffer*> {
+      const std::uint64_t bytes = std::max<std::uint64_t>(elems * 4, 16);
+      if (!slot || slot->size_bytes() < bytes) {
+        if (slot) {
+          if (Status s = ctx_.synchronize(); !s.ok()) return std::move(s).take_error();
+        }
+        Result<host::Buffer> made = ctx_.allocate(bytes);
+        if (!made) return std::move(made).take_error();
+        slot.emplace(std::move(made).value());
+      }
+      return &slot.value();
+    };
+    auto run_op = [&](const zethus_op_desc& desc, std::initializer_list<host::BufferRef> refs) -> Status {
+      return ctx_.op(desc, std::span<const host::BufferRef>(refs.begin(), refs.size()));
+    };
+    auto run_conv = [&](const ConvDev& cv, const host::Buffer& in, std::uint32_t ch, std::uint32_t cw,
+                        const host::Buffer& out, bool stride2) -> Status {
+      zethus_op_desc d = host::make_op_desc();
+      d.kind = ZETHUS_OP_CONV;
+      d.dtype = ZETHUS_DTYPE_F32;
+      d.aux_dtype = ZETHUS_DTYPE_F32;
+      d.flags = ZETHUS_CONV_BIAS;
+      d.channels_in = cv.in_channels;
+      d.channels_out = cv.out_channels;
+      d.groups = 1;
+      d.extent[0] = 1;
+      d.extent[1] = ch;
+      d.extent[2] = cw;
+      d.kernel[0] = 1;
+      d.kernel[1] = cv.kh;
+      d.kernel[2] = cv.kw;
+      d.stride[0] = 1;
+      d.dilation[0] = d.dilation[1] = d.dilation[2] = 1;
+      if (stride2) {
+        // ZeroPad2d((0, 1, 0, 1)) then a stride-2 3x3 conv with no padding: the reference's
+        // downsample spatial half (its time_conv is a no-op at one frame, see below).
+        d.stride[1] = d.stride[2] = 2;
+        d.pad_before[1] = d.pad_before[2] = 0;
+        d.pad_after[1] = d.pad_after[2] = 1;
+      } else {
+        d.stride[1] = d.stride[2] = 1;
+        d.pad_before[1] = d.pad_after[1] = cv.kh / 2;
+        d.pad_before[2] = d.pad_after[2] = cv.kw / 2;
+      }
+      return run_op(d, {{&in, 0}, {&out, 0}, {&cv.weight, 0}, {&cv.bias, 0}});
+    };
+    auto run_norm = [&](const host::Buffer& gamma, const host::Buffer& in, std::uint32_t rows, std::uint32_t cols,
+                        bool silu, const host::Buffer& out) -> Status {
+      zethus_op_desc d = host::make_op_desc();
+      d.kind = ZETHUS_OP_ROW_NORM;
+      d.dtype = ZETHUS_DTYPE_F32;
+      d.aux_dtype = ZETHUS_DTYPE_F32;
+      d.rows = rows;
+      d.cols = cols;
+      d.eps = 1e-12;
+      d.flags = ZETHUS_ROWNORM_L2_CLAMP | ZETHUS_ROWNORM_WEIGHT | (silu ? ZETHUS_ROWNORM_SILU : 0u);
+      return run_op(d, {{&in, 0}, {&out, 0}, {&gamma, 0}});
+    };
+    auto run_add = [&](const host::Buffer& a, const host::Buffer& b, std::uint32_t rows, std::uint32_t cols,
+                       const host::Buffer& out) -> Status {
+      zethus_op_desc d = host::make_op_desc();
+      d.kind = ZETHUS_OP_ADD;
+      d.dtype = ZETHUS_DTYPE_F32;
+      d.rows = rows;
+      d.cols = cols;
+      return run_op(d, {{&a, 0}, {&b, 0}, {&out, 0}});
+    };
+    auto run_resnet = [&](const ResnetDev& r, host::Buffer& x_in, std::uint32_t ch, std::uint32_t cw,
+                          std::optional<host::Buffer>& x_out_slot) -> Result<host::Buffer*> {
+      const std::uint64_t area = static_cast<std::uint64_t>(ch) * cw;
+      Result<host::Buffer*> t1 = use(b3, area * std::max(r.in_channels, r.out_channels));
+      if (!t1) return std::move(t1).take_error();
+      Result<host::Buffer*> t2 = use(b4, area * r.out_channels);
+      if (!t2) return std::move(t2).take_error();
+      const host::Buffer* skip = &x_in;
+      if (r.shortcut) {
+        Result<host::Buffer*> sc = use(b5, area * r.out_channels);
+        if (!sc) return std::move(sc).take_error();
+        if (Status s = run_conv(*r.shortcut, x_in, ch, cw, *sc.value(), false); !s.ok()) return std::move(s).take_error();
+        skip = sc.value();
+      }
+      if (Status s = run_norm(r.norm1, x_in, static_cast<std::uint32_t>(area), r.in_channels, true, *t1.value()); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = run_conv(r.conv1, *t1.value(), ch, cw, *t2.value(), false); !s.ok()) return std::move(s).take_error();
+      if (Status s = run_norm(r.norm2, *t2.value(), static_cast<std::uint32_t>(area), r.out_channels, true, *t1.value()); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      Result<host::Buffer*> dst = use(x_out_slot, area * r.out_channels);
+      if (!dst) return std::move(dst).take_error();
+      if (Status s = run_conv(r.conv2, *t1.value(), ch, cw, *dst.value(), false); !s.ok()) return std::move(s).take_error();
+      if (Status s = run_add(*dst.value(), *skip, static_cast<std::uint32_t>(area), r.out_channels, *dst.value()); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      return dst.value();
+    };
+    // Host-side AvgDown3D at one frame (factor_t=1, factor_s=2), the reference's exact math:
+    // the input is viewed as (C, H/2, 2, W/2, 2), permuted so the flattened channel index is
+    // f = c*4 + fy*2 + fx, regrouped to (cout, group) with group = cin*4/cout, and averaged
+    // over the group. Each group element picks exactly one sub-position (fy, fx) of one input
+    // channel - the mean is over `group` values, not group*4.
+    auto avg_down_host = [&](const std::vector<float>& x, std::uint32_t ch, std::uint32_t cw, std::uint32_t cin,
+                             std::uint32_t cout) -> std::vector<float> {
+      const std::uint32_t oh = ch / 2, ow = cw / 2, group = cin * 4 / cout;
+      std::vector<float> y(static_cast<std::size_t>(oh) * ow * cout);
+      for (std::uint32_t oy = 0; oy < oh; ++oy) {
+        for (std::uint32_t ox = 0; ox < ow; ++ox) {
+          for (std::uint32_t co = 0; co < cout; ++co) {
+            double sum = 0.0;
+            for (std::uint32_t g = 0; g < group; ++g) {
+              const std::uint32_t f = co * group + g;
+              const std::uint32_t ci = f / 4, fy = (f % 4) / 2, fx = f % 2;
+              sum += x[((static_cast<std::size_t>(2 * oy + fy) * cw + (2 * ox + fx)) * cin) + ci];
+            }
+            y[(static_cast<std::size_t>(oy) * ow + ox) * cout + co] = static_cast<float>(sum / static_cast<double>(group));
+          }
+        }
+      }
+      return y;
+    };
+
+    // RGBA at full resolution: the reference pipeline converts to RGBA, /127.5-1, so alpha is
+    // opaque (+1). Channels-last NHWC like every other tensor here.
+    const std::uint64_t pixels = static_cast<std::uint64_t>(height) * width;
+    std::vector<float> rgba(static_cast<std::size_t>(pixels) * 4);
+    for (std::uint64_t p = 0; p < pixels; ++p) {
+      rgba[p * 4 + 0] = rgb[p * 3 + 0];
+      rgba[p * 4 + 1] = rgb[p * 3 + 1];
+      rgba[p * 4 + 2] = rgb[p * 3 + 2];
+      rgba[p * 4 + 3] = 1.0F;
+    }
+    Result<host::Buffer*> in_b = use(b0, pixels * 4);
+    if (!in_b) return std::move(in_b).take_error();
+    if (Status s = ctx_.upload(*in_b.value(), 0, std::as_bytes(std::span<const float>(rgba))); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    std::uint32_t h = height, w = width;
+    Result<host::Buffer*> cur = use(b1, pixels * 96);
+    if (!cur) return std::move(cur).take_error();
+    if (Status s = run_conv(*conv_in, *in_b.value(), h, w, *cur.value(), false); !s.ok()) return std::move(s).take_error();
+
+    // down_blocks: the stage input lives in b1 (conv_in's output slot) and stays untouched
+    // until its AvgDown3D shortcut is on the host, because ZETHUS_OP_ADD may alias its output
+    // only with the FIRST operand - a residual whose output slot is its input slot would put
+    // the skip (second operand) under the output. Schedule per stage: shortcut to host,
+    // resnets ping-pong b2 -> b0, the stride-2 downsample writes back into b1 (the shortcut
+    // is already host-side), and the sum aliases the first operand in place. The last stage
+    // has no downsampler: its shortcut is the identity (factor_s=1) and the sum lands in b0.
+    for (const EncStageDev& st : stages) {
+      host::Buffer* stage_in = cur.value();
+      std::vector<float> shortcut;
+      if (st.downsampler) {
+        std::vector<float> host_in(static_cast<std::size_t>(h) * w * st.in_channels);
+        if (Status s = ctx_.synchronize(); !s.ok()) return std::move(s).take_error();
+        if (Status s = ctx_.download(*stage_in, 0, std::as_writable_bytes(std::span<float>(host_in))); !s.ok()) {
+          return std::move(s).take_error();
+        }
+        shortcut = avg_down_host(host_in, h, w, st.in_channels, st.out_channels);
+      } else {
+        shortcut.assign(static_cast<std::size_t>(h) * w * st.out_channels, 0.0F);
+        if (Status s = ctx_.synchronize(); !s.ok()) return std::move(s).take_error();
+        if (Status s = ctx_.download(*stage_in, 0, std::as_writable_bytes(std::span<float>(shortcut))); !s.ok()) {
+          return std::move(s).take_error();
+        }
+      }
+      Result<host::Buffer*> r0 = run_resnet(st.resnets[0], *stage_in, h, w, b2);
+      if (!r0) return std::move(r0).take_error();
+      Result<host::Buffer*> r1 = run_resnet(st.resnets[1], *r0.value(), h, w, b0);
+      if (!r1) return std::move(r1).take_error();
+      Result<host::Buffer*> down_b = r1.value();
+      std::uint32_t dh = h, dw = w;
+      if (st.downsampler) {
+        dh = h / 2;
+        dw = w / 2;
+        Result<host::Buffer*> db = use(b1, static_cast<std::uint64_t>(dh) * dw * st.out_channels);
+        if (!db) return std::move(db).take_error();
+        if (Status s = run_conv(*st.downsampler, *r1.value(), h, w, *db.value(), true); !s.ok()) {
+          return std::move(s).take_error();
+        }
+        down_b = db.value();
+      }
+      Result<host::Buffer*> sc_b = use(b3, static_cast<std::uint64_t>(dh) * dw * st.out_channels);
+      if (!sc_b) return std::move(sc_b).take_error();
+      if (Status s = ctx_.upload(*sc_b.value(), 0, std::as_bytes(std::span<const float>(shortcut))); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = run_add(*down_b.value(), *sc_b.value(), dh * dw, st.out_channels,
+                             *down_b.value()); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      h = dh;
+      w = dw;
+      cur = down_b;
+    }
+
+    // mid_block: resnet / attention / resnet.
+    Result<host::Buffer*> r0 = run_resnet(*mid_res0, *cur.value(), h, w, b1);
+    if (!r0) return std::move(r0).take_error();
+    {
+      const std::uint32_t area = h * w, c = 768;
+      Result<host::Buffer*> norm_b = use(b3, static_cast<std::uint64_t>(area) * c);
+      if (!norm_b) return std::move(norm_b).take_error();
+      if (Status s = run_norm(mid_attn->norm, *r0.value(), area, c, false, *norm_b.value()); !s.ok()) return std::move(s).take_error();
+      Result<host::Buffer*> qkv_b = use(b4, static_cast<std::uint64_t>(area) * 3 * c);
+      if (!qkv_b) return std::move(qkv_b).take_error();
+      if (Status s = run_conv(mid_attn->qkv, *norm_b.value(), h, w, *qkv_b.value(), false); !s.ok()) return std::move(s).take_error();
+      Result<host::Buffer*> attn_y = use(b5, static_cast<std::uint64_t>(area) * c);
+      if (!attn_y) return std::move(attn_y).take_error();
+      const std::uint32_t chunk = std::min<std::uint32_t>(32, area);
+      Result<host::Buffer*> scores = use(b3, static_cast<std::uint64_t>(chunk) * area);
+      if (!scores) return std::move(scores).take_error();
+      for (std::uint32_t start = 0; start < area; start += chunk) {
+        const std::uint32_t n = std::min(chunk, area - start);
+        zethus_gemm_desc qk = host::make_gemm_desc();
+        qk.m = n;
+        qk.n = area;
+        qk.k = c;
+        qk.batch = 1;
+        qk.trans_b = ZETHUS_TRANS_TRANSPOSE;
+        qk.a_type = qk.b_type = qk.c_type = qk.compute_type = ZETHUS_DTYPE_F32;
+        qk.lda = qk.ldb = static_cast<std::int64_t>(3 * c);
+        qk.ldc = area;
+        qk.alpha = 1.0 / std::sqrt(static_cast<double>(c));
+        if (Result<host::GemmRunReport> s = ctx_.gemm(qk, {qkv_b.value(), static_cast<std::uint64_t>(start) * 3 * c * 4},
+                                                      {qkv_b.value(), static_cast<std::uint64_t>(c) * 4}, {scores.value(), 0});
+            !s) {
+          return std::move(s).take_error();
+        }
+        zethus_op_desc sm = host::make_op_desc();
+        sm.kind = ZETHUS_OP_SOFTMAX_ROWS;
+        sm.dtype = ZETHUS_DTYPE_F32;
+        sm.rows = n;
+        sm.cols = area;
+        if (Status s = run_op(sm, {{scores.value(), 0}, {scores.value(), 0}}); !s.ok()) return std::move(s).take_error();
+        zethus_gemm_desc pv = host::make_gemm_desc();
+        pv.m = n;
+        pv.n = c;
+        pv.k = area;
+        pv.batch = 1;
+        pv.a_type = pv.b_type = pv.c_type = pv.compute_type = ZETHUS_DTYPE_F32;
+        pv.lda = area;
+        pv.ldb = static_cast<std::int64_t>(3 * c);
+        pv.ldc = c;
+        pv.alpha = 1.0;
+        if (Result<host::GemmRunReport> s = ctx_.gemm(pv, {scores.value(), 0}, {qkv_b.value(), static_cast<std::uint64_t>(2 * c) * 4},
+                                                      {attn_y.value(), static_cast<std::uint64_t>(start) * c * 4});
+            !s) {
+          return std::move(s).take_error();
+        }
+      }
+      Result<host::Buffer*> proj_out = use(b3, static_cast<std::uint64_t>(area) * c);
+      if (!proj_out) return std::move(proj_out).take_error();
+      if (Status s = run_conv(mid_attn->proj, *attn_y.value(), h, w, *proj_out.value(), false); !s.ok()) return std::move(s).take_error();
+      if (Status s = run_add(*r0.value(), *proj_out.value(), area, c, *r0.value()); !s.ok()) return std::move(s).take_error();
+    }
+    cur = run_resnet(*mid_res1, *r0.value(), h, w, b2);
+    if (!cur) return std::move(cur).take_error();
+
+    // norm_out -> SiLU (the reference encoder applies its nonlinearity after norm_out) ->
+    // conv_out (768 -> 128) -> quant_conv (128 -> 128): first 64 channels are the posterior
+    // mean, normalized by the decoder's latents_mean/std. At /16 the quant output is already
+    // the DiT's [gh, gw, 64] token layout - no patchify on this path.
+    const std::uint64_t area = static_cast<std::uint64_t>(h) * w;
+    if (static_cast<std::uint32_t>(area) != gh * gw) {
+      return make_error(Errc::Corrupt, "dit2d(Qwen21VaeEnc): the encoder did not land on the /16 grid");
+    }
+    Result<host::Buffer*> hn = use(b3, area * 768);
+    if (!hn) return std::move(hn).take_error();
+    if (Status s = run_norm(*norm_out, *cur.value(), static_cast<std::uint32_t>(area), 768, true, *hn.value()); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    Result<host::Buffer*> co_b = use(b4, area * 128);
+    if (!co_b) return std::move(co_b).take_error();
+    if (Status s = run_conv(*conv_out, *hn.value(), h, w, *co_b.value(), false); !s.ok()) return std::move(s).take_error();
+    Result<host::Buffer*> qc_b = use(b5, area * 128);
+    if (!qc_b) return std::move(qc_b).take_error();
+    if (Status s = run_conv(*quant_conv, *co_b.value(), h, w, *qc_b.value(), false); !s.ok()) return std::move(s).take_error();
+    if (Status s = ctx_.synchronize(); !s.ok()) return std::move(s).take_error();
+    std::vector<float> raw(static_cast<std::size_t>(area) * 128);
+    if (Status s = ctx_.download(*qc_b.value(), 0, std::as_writable_bytes(std::span<float>(raw))); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    std::vector<float> out(static_cast<std::size_t>(gh) * gw * 64);
+    for (std::uint64_t p = 0; p < area; ++p) {
+      for (std::size_t c = 0; c < 64; ++c) {
+        out[p * 64 + c] = (raw[p * 128 + c] - kQwen21Mean[c]) / kQwen21Std[c];
+      }
+    }
+    return out;
+  }
+
+ private:
+  Qwen21VaeEncoder(host::Context& ctx) : ctx_(ctx) {}
+
+  host::Context& ctx_;
+  std::optional<ConvDev> conv_in, conv_out, quant_conv;
+  std::vector<EncStageDev> stages;
+  std::optional<ResnetDev> mid_res0, mid_res1;
+  std::optional<AttentionDev> mid_attn;
+  std::optional<host::Buffer> norm_out;
+};
+
+struct QwenVaeEncoder::Impl {
+  Impl(host::Context& c) : ctx(c) {}
+  host::Context& ctx;
+  std::unique_ptr<Qwen21VaeEncoder> qwen21;
+};
+
+Result<QwenVaeEncoder> QwenVaeEncoder::create(host::Context& context, const SafetensorsFile& file) {
+  const TensorInfo* pq = file.index().find("post_quant_conv.weight");
+  if (pq == nullptr || pq->rank != 4 || pq->dims[0] != 64) {
+    return make_error(Errc::Unsupported, "dit2d(QwenVaeEnc): this checkpoint has no 64-channel Qwen21 VAE encoder");
+  }
+  Result<Qwen21VaeEncoder> enc = Qwen21VaeEncoder::create(context, file);
+  if (!enc) return std::move(enc).take_error();
+  std::unique_ptr<Impl> impl(new Impl(context));
+  impl->qwen21 = std::make_unique<Qwen21VaeEncoder>(std::move(enc).value());
+  return QwenVaeEncoder(std::move(impl));
+}
+
+QwenVaeEncoder::QwenVaeEncoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+QwenVaeEncoder::~QwenVaeEncoder() = default;
+QwenVaeEncoder::QwenVaeEncoder(QwenVaeEncoder&&) noexcept = default;
+QwenVaeEncoder& QwenVaeEncoder::operator=(QwenVaeEncoder&&) noexcept = default;
+
+Result<std::vector<float>> QwenVaeEncoder::encode(const std::vector<float>& rgb, std::uint32_t height, std::uint32_t width) const {
+  return impl_->qwen21->encode(rgb, height, width);
+}
+
+// ----------------------------------------------------------------------------- 16-channel encoder (Krea space)
+//
+// The Krea families read the Wan-shaped 16ch latent; their [tokens, 64] DiT tokens are that
+// latent with the 2x2 patch folded in (the decoder's unpatchify, inverted below). The Wan
+// encoder runs at /8 (three stride-2 stages); the DiT grid is /16, so the latent's own
+// [gh*2, gw*2] grid is patchified 2x2 into [gh*gw, 64].
+
+struct QwenVaeEncoder16::Impl {
+  explicit Impl(host::Context& c) : ctx(c) {}
+  host::Context& ctx;
+  std::shared_ptr<const SafetensorsFile> file;  // kept for lazy per-size encoder creation
+  std::optional<wan22::Wan22VaeEncoder> encoder;
+  std::uint32_t enc_h{0}, enc_w{0};
+};
+
+Result<QwenVaeEncoder16> QwenVaeEncoder16::create(host::Context& context, const SafetensorsFile& file) {
+  const TensorInfo* pq = file.index().find("post_quant_conv.weight");
+  if (pq == nullptr || pq->rank != 5 || pq->dims[0] != 16) {
+    return make_error(Errc::Unsupported, "dit2d(QwenVaeEnc16): this checkpoint has no 16-channel Qwen VAE encoder");
+  }
+  // Fail fast on a misshapen checkpoint (the loader names the first bad tensor), then keep the
+  // file for the lazy per-size Wan encoder (its shape is fixed at create).
+  Result<models::wan22::VaeEncoderWeights> weights = load_qwen_vae_encoder(file);
+  if (!weights) return std::move(weights).take_error();
+  std::unique_ptr<Impl> impl(new Impl(context));
+  impl->file = std::make_shared<SafetensorsFile>(file);
+  return QwenVaeEncoder16(std::move(impl));
+}
+
+QwenVaeEncoder16::QwenVaeEncoder16(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+QwenVaeEncoder16::~QwenVaeEncoder16() = default;
+QwenVaeEncoder16::QwenVaeEncoder16(QwenVaeEncoder16&&) noexcept = default;
+QwenVaeEncoder16& QwenVaeEncoder16::operator=(QwenVaeEncoder16&&) noexcept = default;
+
+Result<std::vector<float>> QwenVaeEncoder16::encode(const std::vector<float>& rgb, std::uint32_t height,
+                                                    std::uint32_t width) const {
+  if (height == 0 || width == 0 || height % 32 != 0 || width % 32 != 0) {
+    return make_error(Errc::InvalidArgument, "dit2d(QwenVaeEnc16): the image sides must be multiples of 32");
+  }
+  if (rgb.size() != static_cast<std::size_t>(height) * width * 3) {
+    return make_error(Errc::InvalidArgument, "dit2d(QwenVaeEnc16): the RGB planes do not match the size");
+  }
+  // The Wan encoder is shape-fixed at create; recreate when the job size changes (one encode
+  // per pipeline job, so this is at most once in practice).
+  Impl& im = *impl_;
+  if (!im.encoder || im.enc_h != height || im.enc_w != width) {
+    Result<models::wan22::VaeEncoderWeights> weights = load_qwen_vae_encoder(*im.file);
+    if (!weights) return std::move(weights).take_error();
+    const wan22::VaeShape shape{3, 1, static_cast<std::size_t>(height), static_cast<std::size_t>(width)};
+    Result<wan22::Wan22VaeEncoder> enc =
+        wan22::Wan22VaeEncoder::create(im.ctx, weights.value(), wan22::VaeConfig{}, shape, qwen_scale());
+    if (!enc) return std::move(enc).take_error();
+    im.encoder.emplace(std::move(enc).value());
+    im.enc_h = height;
+    im.enc_w = width;
+  }
+  wan22::VaeTensor in;
+  in.shape = {3, 1, static_cast<std::size_t>(height), static_cast<std::size_t>(width)};
+  in.values.resize(static_cast<std::size_t>(height) * width * 3);
+  for (std::size_t p = 0; p < static_cast<std::size_t>(height) * width; ++p) {
+    for (std::size_t c = 0; c < 3; ++c) {
+      in.values[c * static_cast<std::size_t>(height) * width + p] = rgb[p * 3 + c];
+    }
+  }
+  Result<wan22::VaeTensor> latent = im.encoder->encode(in);
+  if (!latent) return std::move(latent).take_error();
+  // latent: [32, 1, h/8, w/8] channels-first (posterior 32ch; first 16 = mean). Normalize by
+  // qwen_scale's (mean, std) then patchify 2x2 into the DiT's [gh*gw, 64], gh = h/16.
+  const wan22::VaeScale scale = qwen_scale();
+  const std::size_t lh = latent.value().shape.h, lw = latent.value().shape.w;
+  const std::size_t gh = lh / 2, gw = lw / 2;
+  std::vector<float> out(gh * gw * 64);
+  for (std::size_t y = 0; y < gh; ++y) {
+    for (std::size_t x = 0; x < gw; ++x) {
+      float* dst = out.data() + (y * gw + x) * 64;
+      for (std::size_t c = 0; c < 16; ++c) {
+        const float mean = scale.mean[c];
+        const float inv_std = scale.inverse_std[c];
+        for (std::size_t first = 0; first < 2; ++first) {
+          for (std::size_t second = 0; second < 2; ++second) {
+            const std::size_t sy = y * 2 + first, sx = x * 2 + second;
+            const float raw = latent.value().values[(c * lh + sy) * lw + sx];
+            dst[c * 4 + first * 2 + second] = (raw - mean) * inv_std;
+          }
+        }
+      }
+    }
+  }
+  return out;
 }
 
 }  // namespace zethus::core::dit2d

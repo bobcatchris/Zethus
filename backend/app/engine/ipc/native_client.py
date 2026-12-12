@@ -392,10 +392,23 @@ class ZethusCoreClient:
         minutes a generate job gets. The job's heartbeat keeps the websocket live meanwhile.
         """
         job_id = job.get("job_id") or messages.new_request_id()
+        # The attached picture rides the wire as a PayloadRef (inline bytes for a data URL,
+        # a path otherwise). The native enhancer is text-only today; forwarding it lets the
+        # core name the drop in its receipt (image_used false + note) instead of the picture
+        # vanishing here without a trace.
+        image_ref = None
+        image_value = job.get("image")
+        if isinstance(image_value, str) and image_value:
+            if image_value.startswith("data:"):
+                raw = _b64_to_bytes(image_value)
+                if raw:
+                    image_ref = {"inline_bytes": raw}
+            else:
+                image_ref = {"path": image_value}
         spec = {
             "prompt": str(job.get("prompt") or ""),
             "mode": str(job.get("mode") or "cinematic"),
-            "image": None,
+            "image": image_ref,
             "seed": int(job.get("seed") or 42),
             "family": str(job.get("family") or "qwen21_turbo"),
             "generation_kind": str(job.get("generation_kind") or "image"),

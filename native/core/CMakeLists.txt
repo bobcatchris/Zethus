@@ -146,9 +146,9 @@ target_include_directories(zethus_dit2d PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/incl
 target_link_libraries(zethus_dit2d PUBLIC zethus_h3 zethus_h3_vae_plan zethus_wan22_block zethus_models zethus_media zethus_runtime)
 zethus_target_defaults(zethus_dit2d)
 
-add_library(zethus_qwen9b STATIC src/qwen9b_text.cpp)
+add_library(zethus_qwen9b STATIC src/qwen9b_text.cpp src/qwen35_vision.cpp)
 target_include_directories(zethus_qwen9b PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(zethus_qwen9b PUBLIC zethus_backend_host zethus_formats zethus_tokenizers zethus_runtime)
+target_link_libraries(zethus_qwen9b PUBLIC zethus_backend_host zethus_formats zethus_tokenizers zethus_runtime zethus_media)
 zethus_target_defaults(zethus_qwen9b)
 
 add_library(zethus_qwen_vl STATIC src/qwen_vl.cpp)

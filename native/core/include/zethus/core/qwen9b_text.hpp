@@ -85,12 +85,31 @@ class Qwen9bEngine {
                                         const ProgressCallback& on_progress = {},
                                         const CancelFn& cancel = {});
 
+  // The same rewrite with the attached picture actually read: the image bytes are decoded,
+  // smart-resized, run through the native Qwen3.5 vision tower, and the merger rows are
+  // spliced into the prefill at the <|image_pad|> positions (the reference VL flow). Refuses
+  // by name when the vision checkpoint is absent - never silently text-only.
+  Result<EnhanceOutcome> enhance_prompt_with_image(std::string_view prompt,
+                                                   std::string_view mode,
+                                                   std::string_view family,
+                                                   std::string_view generation_kind,
+                                                   std::span<const std::uint8_t> image_bytes,
+                                                   std::int64_t seed = 42,
+                                                   const ProgressCallback& on_progress = {},
+                                                   const CancelFn& cancel = {});
+
   const Qwen9bConfig& config() const noexcept { return config_; }
 
   // The decoder's host state is exposed so the forward helpers in qwen9b_text.cpp can drive it.
   struct Impl;
 
  private:
+  // Shared rewrite body; image_feats (nullable) splice vision rows into the prefill.
+  Result<EnhanceOutcome> enhance_impl(std::string_view prompt, std::string_view mode, std::string_view family,
+                                      std::string_view generation_kind, const std::vector<float>* image_feats,
+                                      std::uint32_t image_tokens, std::int64_t seed,
+                                      const ProgressCallback& on_progress, const CancelFn& cancel);
+
   Qwen9bConfig config_;
   std::filesystem::path checkpoint_dir_;
   host::Context* context_{nullptr};

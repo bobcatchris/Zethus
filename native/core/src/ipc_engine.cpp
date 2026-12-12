@@ -1248,6 +1248,21 @@ std::string validate_dit2d_job(const GenerateSpec& spec, const models::Manifest*
       return strf("reference image %zu was provided but carries no path, inline bytes, or shared region", i);
     }
   }
+  // img2img (image_start, and the Krea reference first slot riding it): the strength is the
+  // fraction of the ladder to run, as on the PH3 route. Without a start image only 0
+  // (unset) or 1 (the full ladder) is defined; a partial strength with nothing to hold is
+  // refused here, before any model is read, not silently dropped after the encode.
+  if (spec.image_start) {
+    if (!std::isfinite(spec.denoising_strength) || spec.denoising_strength <= 0.0 || spec.denoising_strength > 1.0) {
+      return "img2img needs a denoising strength above 0 and at most 1 (the fraction of the ladder to run)";
+    }
+  } else if (!std::isfinite(spec.denoising_strength) ||
+             (spec.denoising_strength != 0.0 && std::fabs(spec.denoising_strength - 1.0) > 1e-9)) {
+    return "denoising_strength must be 0 (unset) or 1 on this route (a denoise below 1 needs a start image)";
+  }
+  if (spec.mask || spec.base_image || !spec.guide_frames.empty()) {
+    return "conditioning inputs (mask, base image, guides) are not defined by this route";
+  }
   return {};
 }
 
@@ -1883,7 +1898,36 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       publish(job->owner, std::move(p));
     };
 
-    auto enhance_res = qwen->enhance_prompt(spec.prompt, spec.mode, spec.family, spec.generation_kind, spec.seed, on_progress, cancel_fn);
+    // The attached picture (when the caller sent one): splice it into the prefill through the
+    // native vision tower. Bytes inline, or read from the payload's path - never dropped.
+    std::vector<std::uint8_t> image_bytes;
+    bool image_error = false;
+    std::string image_problem;
+    if (spec.image) {
+      if (spec.image->inline_bytes && !spec.image->inline_bytes->empty()) {
+        image_bytes = *spec.image->inline_bytes;
+      } else if (!spec.image->path.empty()) {
+        Result<std::vector<std::uint8_t>> loaded = read_binary_file(spec.image->path);
+        if (!loaded) {
+          image_error = true;
+          image_problem = loaded.error().message;
+        } else {
+          image_bytes = std::move(loaded).value();
+        }
+      } else {
+        image_error = true;
+        image_problem = "the attached picture carries no bytes or path";
+      }
+    }
+    Result<core::qwen9b::EnhanceOutcome> enhance_res = [&]() -> Result<core::qwen9b::EnhanceOutcome> {
+      if (image_error) return make_error(Errc::InvalidArgument, image_problem);
+      if (!image_bytes.empty()) {
+        return qwen->enhance_prompt_with_image(spec.prompt, spec.mode, spec.family, spec.generation_kind,
+                                               image_bytes, spec.seed, on_progress, cancel_fn);
+      }
+      return qwen->enhance_prompt(spec.prompt, spec.mode, spec.family, spec.generation_kind, spec.seed,
+                                  on_progress, cancel_fn);
+    }();
     host::op_profile_flush();  // the whole job now: load + every token's host<->device round trips
     // The engine is this job's whole weight - GBs on the card and the mapped checkpoint under it - and the text is
     // out. It and its context go before the reply is built and published, so release_slot's trim finds them gone
@@ -1912,6 +1956,11 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
     // read the upload as per-token cost.
     result_w.key("load_seconds").raw(json_number(load_s));
     result_w.key("tokens_generated").value(enhance_res->tokens_generated);
+    // The picture was read (the tower spliced its features into the prefill) whenever one was
+    // attached and the job completed: enhance_prompt_with_image refuses by name otherwise.
+    if (spec.image && !image_bytes.empty()) {
+      result_w.key("image_used").raw("true");
+    }
     result_w.key("execution_mode").value("native");
     result_w.key("engine").value("zethus-core");
     result_w.end_object();
@@ -4546,12 +4595,13 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   if (const auto tf = component_file("transformer")) files.transformer = *tf;
   if (const auto te = component_file("text_encoder")) files.text_encoder = *te;
   if (const auto va = component_file("vae")) files.vae = *va;
+  // The two latent spaces differ by family: qwen21_* decode through the 64-channel
+  // Qwen-Image-2.1 VAE; the Krea families decode through the 16-channel Wan-shaped VAE
+  // (their DiT latents are the 16ch space patchified to 64). Keep the split.
   if (files.vae.empty() && std::string_view(fam_spec->id).starts_with("qwen21")) {
     files.vae = config_.checkpoint_root / "qwen_2_1" / "qwen_image_21_vae.safetensors";
   }
   if (files.vae.empty()) files.vae = config_.checkpoint_root / "qwen_2_1" / "qwen_vae.safetensors";
-  // All six DiT families share the Qwen-Image 2.1 VAE. The manifests have no 'vae' component, so
-  // set the known path here: a real file the native pipeline needs, never a fabricated image.
   files.plugin_dir = config_.plugin_dir;
   files.backend = config_.backend;
   files.checkpoint_root = config_.checkpoint_root;
@@ -4573,6 +4623,67 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
     const std::vector<std::uint8_t>& bytes = *spec.text_token_ids->inline_bytes;
     pjob.token_ids.resize(bytes.size() / 4);
     if (!pjob.token_ids.empty()) std::memcpy(pjob.token_ids.data(), bytes.data(), pjob.token_ids.size() * 4);
+  }
+  // img2img: the start image (image_start, or the first Krea reference slot riding it -
+  // first_frame_pixels when the gateway prepared pixels, else the raw picture) is decoded
+  // and resized to the job's own sides here, as [3, height, width] float planes in [0, 1]
+  // for the pipeline's in-core VAE encoder. Same decode as the PH3 route.
+  pjob.denoise = static_cast<float>(spec.denoising_strength > 0.0 && spec.denoising_strength <= 1.0 ? spec.denoising_strength : 1.0);
+  {
+    std::optional<PayloadRef> start_ref;
+    if (spec.image_start) start_ref = spec.image_start;
+    else if (!spec.image_refs.empty()) start_ref = spec.image_refs.front();
+    if (start_ref && spec.first_frame_pixels) start_ref = spec.first_frame_pixels;
+    if (start_ref) {
+      std::vector<std::uint8_t> bytes_buf;
+      std::span<const std::uint8_t> raw;
+      if (start_ref->inline_bytes.has_value() && !start_ref->inline_bytes->empty()) {
+        raw = *start_ref->inline_bytes;
+      } else if (!start_ref->path.empty()) {
+        std::filesystem::path image_path(start_ref->path);
+        const std::string& named = start_ref->path;
+        if (named.rfind("/outputs/", 0) == 0) {
+          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("/outputs/").size()));
+        } else if (named.rfind("outputs/", 0) == 0) {
+          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("outputs/").size()));
+        }
+        auto read = read_file_bytes(image_path);
+        if (!read) {
+          fail("the start image could not be read: " + read.error().message);
+          return;
+        }
+        bytes_buf = std::move(read).value();
+        raw = bytes_buf;
+      } else {
+        fail("the start image carries neither bytes nor a path");
+        return;
+      }
+      auto decoded = media::decode_image_bytes(raw, /*keep_alpha=*/false);
+      if (!decoded) {
+        fail("the start image could not be decoded: " + decoded.error().message);
+        return;
+      }
+      media::RgbaImage start_img = std::move(decoded).value().image;
+      if (start_img.width != static_cast<int>(spec.width) || start_img.height != static_cast<int>(spec.height)) {
+        auto resized = media::resize_rgba_pil_bicubic(start_img, static_cast<int>(spec.width), static_cast<int>(spec.height));
+        if (!resized) {
+          fail("the start image could not be resized: " + resized.error().message);
+          return;
+        }
+        start_img = std::move(resized).value();
+      }
+      pjob.start_rgb.resize(static_cast<std::size_t>(3) * spec.width * spec.height);
+      const std::size_t plane = static_cast<std::size_t>(spec.width) * spec.height;
+      for (std::uint32_t y = 0; y < spec.height; ++y) {
+        for (std::uint32_t x = 0; x < spec.width; ++x) {
+          const std::size_t src = (static_cast<std::size_t>(y) * spec.width + x) * 4;
+          for (int c = 0; c < 3; ++c) {
+            pjob.start_rgb[static_cast<std::size_t>(c) * plane + static_cast<std::size_t>(y) * spec.width + x] =
+                static_cast<float>(start_img.pixels[src + static_cast<std::size_t>(c)]) / 255.0F;
+          }
+        }
+      }
+    }
   }
   pjob.output_file = config_.output_dir / "images" / (job->id + ".png");
 

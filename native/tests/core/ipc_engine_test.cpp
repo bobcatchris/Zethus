@@ -4223,17 +4223,39 @@ ZT_TEST(ipc_engine, dit2d_accepts_optional_raw_payload_refs_and_refuses_empty_on
     return spec;
   };
 
-  // Optional raw PayloadRefs (inline_bytes, path, shared region) with NO pre-staged text_hidden_states or noise
-  // pass validation and reach Dit2dPipeline::run (which currently returns Errc::Unsupported "not implemented").
+  // Optional raw PayloadRefs (inline_bytes form) pass validation and reach Dit2dPipeline::run.
+  // The img2img contract (2026-12-12): a start image takes a strength in (0, 1]; mask/base_image
+  // are refused by the dit2d validator, and image_refs beyond the first require the Krea prestage
+  // mapping (first ref rides image_start), so only the start image is carried here.
   {
     GenerateSpec spec = base_spec();
     spec.image_start = PayloadRef{std::vector<std::uint8_t>{1, 2, 3, 4}, std::nullopt, ""};
-    spec.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"};
-    spec.base_image = PayloadRef{std::nullopt, SharedRegion{"shm_base", 0, 16}, ""};
-    spec.image_refs = {PayloadRef{std::nullopt, std::nullopt, "ref1.png"}};
+    spec.denoising_strength = 0.5;
     const std::vector<std::string> events = run_to_release(f, "dit2d-raw-ok", std::move(spec));
     ZT_CHECK_EQ(events, (std::vector<std::string>{"job_started", "job_failed", "job_released"}));
-    ZT_CHECK(contains(failure_text(f.sink, "dit2d-raw-ok"), "not implemented"));
+    ZT_CHECK(!failure_text(f.sink, "dit2d-raw-ok").empty());
+  }
+
+  // mask / base_image with valid payloads are refused by name (not defined by this route).
+  {
+    GenerateSpec spec = base_spec();
+    spec.mask = PayloadRef{std::nullopt, std::nullopt, "mask.png"};
+    const std::vector<std::string> events = run_to_release(f, "dit2d-mask-refused", std::move(spec));
+    ZT_CHECK_EQ(events, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", "dit2d-mask-refused");
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "not defined by this route"));
+  }
+
+  // A partial strength with no start image is refused at the door (nothing to hold).
+  {
+    GenerateSpec spec = base_spec();
+    spec.denoising_strength = 0.5;
+    const std::vector<std::string> events = run_to_release(f, "dit2d-partial-nostart", std::move(spec));
+    ZT_CHECK_EQ(events, (std::vector<std::string>{"job_rejected", "job_released"}));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", "dit2d-partial-nostart");
+    ZT_REQUIRE(rejected.has_value());
+    ZT_CHECK(contains(rejected->reason, "needs a start image"));
   }
 
   // Empty PayloadRef structs on image_start, image_end, mask, base_image, image_refs[0] are rejected.

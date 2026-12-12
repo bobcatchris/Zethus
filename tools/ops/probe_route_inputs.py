@@ -278,8 +278,8 @@ check(decide("h3_fl2va", {"image_b64": B64, "image_end_b64": B64}).mode in ("hyb
 check(decide("h3_fl2va", {"camera_motion": "pan_left"}).mode in ("hybrid", "native"),
       "C: an H3 job with a camera move keeps the native route (prompt-folded move)")
 check(decide("ltx25_distilled", {"loras": [{"id": "a", "weight": 1}]}).mode in ("hybrid", "native")
-      and decide("ltx25_uncensored", {"loras": [{"id": "a", "weight": 1}]}).mode == "legacy",
-      "C: LoRAs stay native on the distilled route (adapters ported) and go to the worker on the uncensored one")
+      and decide("ltx25_uncensored", {"loras": [{"id": "a", "weight": 1}]}).mode in ("hybrid", "native"),
+      "C: LoRAs stay native on both LTX routes (6263580e4 ported uncensored binding; the pre-0162 expectation that it routes legacy is retired)")
 plain = {"prompt": "p", "resolution": "832x512", "frames": 121, "cfg": 1.0, "denoising_strength": 1.0, "camera_motion": "static", "format": "h264"}
 check(decide("ltx25_distilled", plain).mode in ("hybrid", "native") and decide("ltx25_distilled", plain).reason == decide("ltx25_distilled", None).reason,
       "C: a Studio text-to-video request (cfg 1.0, denoising 1.0, static camera, h264) is decided exactly as before")
@@ -336,7 +336,7 @@ check(no_order in ("hybrid", "native"), "G: MUTANT: teacache out of the refusal 
 
 # -- F mutants -------------------------------------------------------------------------------------------------
 original_refused = routing._refused_input
-routing._refused_input = lambda entry, inputs: None
+routing._refused_input = lambda entry, inputs, first_frame=False, last_frame=False: None
 gate_removed = matrix("gate removed")
 routing._refused_input = original_refused
 check(bool(gate_removed), "F: MUTANT: the gate removed, the matrix reads red", f"{len(gate_removed)} cases; first: {gate_removed[0][:80] if gate_removed else ''}")

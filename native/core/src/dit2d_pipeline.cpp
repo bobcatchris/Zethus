@@ -216,6 +216,62 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 #endif
 
+  // ---- img2img pre-stage: the start image is encoded with the in-core Qwen VAE encoder (its buffers die with
+  // this scope, before the transformer maps). The ladder is cut to the denoise fraction below and the initial
+  // latent mixes the image's own latent with that much noise: x = sigma_k * noise + (1 - sigma_k) * latent
+  // (the flow interpolation this route's Euler update assumes), exactly as the PH3 route does it.
+  std::vector<float> start_latent;
+  std::uint32_t img2img_start_step = 0;
+  if (!job.start_rgb.empty()) {
+    const std::size_t wanted = static_cast<std::size_t>(3) * plan_res->width * plan_res->height;
+    if (job.start_rgb.size() != wanted) {
+      return make_error(Errc::InvalidArgument,
+                        strf("dit2d: the start image must be [3, %u, %u] float planes (got %zu values)",
+                             plan_res->width, plan_res->height, job.start_rgb.size()));
+    }
+    if (!(job.denoise > 0.0F) || job.denoise > 1.0F) {
+      return make_error(Errc::InvalidArgument, "dit2d: denoise must be a number above 0 and at most 1");
+    }
+    if (plan_res->width % 32 != 0 || plan_res->height % 32 != 0) {
+      return make_error(Errc::InvalidArgument, "dit2d: img2img needs both sides to be multiples of 32 (the VAE patch grid)");
+    }
+    emit_phase("vae_encode");
+    Result<SafetensorsFile> vae_enc_file = SafetensorsFile::open(files_.vae);
+    if (!vae_enc_file) return std::move(vae_enc_file).take_error();
+    // the encoder takes rgb in [-1, 1], interleaved [height, width, 3]; the job's planes are [3, height, width]
+    std::vector<float> rgb_pm1(job.start_rgb.size());
+    const std::size_t plane_size = static_cast<std::size_t>(plan_res->width) * plan_res->height;
+    for (std::uint32_t y = 0; y < plan_res->height; ++y) {
+      for (std::uint32_t x = 0; x < plan_res->width; ++x) {
+        for (std::uint32_t c = 0; c < 3; ++c) {
+          rgb_pm1[(static_cast<std::size_t>(y) * plan_res->width + x) * 3 + c] =
+              job.start_rgb[static_cast<std::size_t>(c) * plane_size + static_cast<std::size_t>(y) * plan_res->width + x] * 2.0F - 1.0F;
+        }
+      }
+    }
+    // Each family encodes in its own latent space: qwen21_* through the 64-channel encoder,
+    // the Krea families through the 16-channel Wan-shaped one (their decoder's space).
+    Result<std::vector<float>> encoded = [&]() -> Result<std::vector<float>> {
+      if (krea) {
+        Result<QwenVaeEncoder16> enc16 = QwenVaeEncoder16::create(ctx.value(), vae_enc_file.value());
+        if (!enc16) return std::move(enc16).take_error();
+        return enc16.value().encode(rgb_pm1, plan_res->height, plan_res->width);
+      }
+      Result<QwenVaeEncoder> enc64 = QwenVaeEncoder::create(ctx.value(), vae_enc_file.value());
+      if (!enc64) return std::move(enc64).take_error();
+      return enc64.value().encode(rgb_pm1, plan_res->height, plan_res->width);
+    }();
+    if (!encoded) return std::move(encoded).take_error();
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during start-image encode");
+    start_latent = std::move(encoded).value();
+    if (start_latent.size() != tokens * 64) {
+      return make_error(Errc::Corrupt, "dit2d: the start image encoded to the wrong latent size");
+    }
+#if defined(_WIN32)
+    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+#endif
+  }
+
   // ---- stage 2: denoise. The transformer mapping, the adapters and the DiT live from here to the release after the
   // ladder. The DiT streams one block at a time and reads the mapping and the adapters through raw pointers, so it
   // is the first to go.
@@ -271,8 +327,17 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   const std::vector<double> sigmas = ladder_for(spec_.id, plan_res->steps, tokens);
   if (sigmas.size() < 2) return make_error(Errc::Corrupt, "dit2d: the family's sigma ladder is empty");
   const std::uint32_t total_steps = static_cast<std::uint32_t>(sigmas.size() - 1);
+  if (!start_latent.empty()) {
+    img2img_start_step = static_cast<std::uint32_t>(
+        std::lround((1.0F - job.denoise) * static_cast<double>(total_steps)));
+    if (img2img_start_step >= total_steps) img2img_start_step = total_steps - 1u;
+    const float sigma_start = static_cast<float>(sigmas[img2img_start_step]);
+    for (std::size_t i = 0; i < latent.value().size(); ++i) {
+      latent.value()[i] = sigma_start * latent.value()[i] + (1.0F - sigma_start) * start_latent[i];
+    }
+  }
   emit_phase("denoise");
-  for (std::size_t step = 0; step + 1 < sigmas.size(); ++step) {
+  for (std::size_t step = img2img_start_step; step + 1 < sigmas.size(); ++step) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
     const auto step_begun = std::chrono::steady_clock::now();
     const double t = sigmas[step];
@@ -365,7 +430,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   PipelineOutcome outcome;
   outcome.served_width = plan_res->width;
   outcome.served_height = plan_res->height;
-  outcome.steps_executed = total_steps;
+  outcome.steps_executed = total_steps - img2img_start_step;
   outcome.blocks_resident = resident_blocks;
   outcome.resident_weight_bytes = resident_weight_bytes;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();

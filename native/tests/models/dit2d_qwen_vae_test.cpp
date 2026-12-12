@@ -132,6 +132,84 @@ ZT_TEST(dit2d_qwen_vae, vertical_latent_stripes_stay_vertical_after_unpatchify) 
   ZT_CHECK(horiz_grad > vert_grad * 4.0);
 }
 
+ZT_TEST(dit2d_qwen_vae, qwen21_encoder_rejects_nonmultiple_and_wrong_size) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21Vae);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<QwenVaeEncoder> encoder = QwenVaeEncoder::create(ctx, file.value());
+  ZT_REQUIRE_OK(encoder);
+  // 16x16 is not a multiple of 32: the patch grid needs it (the old Wan-16 path takes it).
+  std::vector<float> small(16 * 16 * 3, 0.0F);
+  Result<std::vector<float>> bad = encoder.value().encode(small, 16, 16);
+  ZT_CHECK(!bad);
+  std::vector<float> wrong(32 * 32 * 3 - 1, 0.0F);
+  Result<std::vector<float>> bad2 = encoder.value().encode(wrong, 32, 32);
+  ZT_CHECK(!bad2);
+}
+
+// RED-light for the reference-conditioning fix: encode a smooth vertical gradient at 32x32 and
+// decode it back through the native decoder. A correct encoder/decoder pair reproduces the
+// gradient (bright right edge, dark left edge, near-constant down each column); the wrong
+// input patchify scrambles it. Reference: PyTorch AutoencoderKLQwenImage21 encode->decode arm.
+ZT_TEST(dit2d_qwen_vae, qwen21_encode_then_decode_reproduces_a_vertical_gradient) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21Vae);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<QwenVaeEncoder> encoder = QwenVaeEncoder::create(ctx, file.value());
+  ZT_REQUIRE_OK(encoder);
+  constexpr std::uint32_t kSide = 32;
+  std::vector<float> rgb(static_cast<std::size_t>(kSide) * kSide * 3);
+  for (std::uint32_t y = 0; y < kSide; ++y) {
+    for (std::uint32_t x = 0; x < kSide; ++x) {
+      const float v = static_cast<float>(x) / static_cast<float>(kSide - 1) * 2.0F - 1.0F;
+      for (std::size_t c = 0; c < 3; ++c) {
+        rgb[(static_cast<std::size_t>(y) * kSide + x) * 3 + c] = v;
+      }
+    }
+  }
+  Result<std::vector<float>> latent = encoder.value().encode(rgb, kSide, kSide);
+  ZT_REQUIRE_OK(latent);
+  ZT_CHECK_EQ(latent.value().size(), std::size_t(2 * 2 * 64));
+  bool finite = true;
+  for (const float v : latent.value()) {
+    if (!std::isfinite(v)) finite = false;
+  }
+  ZT_CHECK(finite);
+
+  Result<QwenVaeDecoder> decoder = QwenVaeDecoder::create(ctx, file.value(), /*grid_h=*/2, /*grid_w=*/2);
+  ZT_REQUIRE_OK(decoder);
+  Result<wan22::VaeTensor> out = decoder.value().decode(latent.value());
+  ZT_REQUIRE_OK(out);
+  ZT_REQUIRE_EQ(out.value().shape.h, std::size_t(32));
+  ZT_REQUIRE_EQ(out.value().shape.w, std::size_t(32));
+  const std::size_t W = out.value().shape.w, H = out.value().shape.h;
+  double left = 0.0, right = 0.0, grad_x = 0.0, grad_y = 0.0;
+  std::size_t n_left = 0, n_right = 0;
+  for (std::size_t c = 0; c < 3; ++c) {
+    const float* plane = out.value().values.data() + c * H * W;
+    for (std::size_t y = 2; y + 2 < H; ++y) {
+      for (std::size_t x = 2; x + 2 < W; ++x) {
+        grad_x += std::fabs(static_cast<double>(plane[y * W + x + 1] - plane[y * W + x]));
+        grad_y += std::fabs(static_cast<double>(plane[(y + 1) * W + x] - plane[y * W + x]));
+      }
+      left += plane[y * W + 1];
+      right += plane[y * W + (W - 2)];
+      ++n_left;
+      ++n_right;
+    }
+  }
+  left /= static_cast<double>(n_left);
+  right /= static_cast<double>(n_right);
+  // The gradient runs left(-1) to right(+1): mostly horizontal variation, and the right edge
+  // is brighter than the left by a wide margin. A transposed patchify fails both.
+  ZT_CHECK(grad_x > grad_y * 3.0);
+  ZT_CHECK(right - left > 0.8);
+  ZT_CHECK(right > 0.3);
+  ZT_CHECK(left < -0.3);
+}
+
 ZT_TEST(dit2d_qwen_vae, decodes_qwen21_64_channel_vae_matching_reference) {
   const MockDevice device;
   Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21Vae);
@@ -161,4 +239,65 @@ ZT_TEST(dit2d_qwen_vae, decodes_qwen21_64_channel_vae_matching_reference) {
     ZT_CHECK(std::fabs(out.value().values[1 * kPixels + pts[i]] - want_g[i]) < 5e-4F);
     ZT_CHECK(std::fabs(out.value().values[2 * kPixels + pts[i]] - want_b[i]) < 5e-4F);
   }
+}
+
+// The Krea families' 16-channel space: encode a vertical gradient through the Wan-shaped
+// encoder and decode it back through the 16ch decoder path. A wrong stage map, patchify or
+// normalization scrambles it (the live Krea img2img failure this pins).
+ZT_TEST(dit2d_qwen_vae, qwen16_encode_then_decode_reproduces_a_vertical_gradient) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwenVae);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<QwenVaeEncoder16> encoder = QwenVaeEncoder16::create(ctx, file.value());
+  ZT_REQUIRE_OK(encoder);
+  constexpr std::uint32_t kSide = 64;
+  std::vector<float> rgb(static_cast<std::size_t>(kSide) * kSide * 3);
+  for (std::uint32_t y = 0; y < kSide; ++y) {
+    for (std::uint32_t x = 0; x < kSide; ++x) {
+      const float v = static_cast<float>(x) / static_cast<float>(kSide - 1) * 2.0F - 1.0F;
+      for (std::size_t c = 0; c < 3; ++c) {
+        rgb[(static_cast<std::size_t>(y) * kSide + x) * 3 + c] = v;
+      }
+    }
+  }
+  Result<std::vector<float>> latent = encoder.value().encode(rgb, kSide, kSide);
+  ZT_REQUIRE_OK(latent);
+  ZT_CHECK_EQ(latent.value().size(), std::size_t(4 * 4 * 64));
+  bool finite = true;
+  for (const float v : latent.value()) {
+    if (!std::isfinite(v)) finite = false;
+  }
+  ZT_CHECK(finite);
+
+  Result<QwenVaeDecoder> decoder = QwenVaeDecoder::create(ctx, file.value(), /*grid_h=*/4, /*grid_w=*/4);
+  ZT_REQUIRE_OK(decoder);
+  Result<wan22::VaeTensor> out = decoder.value().decode(latent.value());
+  ZT_REQUIRE_OK(out);
+  ZT_REQUIRE_EQ(out.value().shape.h, std::size_t(64));
+  ZT_REQUIRE_EQ(out.value().shape.w, std::size_t(64));
+  const std::size_t W = out.value().shape.w, H = out.value().shape.h;
+  double left = 0.0, right = 0.0, grad_x = 0.0, grad_y = 0.0;
+  std::size_t n = 0;
+  for (std::size_t c = 0; c < 3; ++c) {
+    const float* plane = out.value().values.data() + c * H * W;
+    for (std::size_t y = 2; y + 2 < H; ++y) {
+      for (std::size_t x = 2; x + 2 < W; ++x) {
+        grad_x += std::fabs(static_cast<double>(plane[y * W + x + 1] - plane[y * W + x]));
+        grad_y += std::fabs(static_cast<double>(plane[(y + 1) * W + x] - plane[y * W + x]));
+      }
+      left += plane[y * W + 1];
+      right += plane[y * W + (W - 2)];
+      ++n;
+    }
+  }
+  left /= static_cast<double>(n);
+  right /= static_cast<double>(n);
+  // The 16ch VAE compresses x8 (64px -> 8px latent), so the roundtrip is noisier than the
+  // 64ch path's: orientation is pinned by the level checks below (a transpose inverts them),
+  // and the gradient ratio only needs to dominate, not triple.
+  ZT_CHECK(grad_x > grad_y * 1.8);
+  ZT_CHECK(right - left > 0.8);
+  ZT_CHECK(right > 0.3);
+  ZT_CHECK(left < -0.3);
 }

@@ -17,8 +17,11 @@
 #include <random>
 #include <sstream>
 
+#include "zethus/core/qwen35_vision.hpp"
 #include "zethus/formats/gguf.hpp"
 #include "zethus/formats/json.hpp"
+#include "zethus/media/geometry.hpp"
+#include "zethus/media/image.hpp"
 #include "zethus/runtime/strutil.hpp"
 #include "zethus/tokenizers/tokenizer.hpp"
 
@@ -1169,8 +1172,22 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
 }  // namespace
 
 // One decoding step: embed `token`, run all 32 hybrid layers, return the next-token logits.
+// One decoder step from a precomputed embedding row (the vision splice feeds the tower's
+// merger rows here; ordinary tokens come through forward_token's lookup).
+Result<std::vector<float>> forward_embed(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
+                                         std::span<const float> embed_row, const CancelFn& cancel);
 Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
                                          std::int64_t token, const CancelFn& cancel) {
+  auto& file = *impl.gguf_file;
+  const GgufTensorInfo* emb_t = file.index().find("token_embd.weight");
+  if (emb_t == nullptr) return make_error(Errc::Corrupt, "qwen9b: token_embd.weight missing");
+  auto emb = gguf_embedding_row(file, *emb_t, static_cast<std::uint32_t>(token), cfg.hidden_size);
+  if (!emb) return std::move(emb).take_error();
+  return forward_embed(impl, cfg, emb.value(), cancel);
+}
+
+Result<std::vector<float>> forward_embed(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
+                                         std::span<const float> embed_row, const CancelFn& cancel) {
   // Z-845 item 5, the oracle seam: when the caller pins the 1-based prefill position, dump the
   // pre-norm hidden, the post-final-norm hidden (the exact tensor the lm head multiplies) and
   // the logits, so the native prefill can be compared against the real Python engine's capture
@@ -1197,10 +1214,10 @@ Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bC
   auto norm_in = gguf_vector(file, "input_layernorm.weight");     // placeholder, per layer below
   (void)norm_in;
 
-  std::vector<float> x(cfg.hidden_size), xn(cfg.hidden_size), tmp(cfg.hidden_size);
-  auto emb = gguf_embedding_row(file, *W("token_embd.weight"), static_cast<std::uint32_t>(token), cfg.hidden_size);
-  if (!emb) return std::move(emb).take_error();
-  x = std::move(emb).value();
+  if (embed_row.size() != cfg.hidden_size) {
+    return make_error(Errc::InvalidArgument, "qwen9b: spliced embedding row has the wrong width");
+  }
+  std::vector<float> x(embed_row.begin(), embed_row.end()), xn(cfg.hidden_size), tmp(cfg.hidden_size);
   if (dump_prefill) {
     std::FILE* f = std::fopen("Temp/q9b_prefill_embed.bin", "wb");
     if (f != nullptr) { std::fwrite(x.data(), sizeof(float), x.size(), f); std::fclose(f); }
@@ -1675,13 +1692,13 @@ std::size_t nucleus_pick(std::span<const float> logits, float temp, float top_p,
 }
 }  // namespace detail
 
-Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
-                                                   std::string_view mode,
-                                                   std::string_view family,
-                                                   std::string_view generation_kind,
-                                                   std::int64_t seed,
-                                                   const ProgressCallback& on_progress,
-                                                   const CancelFn& cancel) {
+// The shared rewrite body. `image_feats` (when set) are the vision tower's merger rows
+// [image_tokens, hidden]; they replace the embedding rows at the <|image_pad|> positions.
+Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::string_view mode,
+                                                  std::string_view family, std::string_view generation_kind,
+                                                  const std::vector<float>* image_feats,
+                                                  std::uint32_t image_tokens, std::int64_t seed,
+                                                  const ProgressCallback& on_progress, const CancelFn& cancel) {
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
   }
@@ -1691,7 +1708,15 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   }
 
   const auto start = std::chrono::steady_clock::now();
-  const std::string instructions = format_instructions(family, generation_kind);
+  const bool has_image = image_feats != nullptr;
+  std::string instructions = format_instructions(family, generation_kind, false, has_image);
+  if (has_image) {
+    // The picture rides the user turn as spliced embeddings; say so in the system text, as
+    // the reference's image-aware instruction variants do (image is the source of truth).
+    instructions += "\n\nYou also receive the attached picture. Treat what is visible in it as the "
+                    "source of truth for identity, subjects, framing, lighting and style; follow the "
+                    "user's text for what to change or add.";
+  }
 
   // The three H3 still-image families think privately (a live <think> block the decode strips);
   // every other family runs with the empty think block, like the reference's thinking=False path.
@@ -1708,6 +1733,7 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   // from disk (one id per line), bypassing the chat template, so the native decoder runs the
   // identical tokens the real Python engine ran for Temp/prompt_enhancer_oracle.npz.
   std::vector<std::int64_t> prefill_ids;
+  std::vector<std::span<const float>> pinned_rows;  // per-position embedding overrides (vision)
   if (const char* raw_path = std::getenv("ZETHUS_QWEN9B_RAW_IDS")) {
     std::FILE* rf = std::fopen(raw_path, "r");
     if (rf == nullptr) {
@@ -1719,6 +1745,37 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
     if (prefill_ids.empty()) {
       return make_error(Errc::InvalidArgument, "qwen9b: ZETHUS_QWEN9B_RAW_IDS has no ids");
     }
+  } else if (has_image) {
+    // Segment-wise tokenization so the special tokens stay atomic: head, vision bounds,
+    // image_pad x N, user text, tail. pinned_rows aligns with prefill_ids (empty span = the
+    // token's own embedding row).
+    if (image_feats->size() != static_cast<std::size_t>(image_tokens) * config_.hidden_size) {
+      return make_error(Errc::InvalidArgument, "qwen9b: vision features do not match the token count");
+    }
+    auto push_ids = [&](std::span<const std::int64_t> ids) {
+      for (const std::int64_t id : ids) {
+        prefill_ids.push_back(id);
+        pinned_rows.emplace_back();
+      }
+    };
+    auto enc_head = impl_->tokenizer->encode(
+        "<|im_start|>system\n" + instructions + "<|im_end|>\n<|im_start|>user\n", true);
+    if (!enc_head) return std::move(enc_head).take_error();
+    push_ids(enc_head.value().ids);
+    constexpr std::int64_t kVisionStart = 248053, kVisionEnd = 248054, kImagePad = 248056;
+    push_ids(std::span<const std::int64_t>(&kVisionStart, 1));
+    for (std::uint32_t i = 0; i < image_tokens; ++i) {
+      prefill_ids.push_back(kImagePad);
+      pinned_rows.emplace_back(image_feats->data() + static_cast<std::size_t>(i) * config_.hidden_size,
+                                config_.hidden_size);
+    }
+    push_ids(std::span<const std::int64_t>(&kVisionEnd, 1));
+    auto enc_user = impl_->tokenizer->encode(std::string(prompt), true);
+    if (!enc_user) return std::move(enc_user).take_error();
+    push_ids(enc_user.value().ids);
+    auto enc_tail = impl_->tokenizer->encode("<|im_end|>\n" + assistant_open, true);
+    if (!enc_tail) return std::move(enc_tail).take_error();
+    push_ids(enc_tail.value().ids);
   } else {
     auto enc = impl_->tokenizer->encode(full_prompt, true);
     if (!enc) return std::move(enc).take_error();
@@ -1789,13 +1846,37 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
     }
   }
   if (on_progress) on_progress(0, max_new_tokens, "prefill");
+  // Vision splice: build the full prefill embedding rows once when a picture rides, so both
+  // paths below consume the same rows (image positions carry the tower's merger output).
+  std::vector<float> pinned_all;
+  if (has_image) {
+    auto rows = q9b_embed_rows(*impl_, prefill_ids, config_.hidden_size);
+    if (!rows) return std::move(rows).take_error();
+    pinned_all = std::move(rows).value();
+    for (std::size_t i = 0; i < prefill_ids.size(); ++i) {
+      if (!pinned_rows[i].empty()) {
+        std::copy(pinned_rows[i].begin(), pinned_rows[i].end(),
+                  pinned_all.begin() + static_cast<std::ptrdiff_t>(i * config_.hidden_size));
+      }
+    }
+    // The device-stage KV arenas are fixed-size; an image can push the prefill past them.
+    if (prefill_ids.size() + 64 > kDevCap) dev_stage = false;
+  }
   if (dev_stage) {
     for (std::size_t i = 0; i < prefill_ids.size();) {
       if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
       const std::size_t n = std::min<std::size_t>(kDevTmax, prefill_ids.size() - i);
-      auto rows = q9b_embed_rows(*impl_, {prefill_ids.data() + i, n}, config_.hidden_size);
-      if (!rows) return std::move(rows).take_error();
-      auto step = q9b_dev_step(*impl_, config_, rows.value(), static_cast<std::uint32_t>(n), cancel);
+      std::span<const float> chunk;
+      std::vector<float> owned;
+      if (has_image) {
+        chunk = {pinned_all.data() + i * config_.hidden_size, n * config_.hidden_size};
+      } else {
+        auto rows = q9b_embed_rows(*impl_, {prefill_ids.data() + i, n}, config_.hidden_size);
+        if (!rows) return std::move(rows).take_error();
+        owned = std::move(rows).value();
+        chunk = owned;
+      }
+      auto step = q9b_dev_step(*impl_, config_, chunk, static_cast<std::uint32_t>(n), cancel);
       if (!step) return std::move(step).take_error();
       logits = std::move(step).value();
       i += n;
@@ -1803,7 +1884,10 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   } else {
     for (std::size_t i = 0; i < prefill_ids.size(); ++i) {
       if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
-      auto step = forward_token(*impl_, config_, prefill_ids[i], cancel);
+      const bool pinned = i < pinned_rows.size() && !pinned_rows[i].empty();
+      Result<std::vector<float>> step = pinned
+          ? forward_embed(*impl_, config_, pinned_rows[i], cancel)
+          : forward_token(*impl_, config_, prefill_ids[i], cancel);
       if (!step) return std::move(step).take_error();
       logits = std::move(step).value();
     }
@@ -1877,6 +1961,78 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt,
   outcome.duration_seconds = elapsed;
   outcome.tokens_generated = static_cast<std::uint32_t>(generated.size());
   return outcome;
+}
+
+Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt, std::string_view mode,
+                                                   std::string_view family, std::string_view generation_kind,
+                                                   std::int64_t seed, const ProgressCallback& on_progress,
+                                                   const CancelFn& cancel) {
+  return enhance_impl(prompt, mode, family, generation_kind, nullptr, 0, seed, on_progress, cancel);
+}
+
+Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt_with_image(std::string_view prompt, std::string_view mode,
+                                                              std::string_view family,
+                                                              std::string_view generation_kind,
+                                                              std::span<const std::uint8_t> image_bytes,
+                                                              std::int64_t seed,
+                                                              const ProgressCallback& on_progress,
+                                                              const CancelFn& cancel) {
+  if (cancel && cancel()) {
+    return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+  }
+  if (!impl_ || !impl_->has_weights || !impl_->tokenizer) {
+    return make_error(Errc::Unsupported, "qwen9b: native prompt enhancement is not implemented");
+  }
+  if (image_bytes.empty()) {
+    return make_error(Errc::InvalidArgument, "qwen9b: the attached picture carries no bytes");
+  }
+  if (impl_->context == nullptr) {
+    return make_error(Errc::Unsupported, "qwen9b: the vision path needs a device context (the tower runs on the card)");
+  }
+  // Decode (EXIF-upright RGBA), cap the longest edge at 1024 like the caption path, then the
+  // processor's smart resize to both-multiples-of-32. Normalization is (x/127.5 - 1) to the
+  // processor's mean/std 0.5 - the tower consumes [-1, 1].
+  auto decoded = media::decode_image_bytes(image_bytes);
+  if (!decoded) return std::move(decoded).take_error();
+  const media::RgbaImage& src = decoded.value().image;
+  if (src.width <= 0 || src.height <= 0) {
+    return make_error(Errc::Corrupt, "qwen9b: the attached picture decoded to an empty image");
+  }
+  std::uint32_t cap_h = static_cast<std::uint32_t>(src.height), cap_w = static_cast<std::uint32_t>(src.width);
+  constexpr std::uint32_t kCaptionMaxEdge = 1024;
+  if (std::max(cap_h, cap_w) > kCaptionMaxEdge) {
+    const double s = static_cast<double>(kCaptionMaxEdge) / static_cast<double>(std::max(cap_h, cap_w));
+    cap_h = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(cap_h) * s)));
+    cap_w = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(cap_w) * s)));
+  }
+  const qwen35_vision::SmartSize size = qwen35_vision::smart_resize(cap_h, cap_w);
+  auto resized = media::resize_rgba(src, static_cast<int>(size.width), static_cast<int>(size.height),
+                                     media::ResizeFilter::Bicubic);
+  if (!resized) return std::move(resized).take_error();
+  qwen35_vision::VisionInput input;
+  input.height = size.height;
+  input.width = size.width;
+  input.rgb.resize(static_cast<std::size_t>(size.height) * size.width * 3);
+  const media::RgbaImage& img = resized.value();
+  for (std::size_t p = 0; p < static_cast<std::size_t>(size.height) * size.width; ++p) {
+    for (std::uint32_t c = 0; c < 3; ++c) {
+      input.rgb[p * 3 + c] = static_cast<float>(img.pixels[p * 4 + c]) / 127.5F - 1.0F;
+    }
+  }
+  if (cancel && cancel()) {
+    return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+  }
+  if (on_progress) on_progress(0, 1, "vision");
+  auto tower = qwen35_vision::VisionTower::create(*impl_->context, checkpoint_dir_);
+  if (!tower) return std::move(tower).take_error();
+  auto feats = tower.value().encode(input);
+  if (!feats) return std::move(feats).take_error();
+  const std::uint32_t image_tokens = (size.height / 32) * (size.width / 32);
+  if (feats.value().size() != static_cast<std::size_t>(image_tokens) * config_.hidden_size) {
+    return make_error(Errc::Corrupt, "qwen9b: the vision tower returned the wrong feature count");
+  }
+  return enhance_impl(prompt, mode, family, generation_kind, &feats.value(), image_tokens, seed, on_progress,
+                      cancel);
 }
 
 }  // namespace zethus::core::qwen9b

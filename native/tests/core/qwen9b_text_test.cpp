@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "zethus/core/qwen35_vision.hpp"
 #include "zethus/core/qwen9b_text.hpp"
 
 using namespace zethus;
@@ -377,4 +378,117 @@ ZT_TEST(qwen9b_text, fast_nucleus_matches_full_sort_reference) {
 
   std::printf("fast nucleus == full-sort reference across %d cases\n", cases);
   ZT_CHECK(cases == 28);
+}
+
+// -- Qwen3.5 vision tower (native Prompt+ image path) -----------------------------------------------------------
+
+ZT_TEST(qwen35_vision, smart_resize_matches_transformers_table) {
+  using namespace zethus::core::qwen35_vision;
+  auto sz = [](std::uint32_t h, std::uint32_t w) {
+    const SmartSize s = smart_resize(h, w);
+    ZT_CHECK_EQ(s.height % 32u, 0u);
+    ZT_CHECK_EQ(s.width % 32u, 0u);
+    return s;
+  };
+  // Already-aligned sizes pass through.
+  ZT_CHECK_EQ(sz(512, 512).height, 512u);
+  ZT_CHECK_EQ(sz(512, 512).width, 512u);
+  // Rounding to the nearest multiple of 32 (banker's rounding in std::round is half-away; the
+  // reference uses Python round() - values off the .5 boundary agree either way).
+  ZT_CHECK_EQ(sz(500, 700).height, 512u);
+  ZT_CHECK_EQ(sz(500, 700).width, 704u);
+  // Small images grow into the min_pixels band, keeping aspect as close as possible.
+  const SmartSize small = sz(16, 16);
+  ZT_CHECK(small.height * small.width >= 56u * 56u);
+  // Huge images shrink into max_pixels.
+  const SmartSize huge = sz(4096, 4096);
+  ZT_CHECK(static_cast<double>(huge.height) * static_cast<double>(huge.width) <= 14.0 * 14.0 * 4.0 * 1280.0 + 1.0);
+}
+
+namespace {
+host::Context vision_mock_context() {
+  static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+  ZT_REQUIRE_OK(plugin);
+  Result<host::Context> ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  return std::move(ctx).value();
+}
+std::filesystem::path vision_checkpoint_dir() {
+#ifdef ZETHUS_REPO_ROOT_DIR
+  return std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#else
+  return "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#endif
+}
+}  // namespace
+
+ZT_TEST(qwen35_vision, tower_refuses_a_missing_checkpoint_by_name) {
+  host::Context ctx = vision_mock_context();
+  Result<core::qwen35_vision::VisionTower> tower =
+      core::qwen35_vision::VisionTower::create(ctx, "outputs/no_such_vision_checkpoint");
+  ZT_CHECK(!tower);
+  ZT_CHECK(tower.error().message.find("Qwen3.5-9B-vision_bf16") != std::string::npos);
+}
+
+ZT_TEST(qwen35_vision, encodes_a_gradient_to_finite_merged_features) {
+  const std::filesystem::path dir = vision_checkpoint_dir();
+  if (!std::filesystem::is_regular_file(dir / "Qwen3.5-9B-vision_bf16.safetensors")) {
+    ZT_SKIP("the Qwen3.5 vision checkpoint is not at " + dir.string());
+  }
+#ifdef _WIN32
+  (void)_putenv_s("ZETHUS_MOCK_MEMORY_MB", "6144");
+#else
+  (void)setenv("ZETHUS_MOCK_MEMORY_MB", "6144", 1);
+#endif
+  host::Context ctx = vision_mock_context();
+  Result<core::qwen35_vision::VisionTower> tower = core::qwen35_vision::VisionTower::create(ctx, dir);
+  ZT_REQUIRE_OK(tower);
+
+  // 64x64 horizontal gradient in [-1, 1]: patch grid 4x4, merged grid 2x2 => 4 feature rows.
+  core::qwen35_vision::VisionInput img;
+  img.height = 64;
+  img.width = 64;
+  img.rgb.resize(static_cast<std::size_t>(64) * 64 * 3);
+  for (std::uint32_t y = 0; y < 64; ++y) {
+    for (std::uint32_t x = 0; x < 64; ++x) {
+      const float v = static_cast<float>(x) / 63.0F * 2.0F - 1.0F;
+      for (std::size_t c = 0; c < 3; ++c) {
+        img.rgb[(static_cast<std::size_t>(y) * 64 + x) * 3 + c] = v;
+      }
+    }
+  }
+  Result<std::vector<float>> feats = tower.value().encode(img);
+  ZT_REQUIRE_OK(feats);
+  ZT_CHECK_EQ(feats.value().size(), std::size_t(4 * 4096));
+  bool finite = true;
+  double norm = 0.0;
+  for (const float v : feats.value()) {
+    if (!std::isfinite(v)) finite = false;
+    norm += static_cast<double>(v) * v;
+  }
+  ZT_CHECK(finite);
+  ZT_CHECK(norm > 0.0);
+
+  // A vertical gradient must not produce the horizontal one's features: the tower reads
+  // position, so transposing the picture transposes the features.
+  core::qwen35_vision::VisionInput img2;
+  img2.height = 64;
+  img2.width = 64;
+  img2.rgb.resize(static_cast<std::size_t>(64) * 64 * 3);
+  for (std::uint32_t y = 0; y < 64; ++y) {
+    for (std::uint32_t x = 0; x < 64; ++x) {
+      const float v = static_cast<float>(y) / 63.0F * 2.0F - 1.0F;
+      for (std::size_t c = 0; c < 3; ++c) {
+        img2.rgb[(static_cast<std::size_t>(y) * 64 + x) * 3 + c] = v;
+      }
+    }
+  }
+  Result<std::vector<float>> feats2 = tower.value().encode(img2);
+  ZT_REQUIRE_OK(feats2);
+  double diff = 0.0;
+  for (std::size_t i = 0; i < feats.value().size(); ++i) {
+    const double d = feats.value()[i] - feats2.value()[i];
+    diff += d * d;
+  }
+  ZT_CHECK(diff > 1.0);
 }
