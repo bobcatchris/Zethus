@@ -2314,7 +2314,12 @@ def plan_upscale(req: UpscaleRequest, finished_job: dict | None = None) -> tuple
     if req.mode == "fast4x" and req.scale is not None and not 1.0 < req.scale <= config.FAST_UPSCALE_MAX_SCALE:
         raise HTTPException(status_code=422, detail=f"scale must be above 1 and at most {config.FAST_UPSCALE_MAX_SCALE:g}")
     if req.mode == "image2x" or (req.mode == "fast4x" and (req.image_b64 or req.image_path)):
-        return None, req.image_path                             # a still travels in the request itself
+        # A still travels in the request itself - but a web-relative /outputs/... path
+        # must become a disk path here: the core opens image_path verbatim (T5 live).
+        still = req.image_path
+        if still and still.startswith("/outputs/"):
+            still = str(config.OUTPUTS_ROOT / still[len("/outputs/"):])
+        return None, still
     if req.job_id:
         result = (finished_job or {}).get("result", {}) or {}
         named = result.get("video_url") or result.get("output_file")

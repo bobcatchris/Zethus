@@ -754,13 +754,17 @@ class EngineWorker:
                 commands = client.capabilities.get("commands", "").split(",")
                 if "upscale" in commands:
                     native_job = dict(job)
-                    if not is_still and input_path:
+                    if input_path:
+                        # Both branches: the core opens the path verbatim, so a web-relative
+                        # /outputs/... URL must become a disk path first (T5 live: stills
+                        # skipped the resolve and the core failed to open the URL).
                         resolved_in = _resolve_outputs_path(input_path)
                         native_job["input_path"] = str(resolved_in)
-                        if not native_job.get("fps"):
-                            native_job["fps"] = exporter.probe_video(resolved_in)["fps"]
-                        if native_job.get("format") not in ("h264", "prores"):
-                            native_job["format"] = "h264"
+                        if not is_still:
+                            if not native_job.get("fps"):
+                                native_job["fps"] = exporter.probe_video(resolved_in)["fps"]
+                            if native_job.get("format") not in ("h264", "prores"):
+                                native_job["format"] = "h264"
                     try:
                         res = client.run_upscale(native_job, emit=self.emit, cancel_flag=flag)
                     finally:

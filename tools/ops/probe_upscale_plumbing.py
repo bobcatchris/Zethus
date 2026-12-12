@@ -89,8 +89,8 @@ for good in (None, 1.5, 2, 4):
     except HTTPException as exc:
         check(False, f"fast4x scale {good} is accepted", str(exc.detail))
 check(plan(Req(mode="fast4x", image_b64="abc")) == (None, None), "inline picture: nothing to resolve")
-check(plan(Req(mode="fast4x", image_path="/outputs/videos/a.png")) == (None, "/outputs/videos/a.png"),
-      "a picture path is passed on as it is (the worker opens it)")
+check(plan(Req(mode="fast4x", image_path="/outputs/videos/a.png")) == (None, str(config.OUTPUTS_ROOT / "videos" / "a.png")),
+      "a picture path resolves /outputs/... to a disk path (the core opens it verbatim; T5 live)")
 check(plan(Req(mode="fast4x", input_url=str(picture))) == (None, str(picture)), "an input_url naming a picture is a still")
 check(plan(Req(mode="fast4x", input_url=str(clip))) == (str(clip), None), "an input_url naming a video is a clip")
 check(plan(Req(mode="spatial", input_url=str(clip))) == (str(clip), None), "spatial still takes a video as before")
@@ -208,6 +208,11 @@ check(bool(factor) and int(factor[1]) == mosr.SCALE and 1 < int(factor[2]) <= mo
 worker_source = (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
 check("png_level=exporter.QUICK_PNG_LEVEL if mode == \"fast4x\" else None" in worker_source,
       "the worker writes a fast-x4 still at the exporter's quick PNG level (and nothing else)")
+# T5 live (2026-12-12): a still's web-relative /outputs/... input_path reached the core
+# verbatim and the core failed to open it. The resolve must run for stills too.
+check("if input_path:" in worker_source and "resolved_in = _resolve_outputs_path(input_path)" in worker_source
+      and "if not is_still:" in worker_source.split("resolved_in = _resolve_outputs_path(input_path)")[1].split("client.run_upscale")[0],
+      "the worker resolves a still's /outputs path to a disk path before the core sees it")
 model = mosr.load_weights(mosr.build_network(), str(config.CKPTS_DIR / "upscalers" / mosr.WEIGHTS_FILE))
 eb._UPSCALE_CACHE["handle"] = {"pipe": {"mosr": model}, "device": "cpu"}
 events: list[dict] = []
