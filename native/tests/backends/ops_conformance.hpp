@@ -1766,8 +1766,8 @@ inline void op_row_norm_l2_rejects_invalid(Fixture& f) {
   bad.flags |= kNormRms;
   reject(bad, "L2_CLAMP combined with RMS", "RMS");
   bad = d;
-  bad.flags |= 1u << 7;
-  reject(bad, "L2_CLAMP unknown flag", "flag");
+  bad.flags |= ZETHUS_ROWNORM_LAYERNORM;  // bit 7: defined since ABI 1.2x, exclusive with L2_CLAMP
+  reject(bad, "L2_CLAMP combined with LAYERNORM", "LAYERNORM");
   bad = d;
   bad.flags |= kNormScalePlusOne;
   reject(bad, "L2_CLAMP SCALE_PLUS_ONE without SCALE", "SCALE");
