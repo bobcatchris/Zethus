@@ -120,11 +120,15 @@ function Describe-Pid([int]$p) {
 # (3686 MB adapter against the 3071-3245 the 3700 bar was sized for), so with the core's own HIP context up the compositor's
 # effective share lands on the old floor and every acquire refused. 4000 admits the workload honestly (the native image
 # models peak at ~7.8 GB dedicated) while staying under a model-resident worker.
+# 2026-12-12: the desktop share on the owner's machine has grown again (dwm alone reads ~8.6 GB
+# per-process; adapter share ~4.4 GB, and gpu_lease status itself suggests >=9500 on this desktop),
+# so the 4000 bar refused every acquire with the core's HIP context up. 9500 admits the desktop
+# honestly while staying above the ~7.8 GB a model-resident worker would hold.
 $useLease = ($Backend -eq 'hip') -or $TakeLease
 $leaseTool = Join-Path $PSScriptRoot 'gpu_lease.py'
 $leaseAgent = 'owner-studio'
 function Take-Lease([int]$corePid) {
-    $out = (& python $leaseTool acquire --agent $leaseAgent --app 'start_zethus.ps1' --task "Studio session on port $Port" --pid $PID --adopt-core $corePid --min-dedicated-mb 4000 --min-shared-mb 3000 2>&1 | Out-String)
+    $out = (& python $leaseTool acquire --agent $leaseAgent --app 'start_zethus.ps1' --task "Studio session on port $Port" --pid $PID --adopt-core $corePid --min-dedicated-mb 9500 --min-shared-mb 3000 2>&1 | Out-String)
     $code = $LASTEXITCODE
     $why = @($out -split "`n" | Where-Object { $_ -match '\[(refused|acquired|stale)\]' } | ForEach-Object { $_.Trim() }) -join ' '
     return [pscustomobject]@{ ok = ($code -eq 0); text = $why }
