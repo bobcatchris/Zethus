@@ -558,6 +558,12 @@ struct K2DiT::Impl {
   const models::AdapterStack* adapters{nullptr};
   mutable std::vector<float> cached_context_in;
   mutable std::vector<float> cached_txt_emb;
+  // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of
+  // a job - so they are built once and reused (the per-step rebuild cost ~80K transcendentals
+  // plus a full-table upload for nothing).
+  mutable std::optional<h3::RopeTables> cached_rope;
+  mutable std::uint32_t rope_key_tokens{0}, rope_key_gh{0}, rope_key_gw{0};
+  mutable std::vector<CondSpan> rope_key_spans;
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
 
   host::Context& ctx;
@@ -785,30 +791,41 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   std::memcpy(stream.data() + static_cast<std::size_t>(L + cond_count) * kFeatures, img.data(), img.size() * 4);
 
   // The real interleaved 3-axis rope, built once and shared by the blocks. Without a grid the
-  // host smoke test keeps the identity rope it always used.
-  std::optional<h3::RopeTables> rope;
+  // host smoke test keeps the identity rope it always used. The tables depend only on
+  // (L, grid, cond spans), so they are cached across denoise steps of a job.
+  const h3::RopeTables* rope = nullptr;
   if (grid_h != 0 && grid_w != 0) {
     if (static_cast<std::uint64_t>(grid_h) * grid_w != T) {
       return make_error(Errc::InvalidArgument, "dit2d(K2): the image grid is not the latent's token count");
     }
-    Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w, cond_spans);
-    if (!freqs) return std::move(freqs).take_error();
-    constexpr std::uint32_t kPairs = 64;
-    std::vector<float> cos(static_cast<std::size_t>(T_total) * kPairs), sin(cos.size());
-    for (std::uint32_t i = 0; i < T_total * kPairs; ++i) {
-      cos[i] = freqs.value()[static_cast<std::size_t>(i) * 2];
-      sin[i] = freqs.value()[static_cast<std::size_t>(i) * 2 + 1];
+    const bool spans_match = im.rope_key_spans.size() == cond_spans.size() &&
+        std::equal(im.rope_key_spans.begin(), im.rope_key_spans.end(), cond_spans.begin(),
+                   [](const CondSpan& a, const CondSpan& b) { return a.grid_h == b.grid_h && a.grid_w == b.grid_w; });
+    if (!im.cached_rope || im.rope_key_tokens != T_total || im.rope_key_gh != grid_h || im.rope_key_gw != grid_w || !spans_match) {
+      Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w, cond_spans);
+      if (!freqs) return std::move(freqs).take_error();
+      constexpr std::uint32_t kPairs = 64;
+      std::vector<float> cos(static_cast<std::size_t>(T_total) * kPairs), sin(cos.size());
+      for (std::uint32_t i = 0; i < T_total * kPairs; ++i) {
+        cos[i] = freqs.value()[static_cast<std::size_t>(i) * 2];
+        sin[i] = freqs.value()[static_cast<std::size_t>(i) * 2 + 1];
+      }
+      h3::BlockDims rd;
+      rd.hidden = kFeatures;
+      rd.heads = 48;
+      rd.head_dim = 128;
+      rd.ffn = kTxtFfn;
+      rd.rope_pairs = kPairs;
+      Result<h3::RopeTables> made =
+          h3::RopeTables::create(im.ctx, rd, kBlockActivation, T_total, cos, sin, h3::RopeMode::Interleaved);
+      if (!made) return std::move(made).take_error();
+      im.cached_rope = std::move(made).value();
+      im.rope_key_tokens = T_total;
+      im.rope_key_gh = grid_h;
+      im.rope_key_gw = grid_w;
+      im.rope_key_spans = cond_spans;
     }
-    h3::BlockDims rd;
-    rd.hidden = kFeatures;
-    rd.heads = 48;
-    rd.head_dim = 128;
-    rd.ffn = kTxtFfn;
-    rd.rope_pairs = kPairs;
-    Result<h3::RopeTables> made =
-        h3::RopeTables::create(im.ctx, rd, kBlockActivation, T_total, cos, sin, h3::RopeMode::Interleaved);
-    if (!made) return std::move(made).take_error();
-    rope.emplace(std::move(made).value());
+    rope = &*im.cached_rope;
   }
 
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
@@ -857,7 +874,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     io.hidden = &dev_stream.value();
     io.tokens = T_total;
     io.modulation_row = &row;
-    if (rope) io.rope = &rope.value();
+    if (rope != nullptr) io.rope = rope;
     Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
   }
