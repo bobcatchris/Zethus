@@ -816,7 +816,9 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
     return linear(set.linears[i], src, rows, dst, act);
   }
 
-  Status run_layer(std::uint32_t index, bool capture, std::vector<BlockStage>& stages) {
+  Status run_layer(std::uint32_t index, bool capture, std::vector<BlockStage>& stages,
+                   const std::vector<host::Buffer>* deep = nullptr,
+                   const std::span<const TextVisual>* visuals = nullptr) {
     Scratch& s = scratch;
     const std::uint64_t T = s.tokens, H = dims.hidden, F = dims.ffn;
     const std::uint32_t query_heads = dims.heads, kv = dims.kv_heads, hd = dims.head_dim, group = dims.group();
@@ -893,6 +895,21 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
     ZT_TRY_STAGE("down projection", project(TextLinear::Down, *s.h1, T, *s.f));
     if (capture) ZT_TRY_STAGE("capture feed-forward", take(stages, stage_name("mlp"), *s.f, T * H, act));
     ZT_TRY_STAGE("feed-forward residual", add_into(*s.x, *s.f, T, H));
+    // The deep-stack add belongs INSIDE the layer, before the output capture: the reference
+    // (`_deepstack_process`, then the mid-result append) reads post-add hidden states, so a
+    // capture taken here out of order misses this layer's map at the visual rows (Krea's slice
+    // 0 came out speckled while every later slice, reading the already-added stream, was fine).
+    if (deep != nullptr && visuals != nullptr && index < deep->size()) {
+      rotation.valid = false;
+      std::uint64_t consumed = 0;
+      for (const TextVisual& v : *visuals) {
+        const std::uint64_t tokens = static_cast<std::uint64_t>(v.rows) * v.cols;
+        const std::uint64_t at = static_cast<std::uint64_t>(v.start) * H * a;
+        Status added = run_op(op_desc(ZETHUS_OP_ADD, act, tokens, H), {{&*s.x, at}, {&(*deep)[index], consumed * H * a}, {&*s.x, at}});
+        if (!added.ok()) return stage_error("deep-stack add", std::move(added).take_error());
+        consumed += tokens;
+      }
+    }
     if (capture) ZT_TRY_STAGE("capture layer output", take(stages, stage_name("out"), *s.x, T * H, act));
     return {};
   }
@@ -1014,19 +1031,7 @@ struct H3TextEncoder::Impl : ltx25::detail::StageOps {
       if (Status st = load_layer(i); !st.ok()) return std::move(st).take_error();
       result.layer_load_seconds += seconds_since(loading);
       const auto running = std::chrono::steady_clock::now();
-      if (Status st = run_layer(i, keep[i] != 0, result.stages); !st.ok()) return std::move(st).take_error();
-      if (i < deep.size()) {
-        // the engine's `_deepstack_process`: the layer's output rows of every picture plus the tower's map, one rounding in the activation type
-        rotation.valid = false;
-        std::uint64_t consumed = 0;
-        for (const TextVisual& v : in.visuals) {
-          const std::uint64_t tokens = static_cast<std::uint64_t>(v.rows) * v.cols;
-          const std::uint64_t at = static_cast<std::uint64_t>(v.start) * H * act_bytes();
-          Status added = run_op(op_desc(ZETHUS_OP_ADD, act, tokens, H), {{&*s.x, at}, {&deep[i], consumed * H * act_bytes()}, {&*s.x, at}});
-          if (!added.ok()) return stage_error("deep-stack add", std::move(added).take_error());
-          consumed += tokens;
-        }
-      }
+      if (Status st = run_layer(i, keep[i] != 0, result.stages, &deep, &in.visuals); !st.ok()) return std::move(st).take_error();
       result.layer_run_seconds += seconds_since(running);
     }
 
