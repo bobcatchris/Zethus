@@ -6264,6 +6264,49 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             job["_geometry"] = {"requested": job["resolution"], "served": served,
                                 "multiple": 16, "snapped": (served_width, served_height) != (width, height)}
             job["resolution"] = served
+    # Prompt+ on core routes (owner report 2026-12-13: the toggle changed nothing on native jobs -
+    # _prompt_plus_stage only ever ran inside the legacy generate()). The core's own enhancer rewrites
+    # the prompt here, with the attached picture when there is one, BEFORE any prestage tokenizes it.
+    # Never fatal (the legacy stage's semantics): a failed rewrite keeps the original prompt and the
+    # outcome says so; cancelling propagates.
+    prompt_enhancer_outcome = None
+    if job.get("prompt_enhancer") and decision.mode in ("native", "hybrid"):
+        _stripped = (job.get("prompt") or "").strip()
+        if _stripped.startswith(("integrated_multimodal_description:", "overall_soundscape:", "<Picture 1>")):
+            prompt_enhancer_outcome = {"applied": True, "prompt": job.get("prompt") or "", "seconds": 0.0,
+                                       "notes": ["Using accepted Prompt+ rewrite"]}
+        else:
+            from .ipc import native_client as _nc
+            _kind = FAMILY_SPECS.get(family, {}).get("kind", "image")
+            _has_image = bool(job.get("image_b64") or job.get("image_path"))
+            _eje = {
+                "job_id": job.get("job_id") or "",
+                "prompt": job.get("prompt") or "",
+                "mode": "text_image" if _has_image else "text",
+                "image": job.get("image_b64") or job.get("image_path"),
+                "seed": job.get("seed") or 42,
+                "family": family,
+                "generation_kind": _kind,
+            }
+            try:
+                _ec = _nc.ZethusCoreClient.connect()
+                try:
+                    _res = _ec.run_enhance_prompt(_eje, emit=emit, cancel_flag=cancel_flag)
+                finally:
+                    _ec.close()
+                _text = str(_res.get("text") or "")
+                if _text.strip():
+                    job["prompt"] = _text
+                    prompt_enhancer_outcome = {"applied": True, "prompt": _text,
+                                               "seconds": _res.get("seconds"), "notes": []}
+                else:
+                    prompt_enhancer_outcome = {"applied": False,
+                                               "notes": ["Prompt+ returned no rewrite; the original prompt was used"]}
+            except _nc.JobCancelled:
+                raise
+            except Exception as _exc:  # noqa: BLE001 - never fatal, mirror the legacy stage
+                prompt_enhancer_outcome = {"applied": False,
+                                           "notes": [f"Prompt+ could not run ({_exc}); the original prompt was used"]}
     staged = {}
     if decision.mode == "native" and family == "wan22":
         staged = _native_wan22_prestage(job, cancel_flag)
@@ -6412,6 +6455,13 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         client.close()
     normalise_clip_duration(result, family, job)       # Z-399: the core's wall seconds leave `duration_s`
     if isinstance(result, dict):
+        if prompt_enhancer_outcome is not None:
+            _gen = {"prompt_enhancer_applied": bool(prompt_enhancer_outcome.get("applied")),
+                    "prompt_used": prompt_enhancer_outcome.get("prompt"),
+                    "prompt_enhancer_seconds": prompt_enhancer_outcome.get("seconds"),
+                    "notes": list(prompt_enhancer_outcome.get("notes") or []),
+                    "loras_applied": (result.get("features") or {}).get("loras_applied") or result.get("loras_applied") or []}
+            result["features"] = {**(result.get("features") or {}), **feature_outcome(family, job, _gen)}
         result["bank_plan"] = bank_plan      # what the rule worked out for this job, beside what the core says it ran with (resident_budget_mb)
         # Z-547: the two worker stamps ride on the RESULT, so a receipt can tell a cold plan from a warm one without
         # arithmetic on a 48 s first step. `worker_started_at` is this process's start; the flag counts bank plans.
