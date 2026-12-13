@@ -393,9 +393,10 @@ class ZethusCoreClient:
         """
         job_id = job.get("job_id") or messages.new_request_id()
         # The attached picture rides the wire as a PayloadRef (inline bytes for a data URL,
-        # a path otherwise). The native enhancer is text-only today; forwarding it lets the
-        # core name the drop in its receipt (image_used false + note) instead of the picture
-        # vanishing here without a trace.
+        # a path otherwise). Forwarding it - rather than a hardcoded None - lets the core's
+        # vision path read it (the enhancer reads the picture since the native vision tower
+        # landed) and keeps an image-only rewrite possible: the prompt may be empty when the
+        # user put a picture on stage and pressed Generate (Text + Image).
         image_ref = None
         image_value = job.get("image")
         if isinstance(image_value, str) and image_value:
