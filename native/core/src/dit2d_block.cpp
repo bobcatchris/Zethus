@@ -438,26 +438,25 @@ Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
     in.segments = io.segments;
   } else if (io.modulation_row != nullptr) {
     // The native Krea 2 modulation: the worker's DoubleSharedModulation row ([6 * hidden],
-    // mapped by the caller to the H3Block chunk order), broadcast over the sequence.
+    // mapped by the caller to the H3Block chunk order). ONE row suffices: the block indexes
+    // the ada table by segment row (modulate_segments / gated_residual_segments), and the
+    // default segment below covers the whole sequence with row 0 - the old per-token
+    // broadcast memcpy'd and uploaded ~500 MB of identical rows per block per step.
     const std::uint64_t row = io.modulation_row->size();
     if (row == 0 || row % D != 0 || row / D != 6) {
       return make_error(Errc::InvalidArgument, "dit2d: a modulation row must be 6 * hidden values");
     }
-    own_modulation.assign(static_cast<std::size_t>(T) * row, 0.0F);
-    for (std::uint32_t t = 0; t < T; ++t) {
-      std::memcpy(own_modulation.data() + static_cast<std::size_t>(t) * row, io.modulation_row->data(), row * 4);
-    }
+    own_modulation = *io.modulation_row;
     in.modulation = std::span<const float>(own_modulation);
   } else {
     // No AdaLN: the modulation every run must bring is shift 0, scale 0, gate 1
     // (kAdaChunks order: [shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp]).
+    // One row, segment row 0 - same single-row contract as above.
     const std::uint64_t D6 = D * 6;
-    own_modulation.assign(static_cast<std::size_t>(T) * D6, 0.0F);
-    for (std::uint32_t t = 0; t < T; ++t) {
-      for (std::uint32_t j = 0; j < D; ++j) {
-        own_modulation[static_cast<std::size_t>(t) * D6 + 2 * D + j] = 1.0F;  // gate_msa = 1
-        own_modulation[static_cast<std::size_t>(t) * D6 + 5 * D + j] = 1.0F;  // gate_mlp = 1
-      }
+    own_modulation.assign(static_cast<std::size_t>(D6), 0.0F);
+    for (std::uint64_t j = 0; j < D; ++j) {
+      own_modulation[static_cast<std::size_t>(2 * D + j)] = 1.0F;  // gate_msa = 1
+      own_modulation[static_cast<std::size_t>(5 * D + j)] = 1.0F;  // gate_mlp = 1
     }
     in.modulation = std::span<const float>(own_modulation);
   }
