@@ -1918,7 +1918,17 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       if (spec.image->inline_bytes && !spec.image->inline_bytes->empty()) {
         image_bytes = *spec.image->inline_bytes;
       } else if (!spec.image->path.empty()) {
-        Result<std::vector<std::uint8_t>> loaded = read_binary_file(spec.image->path);
+        // A web-relative /outputs/... address is resolved against the outputs root, as the
+        // generate picture loader does - the Studio sends the stage still by its served URL,
+        // and opening it verbatim fails ('cannot open file /outputs/...').
+        std::filesystem::path image_path(spec.image->path);
+        const std::string& named = spec.image->path;
+        if (named.rfind("/outputs/", 0) == 0) {
+          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("/outputs/").size()));
+        } else if (named.rfind("outputs/", 0) == 0) {
+          image_path = config_.output_dir / std::filesystem::path(named.substr(std::string_view("outputs/").size()));
+        }
+        Result<std::vector<std::uint8_t>> loaded = read_binary_file(image_path);
         if (!loaded) {
           image_error = true;
           image_problem = loaded.error().message;
