@@ -251,12 +251,25 @@ export type StepsFixedReason = "model" | "engine";
  * included - the name regex above locked them by mistake and the owner's slider was
  * silently ignored (2026-12-12). They are exempt before either regex runs.
  */
+/**
+ * dit2d still families take an arbitrary step count: the core's plan() defaults at 0 and honors any
+ * positive count (`spec->steps` in dit2d.cpp), proven live 2026-12-13 (krea_noct receipts at 3/6/10/12
+ * steps by denoise fraction of a 12-step ladder; all six dit2d families completed at steps=12). The
+ * name regex below wrongly locked them ("always 8 steps" - the slider moved, showed the value, and
+ * gateway.ts discarded it). Exempt them before both the solver and name checks.
+ */
+// qwen21_turbo is deliberately NOT here: its core route ignores the count entirely and runs the pinned
+// 8-sigma distilled ladder (dit2d_pipeline.cpp ladder_for), so offering the slider would lie.
+const DIT2D_FREE_STEP_FAMILIES: ReadonlySet<string> = new Set([
+  "krea_noct", "krea2_turbo", "krea2_raw", "qwen21_base", "qwen21_noctq",
+]);
+
 export function stepsFixedReason(
   route: Pick<ModelRoute, "mode"> | null | undefined,
   family: string | null | undefined,
   solver: string | null | undefined
 ): StepsFixedReason | null {
-  if (typeof family === "string" && LORA_TAKING_FAMILIES.has(family) && (family.startsWith("qwen21") || family.startsWith("krea"))) return null;
+  if (typeof family === "string" && DIT2D_FREE_STEP_FAMILIES.has(family)) return null;
   if (typeof solver === "string" && /distilled|turbo|pdd/i.test(solver)) return "model";
   if (typeof family === "string" && /(^|_)(distilled|turbo|omni|noct\w*)(_|$)/i.test(family)) return "model";
   if (!routeIsCore(route)) return null;
@@ -326,7 +339,14 @@ export const GUIDES_REFUSAL =
  * `is_fasth3_family`'s own family (`:99`); this is that set, written down, and `probe_route_limits.mjs` derives
  * it back out of the source so a third H3 family cannot be added without this list being updated.
  */
-export const IMAGE_START_FAMILIES: ReadonlySet<string> = new Set(["ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"]);
+// Native still-image families whose core route takes a first frame (img2img): PH3/minimax via their pipelines,
+// dit2d (Krea 2 + Qwen-Image 2.1) via the in-core VAE encode + ladder tail. Mirrors routing.py IMAGE_IMG2IMG_KINDS
+// by family (dit2d kind) - without dit2d here the rack note wrongly claimed stills route to the Python worker.
+export const IMAGE_START_FAMILIES: ReadonlySet<string> = new Set([
+  "ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid",
+  "krea_noct", "krea2_turbo", "krea2_raw",
+  "qwen21_base", "qwen21_turbo", "qwen21_noctq",
+]);
 
 export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set([
   "h3_fl2va",

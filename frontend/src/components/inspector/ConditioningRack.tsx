@@ -46,8 +46,14 @@ import { h3ControlSampleRefusal } from "@/lib/h3ControlClip";
 /** Families whose pipeline takes the rack's payload (mirrors CONDITIONING_* in backend/app/main.py). */
 const END_FAMILIES = new Set(["wan22", "h3_eros", "h3_fl2va", "ltx25_distilled", "ltx23_distilled", "sulphur", "ltx25_uncensored", "ltx23_uncensored"]);
 // img2img: the native still-image families take a first frame (the core encodes it with its own VAE and runs the
-// ladder's tail) but no last frame, so they join the start slot without the end one.
-const START_ONLY_FAMILIES = new Set(["ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"]);
+// ladder's tail) but no last frame, so they join the start slot without the end one. dit2d (Krea 2 + Qwen-Image 2.1)
+// joined when its pipeline learned the in-core VAE encode + ladder tail; without them here the rack's Start slot
+// stayed disabled for those families and Studio img2img silently ran as text-to-image (owner report, 2026-12-13).
+const START_ONLY_FAMILIES = new Set([
+  "ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid",
+  "krea_noct", "krea2_turbo", "krea2_raw",
+  "qwen21_base", "qwen21_turbo", "qwen21_noctq",
+]);
 // Families whose pipeline reads a control clip or image (mirrors CONDITIONING_GUIDE in backend/app/main.py). Its own
 // list, not END_FAMILIES: FastH3 Omni (reference-to-video, no end frame) takes a control clip without a last frame
 // (M458 Z-641, Z-643). The uncensored LTX pair takes both kinds of frame (Z-673), so it is in END_FAMILIES.
