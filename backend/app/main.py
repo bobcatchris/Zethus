@@ -1875,6 +1875,10 @@ DENOISE_NEEDS_INPUT_IMAGE = frozenset({"ltx25_uncensored", "ltx23_uncensored"})
 def check_conditioning(req: GenerateRequest, entry: dict) -> None:
     """Refuse a rack payload the chosen checkpoint's pipeline cannot use (422, before a job exists)."""
     family = (entry or {}).get("engine_family")
+    # (No blanket dit2d start-image refusal here any more: the dit2d routes declare
+    # image_start in native_routes.json and the core validates the strength/picture
+    # combination by name. This gate predated that and refused every img2img request
+    # on those families before routing could decide.)
     end = bool(req.image_end_b64 or req.image_end_path)
     guide = bool(req.guide_frames)
     if not end and not guide and not req.guide_mode:

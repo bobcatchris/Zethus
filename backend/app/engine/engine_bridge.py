@@ -1864,6 +1864,12 @@ class PipelineCache:
         key = family if not signature else f"{family}|{signature}"
         if self.key == key and self.handle is not None:
             return self.handle
+        loader = _LOADERS.get(family)
+        if loader is None or family in NATIVE_ONLY_IMAGE_FAMILIES:
+            raise RuntimeError(
+                f"{family} is a native-only family: it renders on the zethus-core native route "
+                "and has no Python worker loader."
+            )
         self.release()
         release_warm_encoders()                 # a pipeline brings its own text encoder: never two of them in one worker
         prepare_environment()
@@ -1877,7 +1883,6 @@ class PipelineCache:
             # the load-time adapter set: the job's own when given, else the pending context
             # dispatch_generate recorded (which is how the legacy path receives them)
             adapters = loras if loras is not None else _pending_loras
-            loader = _LOADERS[family]
             # Z-215: whether the loader accepts an adapter set is a signature fact,
             # decided once - the old blind `except TypeError: loader(note)` retry also
             # swallowed a real TypeError raised inside a loader body and silently
@@ -5098,6 +5103,8 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
 # ---------------------------------------------------------------------------
 NATIVE_DIT2D_FAMILIES = frozenset({"qwen21_turbo", "qwen21_base", "qwen21_noctq",
                                   "krea_noct", "krea2_turbo", "krea2_raw"})
+NATIVE_LTX_FAMILIES = frozenset({"ltx25_distilled", "ltx25_uncensored",
+                                 "ltx23_distilled", "ltx23_uncensored", "sulphur"})
 NATIVE_DIT2D_KREA_FAMILIES = frozenset({"krea_noct", "krea2_turbo", "krea2_raw"})
 NATIVE_DIT2D_TOKENIZERS = {
     "qwen21_turbo": QWEN21_ENCODER, "qwen21_base": QWEN21_ENCODER, "qwen21_noctq": QWEN21_ENCODER,
@@ -6198,7 +6205,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # them to fall back to (the loader refuses by name). The manifest's standing qualification rides as the
     # capability claim; the core still refuses by name at submit if it does not carry the family, and a
     # down core fails loudly at the dispatch connection instead of as a worker crash.
-    native_only = family in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid")
+    native_only = (
+        family in NATIVE_ONLY_IMAGE_FAMILIES
+        or (family is not None and family in NATIVE_DIT2D_FAMILIES)
+    )
     if native_only:
         from .ipc import production_route_for
         production_entry = production_route_for(family, hardware)
@@ -6214,11 +6224,17 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     emit({"event": "route_selected", "job_id": job.get("job_id"), "route": decision.as_dict(),
           # owner msg-55: what the card had free when this route was decided (absent where the rule decided: Windows, a pinned cap, no reading)
           **({"vram_budget": dict(hardware["vram_live"])} if isinstance(hardware, dict) and isinstance(hardware.get("vram_live"), dict) else {})})
-    if decision.mode == "legacy" and decision.reason:
-        # A qualified-native family that lands on the worker is the one failure mode that hides (the event
-        # only reaches the WS hub, and a native-only family then dies inside a loader). One stdout line.
-        print(f"[zethus.engine] {job.get('job_id')}: routed to the Python worker - {decision.reason}", flush=True)
     if decision.mode == "legacy":
+        if family is not None and family in FAMILY_SPECS and family not in _LOADERS:
+            why = (decision.reason or "").replace("; the supervised Python worker runs it", "")
+            raise ValueError(
+                f"{family} is a native-only family (no Python worker loader exists) and cannot run this request"
+                + (f": {why}" if why else "")
+            )
+        if decision.reason:
+            # A qualified-native family that lands on the worker is the one failure mode that hides (the event
+            # only reaches the WS hub, and a native-only family then dies inside a loader). One stdout line.
+            print(f"[zethus.engine] {job.get('job_id')}: routed to the Python worker - {decision.reason}", flush=True)
         return None
     # M1-048: a route that takes the camera move folds its words into the prompt here, before any text stage reads it, and the core is not told of it
     if decision.camera_motion:
@@ -6255,6 +6271,19 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     if decision.mode == "native" and family in NATIVE_DIT2D_FAMILIES:
         staged = native_dit2d_prestage(job, emit=emit)
         job = {**job, **staged}
+    if decision.mode == "native" and family in NATIVE_LTX_FAMILIES:
+        if (
+            family in ("ltx25_distilled", "ltx25_uncensored")
+            and not job.get("text_token_ids")
+            and not job.get("text_hidden_states_path")
+        ):
+            # Native LTX 2.5 routes run the GPU Ltx25Gemma text encoder via token ids
+            # (gemma_text.cpp's CPU GemmaEncoder lacks Gemma 4 hybrid global-layer k=v support).
+            staged = core_text_prestage(job, emit=emit)
+            job = {**job, **staged}
+        elif not job.get("text_hidden_states_path") and not job.get("text_token_ids"):
+            # LTX 2.3 / Sulphur use Gemma 3 in-core GemmaEncoder via the "native" sentinel.
+            job = {**job, "text_hidden_states_path": "native"}
     h3_seam = decision.mode == "hybrid" or (decision.mode == "native" and family in H3_CORE_TEXT_FAMILIES)
     if h3_seam:
         # the text encoder stays here; everything downstream runs on the core. The staged
@@ -6434,6 +6463,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         if family == "wan22":
             result["staging"] = staged["staging"]
             result["prestage_breakdown"] = staged["prestage_breakdown"]
+        elif family in NATIVE_LTX_FAMILIES and staged.get("staging"):
+            result["staging"] = staged["staging"]
+            if staged.get("prestage_breakdown"):
+                result["prestage_breakdown"] = staged["prestage_breakdown"]
     if result and not result.get("video_url") and result.get("output_file"):
         from pathlib import Path
         out = Path(result["output_file"])
