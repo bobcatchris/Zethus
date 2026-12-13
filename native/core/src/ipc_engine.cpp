@@ -1514,7 +1514,12 @@ void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, E
     reject(owner, job_id, "the engine has no backend loaded");
     return;
   }
-  if (spec.prompt.empty()) {
+  // An empty prompt with an attached picture is a legitimate ask (image-only rewrite:
+  // the picture is the source of truth and the enhancer's instructions say so). Only a
+  // request with neither text nor picture has nothing to enhance.
+  const bool has_picture = spec.image && ((spec.image->inline_bytes && !spec.image->inline_bytes->empty()) ||
+                                          !spec.image->path.empty());
+  if (spec.prompt.empty() && !has_picture) {
     reject(owner, job_id, "prompt is required for prompt enhancement");
     return;
   }
