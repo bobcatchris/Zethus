@@ -121,6 +121,9 @@ class HipContext final : public backend::DeviceContext {
   // Closes the slot being filled (an event behind every copy queued so far, which includes each copy that reads it) and opens the next one,
   // waiting for the DMA engine to be done with that slot's last use first.
   Status open_next_staging_slot();
+  // The staging loop itself: host bytes into the pinned ring, one async copy per piece on the copy stream. Callers order it first -
+  // upload_async behind its mark, the synchronous upload() behind the compute stream's tail.
+  Status stage_pieces(void* device_dst, const void* host_src, std::uint64_t bytes);
   void destroy_copy_path() noexcept;
   void destroy_mark_events() noexcept;
 

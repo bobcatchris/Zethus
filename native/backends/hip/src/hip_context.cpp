@@ -372,13 +372,27 @@ Status HipContext::upload(void* device_dst, const void* host_src, std::uint64_t 
   // The synchronous upload, overlapped: stage the source through the pinned ring on the copy
   // stream (the host bytes are read into pinned slots before this returns, so the caller may
   // reuse or free them at once - the ABI's buffer_upload contract), ordered behind everything
-  // queued so far by the mark, and fenced so everything queued after waits for the copy. The
-  // host never blocks on the DMA itself; the previous form synchronized the whole stream
-  // after every 16 MiB piece and starved the compute engine between pieces.
+  // queued so far, and fenced so everything queued after waits for the copy. The host never
+  // blocks on the DMA itself; the previous form synchronized the whole stream after every
+  // 16 MiB piece and starved the compute engine between pieces.
+  //
+  // The ordering behind prior work is the tail wait below, NOT a mark: this entry point has no
+  // caller token (token 0 is the null mark, and upload_async rightly skips its wait for it).
+  // Passing 0 here - as the first overlapped form did - let the DMA overwrite device_dst while
+  // compute-stream kernels queued earlier were still reading it: the dit2d stream and modulation
+  // buffers are re-uploaded into the same allocation every step, so their readers raced the copy
+  // and Krea came out as noise while Qwen21, whose per-step downloads drain the stream by
+  // accident, survived. The tail wait costs nothing the mark wait did not: the wait sits on the
+  // copy stream, the host keeps staging.
   if (Status current = make_current(); !current.ok()) return current;
-  std::uint64_t token = 0;
-  if (Status s = mark(token); !s.ok()) return s;
-  if (Status s = upload_async(device_dst, host_src, bytes, token); !s.ok()) return s;
+  if (Status s = ensure_copy_path(); !s.ok()) return s;
+  if (const hipError_t e = hip_.event_record(tail_event_, stream_); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipEventRecord");
+  }
+  if (const hipError_t e = hip_.stream_wait_event(copy_stream_, tail_event_, 0); e != hipSuccess) {
+    return hip_failure(hip_, e, "hipStreamWaitEvent");
+  }
+  if (Status s = stage_pieces(device_dst, host_src, bytes); !s.ok()) return s;
   return fence_uploads();
 }
 
@@ -512,6 +526,10 @@ Status HipContext::upload_async(void* device_dst, const void* host_src, std::uin
         std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - wait_began).count());
     waited_mark_ = remembered ? after_mark : 0;
   }
+  return stage_pieces(device_dst, host_src, bytes);
+}
+
+Status HipContext::stage_pieces(void* device_dst, const void* host_src, std::uint64_t bytes) {
   auto* dst = static_cast<std::byte*>(device_dst);
   const auto* src = static_cast<const std::byte*>(host_src);
   std::uint64_t done = 0;
