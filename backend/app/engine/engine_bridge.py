@@ -5217,6 +5217,18 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
             staged["staging"]["conditioning_refs"] = len(refs)
             staged["staging"]["conditioning_pose"] = bool(pose)
             staged["staging"]["conditioning_tokens"] = sum(spans)
+    if krea:
+        # CFG leg (guide > 1): the negative prompt through the same template + grounding
+        # splice (the reference encodes the negative with the grounding images too). The core
+        # encodes it in-stage; absent here, a cfg>1 job is refused there by name.
+        neg_ids = tok.encode_krea_conditioning(job.get("negative_prompt") or "")
+        if pictures:
+            neg_with_spans = list(neg_ids[:prefix_len])
+            for count in spans:
+                neg_with_spans += [151652] + [151655] * count + [151653]
+            neg_with_spans += list(neg_ids[prefix_len:])
+            neg_ids = neg_with_spans
+        staged["negative_token_ids"] = neg_ids
     return staged
 
 

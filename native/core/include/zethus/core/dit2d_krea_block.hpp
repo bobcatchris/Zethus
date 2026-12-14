@@ -60,4 +60,9 @@ Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile
 // host test pins the product the provider applies.
 float krea_gate_multiplier(float logit) noexcept;
 
+// The activation before the time projection: the checkpoint's tproj is
+// Sequential(GELU(approximate="tanh"), Linear) (krea2_mmdit.py SingleStreamDiT.__init__;
+// prepare_timestep: tvec = tproj(t) with t = tmlp(temb(t))). Exposed so the host test pins it.
+float krea2_tproj_activation(float x) noexcept;
+
 }  // namespace zethus::core::dit2d

@@ -1228,6 +1228,17 @@ std::string validate_dit2d_job(const GenerateSpec& spec, const models::Manifest*
     return "the dit2d route produces still images (png) only, not '" + spec.format + "'";
   }
   if (spec.cfg < 0.0) return "cfg cannot be negative";
+  // CFG leg (guide > 1): the negative token ids must ride along; without them there is no
+  // unconditional pass to combine against, and silently running guide 1.0 would lie.
+  if (spec.cfg > 1.0 && !spec.negative_token_ids.has_value()) {
+    return "cfg above 1.0 needs negative_token_ids (the CFG unconditional leg)";
+  }
+  if (spec.negative_token_ids.has_value()) {
+    if (std::string problem = check_text_token_ids(*spec.negative_token_ids, h3::kTextMaxTokens);
+        !problem.empty()) {
+      return problem;
+    }
+  }
   if (spec.image_start && !has_payload_ref(*spec.image_start)) {
     return "image_start was provided but carries no path, inline bytes, or shared region";
   }
@@ -4644,6 +4655,13 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
     const std::vector<std::uint8_t>& bytes = *spec.text_token_ids->inline_bytes;
     pjob.token_ids.resize(bytes.size() / 4);
     if (!pjob.token_ids.empty()) std::memcpy(pjob.token_ids.data(), bytes.data(), pjob.token_ids.size() * 4);
+  }
+  if (spec.negative_token_ids && spec.negative_token_ids->inline_bytes) {
+    const std::vector<std::uint8_t>& bytes = *spec.negative_token_ids->inline_bytes;
+    pjob.negative_token_ids.resize(bytes.size() / 4);
+    if (!pjob.negative_token_ids.empty()) {
+      std::memcpy(pjob.negative_token_ids.data(), bytes.data(), pjob.negative_token_ids.size() * 4);
+    }
   }
   // img2img: the start image (image_start, or the first Krea reference slot riding it -
   // first_frame_pixels when the gateway prepared pixels, else the raw picture) is decoded

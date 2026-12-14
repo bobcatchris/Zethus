@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -137,6 +138,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // encoder. There is no third route: without one of them the job is refused, never fabricated. No checkpoint of the
   // denoise stage is opened until they exist (Z-819): one stage's pages in host RAM at a time.
   std::vector<float> text = job.text_hidden;
+  std::vector<float> negative_text_hidden = job.negative_text_hidden;
   std::uint32_t text_tokens = job.text_tokens;
   if (text.empty()) {
     if (job.token_ids.empty()) {
@@ -199,24 +201,39 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
           std::uint32_t cap_h = ph, cap_w = pw;
           if (std::max(ph, pw) > 768) {
             const double s = 768.0 / static_cast<double>(std::max(ph, pw));
-            cap_h = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(ph) * s)));
-            cap_w = std::max(1u, static_cast<std::uint32_t>(std::lround(static_cast<double>(pw) * s)));
+            // The reference (and the gateway's span mirror) size the cap with Python round()
+            // (banker's rounding); nearbyint matches, lround would differ at exact .5 ties.
+            cap_h = std::max(1u, static_cast<std::uint32_t>(std::nearbyint(static_cast<double>(ph) * s)));
+            cap_w = std::max(1u, static_cast<std::uint32_t>(std::nearbyint(static_cast<double>(pw) * s)));
           }
           std::vector<std::uint8_t> capped;
           const std::uint8_t* rgb_ptr = rgb8.data();
           if (cap_h != ph || cap_w != pw) {
-            std::vector<std::vector<float>> resized_planes;
-            for (std::uint32_t c = 0; c < 3; ++c) {
-              std::vector<float> plane(static_cast<std::size_t>(ph) * pw);
-              for (std::size_t p = 0; p < static_cast<std::size_t>(ph) * pw; ++p) plane[p] = rgb8[p * 3 + c] / 255.0F;
-              resized_planes.push_back(h3::vision::resize_bicubic_aa(plane, ph, pw, cap_h, cap_w));
+            // The reference caps with PIL Lanczos on uint8 (krea2_main.py:339) BEFORE the
+            // processor's bicubic-AA smart resize. A float bicubic-AA cap here double-resizes
+            // with the wrong kernel family; its pixel deltas amplify ~10x through tower+LM
+            // into the stack (measured rel 0.17 vs the processor chain) and flip the chaotic
+            // DiT into speckle. Match the reference order: Lanczos cap on uint8, then
+            // picture_patches' bicubic-AA smart resize below.
+            media::RgbaImage src_img;
+            src_img.width = static_cast<int>(pw);
+            src_img.height = static_cast<int>(ph);
+            src_img.pixels.resize(static_cast<std::size_t>(ph) * pw * 4);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(ph) * pw; ++p) {
+              src_img.pixels[p * 4 + 0] = rgb8[p * 3 + 0];
+              src_img.pixels[p * 4 + 1] = rgb8[p * 3 + 1];
+              src_img.pixels[p * 4 + 2] = rgb8[p * 3 + 2];
+              src_img.pixels[p * 4 + 3] = 255;
             }
+            auto resized = media::resize_rgba(src_img, static_cast<int>(cap_w), static_cast<int>(cap_h),
+                                              media::ResizeFilter::Lanczos);
+            if (!resized) return std::move(resized).take_error();
+            const media::RgbaImage& dst_img = resized.value();
             capped.resize(static_cast<std::size_t>(cap_h) * cap_w * 3);
             for (std::size_t p = 0; p < static_cast<std::size_t>(cap_h) * cap_w; ++p) {
-              for (std::uint32_t c = 0; c < 3; ++c) {
-                capped[p * 3 + c] =
-                    static_cast<std::uint8_t>(std::clamp(std::lround(resized_planes[c][p] * 255.0F), 0L, 255L));
-              }
+              capped[p * 3 + 0] = dst_img.pixels[p * 4 + 0];
+              capped[p * 3 + 1] = dst_img.pixels[p * 4 + 1];
+              capped[p * 3 + 2] = dst_img.pixels[p * 4 + 2];
             }
             rgb_ptr = capped.data();
           }
@@ -284,6 +301,41 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
           std::memcpy(dst, src, kHidden * sizeof(float));
         }
       }
+      // CFG leg (guide_scale > 1): the negative prompt's stack through the same encoder, with the
+      // same grounding visuals (the reference encodes the negative with the grounding images too,
+      // krea2_main.py _encode_prompts(negative_prompts, images=grounding_images)). The negative
+      // ids carry the same vision spans at the same rows, so the spans apply verbatim.
+      if (job.guide_scale > 1.0F && !job.negative_token_ids.empty()) {
+        const std::span<const std::int32_t> neg_ids(job.negative_token_ids.data(),
+                                                    job.negative_token_ids.size());
+        Result<h3::EncodedPrompt> neg_encoded =
+            h3::encode_text_from_ids(ctx.value(), files_.text_encoder, neg_ids, cancel, {}, capture, visuals);
+        if (!neg_encoded) return std::move(neg_encoded).take_error();
+        if (neg_encoded.value().run.tokens <= kPrefix) {
+          return make_error(Errc::InvalidArgument,
+                            "dit2d: the Krea negative conditioning is shorter than its 34-token template prefix");
+        }
+        const std::uint32_t neg_tokens = neg_encoded.value().run.tokens - kPrefix;
+        negative_text_hidden.assign(static_cast<std::size_t>(neg_tokens) * kLayers * kHidden, 0.0F);
+        for (std::uint32_t s = 0; s < kLayers; ++s) {
+          const std::string want = "L" + std::to_string(kSelect[s]) + ".out";
+          const auto found = std::find_if(neg_encoded.value().run.stages.begin(),
+                                          neg_encoded.value().run.stages.end(),
+                                          [&](const ltx25::BlockStage& stage) { return stage.name == want; });
+          if (found == neg_encoded.value().run.stages.end()) {
+            return make_error(Errc::Corrupt,
+                              "dit2d: the encoder returned no '" + want + "' capture for the Krea negative stack");
+          }
+          if (found->values.size() != static_cast<std::size_t>(neg_encoded.value().run.tokens) * kHidden) {
+            return make_error(Errc::Corrupt, "dit2d: the '" + want + "' capture is not [tokens, 2560]");
+          }
+          for (std::uint32_t t = 0; t < neg_tokens; ++t) {
+            const float* src = found->values.data() + static_cast<std::size_t>(t + kPrefix) * kHidden;
+            float* dst = negative_text_hidden.data() + (static_cast<std::size_t>(t) * kLayers + s) * kHidden;
+            std::memcpy(dst, src, kHidden * sizeof(float));
+          }
+        }
+      }
     } else {
       // Qwen21 consumes the Qwen3-VL 8B final states [tokens, 4096]: the last layer's output with NO
       // final norm (the reference disables the model's norm with a forward hook and reads
@@ -320,11 +372,10 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
                       krea ? "dit2d: Krea text must be the [tokens, 12, 2560] mid-layer stack"
                            : "dit2d: the text states are not [tokens, 4096]");
   }
-  if (!job.negative_text_hidden.empty() &&
-      job.negative_text_hidden.size() != text.size()) {
-    return make_error(Errc::InvalidArgument, "dit2d: the negative text states have a different shape");
+  if (!negative_text_hidden.empty() && negative_text_hidden.size() % per_token != 0) {
+    return make_error(Errc::InvalidArgument, "dit2d: the negative text states are not whole token rows");
   }
-  const bool cfg = !job.negative_text_hidden.empty() && job.guide_scale > 1.0F;
+  const bool cfg = !negative_text_hidden.empty() && job.guide_scale > 1.0F;
 
   const std::uint32_t gh = plan_res->height / 16, gw = plan_res->width / 16;
   if (gh == 0 || gw == 0) return make_error(Errc::InvalidArgument, "dit2d: the snapped image is smaller than one latent patch");
@@ -537,7 +588,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     Result<std::vector<float>> velocity = predict(text);
     if (!velocity) return std::move(velocity).take_error();
     if (cfg) {
-      Result<std::vector<float>> negative = predict(job.negative_text_hidden);
+      Result<std::vector<float>> negative = predict(negative_text_hidden);
       if (!negative) return std::move(negative).take_error();
       for (std::size_t i = 0; i < velocity->size(); ++i) {
         (*velocity)[i] = negative.value()[i] + job.guide_scale * ((*velocity)[i] - negative.value()[i]);

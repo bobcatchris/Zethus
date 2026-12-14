@@ -893,6 +893,9 @@ Result<OpProblem> validate_op_desc(const zethus_op_desc* desc) {
       return invalid("op: ROW_NORM SCALE_PLUS_ONE needs SCALE");
     }
   }
+  if (p.kind == OpKind::HeadsMerge && p.has(ZETHUS_HEADS_MERGE_GATE) && p.has(ZETHUS_HEADS_MERGE_GATE_CHANNEL)) {
+    return invalid("op: HEADS_MERGE GATE and GATE_CHANNEL are mutually exclusive");
+  }
   if (p.kind == OpKind::HeadsSplit && p.has(ZETHUS_HEADS_SPLIT_ROPE) && p.head_dim % 2 != 0) {
     return invalid(strf("op: HEADS_SPLIT with ROPE_SPLIT needs an even head_dim (got %lld)", static_cast<long long>(p.head_dim)));
   }

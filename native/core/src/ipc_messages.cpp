@@ -217,6 +217,7 @@ std::vector<std::uint8_t> encode_generate_spec(const GenerateSpec& s) {
   for (const PayloadRef& ref : s.image_refs) w.put_message(32, encode_payload_ref(ref));
   if (s.text_token_ids.has_value()) w.put_message(33, encode_payload_ref(*s.text_token_ids));
   w.put_bool(34, s.decode_outputs);
+  if (s.negative_token_ids.has_value()) w.put_message(35, encode_payload_ref(*s.negative_token_ids));
   if (s.first_picture_rgb.has_value()) w.put_message(36, encode_payload_ref(*s.first_picture_rgb));
   if (s.last_picture_rgb.has_value()) w.put_message(37, encode_payload_ref(*s.last_picture_rgb));
   if (s.first_frame_pixels.has_value()) w.put_message(38, encode_payload_ref(*s.first_frame_pixels));
@@ -280,6 +281,7 @@ Result<GenerateSpec> decode_generate_spec(std::span<const std::uint8_t> bytes) {
       }
       case 33: return take_message(f, decode_payload_ref, &out.text_token_ids);
       case 34: return take(wire::as_bool(f), &out.decode_outputs);
+      case 35: return take_message(f, decode_payload_ref, &out.negative_token_ids);
       case 36: return take_message(f, decode_payload_ref, &out.first_picture_rgb);
       case 37: return take_message(f, decode_payload_ref, &out.last_picture_rgb);
       case 38: return take_message(f, decode_payload_ref, &out.first_frame_pixels);

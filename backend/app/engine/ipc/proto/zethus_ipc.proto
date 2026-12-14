@@ -174,7 +174,11 @@ message GenerateSpec {
   // v1.5: the core decodes the clip (H3 families; a gateway sends it only to a core that advertises the capability decode.h3). The receipt then names the
   // clip's frames (raw RGB24) and waveform (float32, interleaved stereo); the two latents stay where they were. A 1.4 core ignores the tag.
   bool       decode_outputs       = 34;
-  // tag 35 is unassigned
+  // v1.8: the dit2d stills' CFG leg. A gateway that tokenises the prompt for the core's text stage
+  // (tag 33) also sends the negative prompt's ids (same template, same grounding spans); the core
+  // encodes them through the same stage and combines guide * (cond - uncond) + uncond per step
+  // when cfg > 1. Absent = no CFG leg (guide 1.0). A 1.7 core ignores the tag.
+  PayloadRef negative_token_ids   = 35;  // inline int32 little endian [n], ditto text_token_ids
   // v1.6: the core's picture stage (H3 families; a gateway sends it only to a core that advertises the capability pictures.h3). Each field is a path to a raw file of
   // width x height x 3 bytes (8-bit RGB, rows from the top) at the job's size; the pictures are scaled and oriented by the gateway exactly as for the worker route.
   // They come with text_token_ids (the prompt's ids and one placeholder per picture) and with image_start / image_end as records; the job stages no noise tape, no

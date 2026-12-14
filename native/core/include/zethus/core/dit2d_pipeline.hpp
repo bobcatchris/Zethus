@@ -43,6 +43,9 @@ struct PipelineJob {
   // When the staged states are absent, these prompt token ids are encoded with the native
   // Qwen3-VL text encoder (the gateway sends them in IPC 1.4). Both may not be empty.
   std::vector<std::int32_t> token_ids;
+  // The negative prompt's token ids (IPC 1.7), encoded by the pipeline through the same text
+  // stage as token_ids (Krea grounding visuals included) when guide_scale > 1 makes the CFG leg.
+  std::vector<std::int32_t> negative_token_ids;
   std::vector<float> negative_text_hidden;
   std::uint32_t text_tokens{0};
   std::uint32_t block_count{0};  // 0 = the family's full stack; a block prefix is for host tests

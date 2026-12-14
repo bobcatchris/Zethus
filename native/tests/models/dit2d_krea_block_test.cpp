@@ -104,6 +104,30 @@ ZT_TEST(dit2d_krea, gate_is_sigmoid) {
   ZT_CHECK(krea_gate_multiplier(-12.0F) > 0.0F);
 }
 
+// The time projection's activation is the checkpoint's GELU(tanh) (krea2_mmdit.py:
+// self.tproj = nn.Sequential(nn.GELU(approximate="tanh"), nn.Linear(features, 6 * features)),
+// prepare_timestep: tvec = tproj(t)). The expected values are the tanh form evaluated by hand,
+// 0.5 * x * (1 + tanh(sqrt(2/pi) * (x + 0.044715 x^3))). A red-light pin: with the first native
+// cut's SiLU (x * sigmoid(x)) these checks fail, hardest on the negative side (x = -1: -0.1587
+// against SiLU's -0.2689) - and every block's modulation row is tvec + mod.lin, so a SiLU there
+// mis-modulates all 28 blocks of every Krea job.
+ZT_TEST(dit2d_krea, time_projection_activation_is_gelu_tanh) {
+  constexpr float xs[] = {-3.0F, -2.0F, -1.0F, -0.5F, 0.0F, 0.5F, 1.0F, 2.0F, 3.0F};
+  constexpr double kSqrt2OverPi = 0.7978845608028654;
+  for (const float x : xs) {
+    const double inner = kSqrt2OverPi * (static_cast<double>(x) + 0.044715 * std::pow(static_cast<double>(x), 3.0));
+    const double want = 0.5 * static_cast<double>(x) * (1.0 + std::tanh(inner));
+    ZT_CHECK(std::abs(static_cast<double>(krea2_tproj_activation(x)) - want) < 1e-5);
+  }
+  // Pinned values, so a different smooth ramp that happens to agree near zero still fails.
+  ZT_CHECK(std::abs(krea2_tproj_activation(-1.0F) - (-0.158808F)) < 1e-5F);
+  ZT_CHECK(std::abs(krea2_tproj_activation(-2.0F) - (-0.045402F)) < 1e-5F);
+  ZT_CHECK(std::abs(krea2_tproj_activation(2.0F) - 1.954598F) < 1e-5F);
+  // Not SiLU: x * sigmoid(x) is far off on the negative side.
+  const double silu_minus_one = -1.0 * (1.0 / (1.0 + std::exp(1.0)));
+  ZT_CHECK(std::abs(static_cast<double>(krea2_tproj_activation(-1.0F)) - silu_minus_one) > 0.05);
+}
+
 // Conditioning (edit/style/pose) rope: text rows are zero; each reference frame's tokens
 // carry (frame_no 1..N, row+offset, col+offset) with the frame centered on the target grid -
 // the reference's reference_positions (krea2_main.py __call__), and the plain table's

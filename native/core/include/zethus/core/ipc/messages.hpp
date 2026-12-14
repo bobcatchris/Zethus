@@ -20,6 +20,8 @@
 // 1.7 is minor-additive over 1.6: GenerateSpec gained first_frame_pixels and end_frame_pixels (fields 38 and 39), the LTX families' start and end picture as
 // prepared pixels for a core that runs the video VAE encoder itself (the capability ltx.picture_encode); a 1.6 peer skips the fields, and a 1.6 frame decodes
 // with them unset. (The AMD lane had these as its own 1.5 with the fields 34 and 35, which the NVIDIA lane's H3 fields held; they moved to 38 and 39.)
+// 1.8 is minor-additive over 1.7: GenerateSpec gained negative_token_ids (field 35), the negative prompt's ids for the dit2d stills'
+// CFG leg; a 1.7 peer skips the field and runs guide 1.0.
 //
 // Every message has an encode_* that gives its serialized form and a decode_* that takes untrusted bytes.
 // A decode_* fails with Errc::Corrupt on anything that is not a well formed message of that type; it never
@@ -39,7 +41,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 7;
+inline constexpr std::uint32_t kProtocolMinor = 8;
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -203,6 +205,10 @@ struct GenerateSpec {
   // 1.4: the core's own text stage. The gateway tokenises the prompt (backend/app/engine/gemma_tokens.py) and sends <bos> and the prompt's
   // token ids, inline int32 little endian, 1 to 1024 of them; the core runs the text encoder on those rows and nothing is staged.
   std::optional<PayloadRef> text_token_ids;
+  // 1.7: the negative prompt's token ids (same inline int32 form), for routes with a CFG leg
+  // (dit2d stills): the core encodes them through the same text stage (grounding included)
+  // and combines guide_scale * (cond - uncond) + uncond per step. Absent = no CFG leg.
+  std::optional<PayloadRef> negative_token_ids;
   // 1.5: the core decodes the clip itself (H3 families, capability decode.h3). The video VAE and the audio VAE run on the job's context once the denoise is
   // done, and the receipt names the two files they wrote (output_video_frames, output_audio_wave); the latents stay in place for the receipt. False: the core's
   // product is the latents alone, which the gateway's post-stage decodes and muxes.

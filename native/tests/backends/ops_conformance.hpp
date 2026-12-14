@@ -42,6 +42,7 @@ inline constexpr std::uint32_t kNormSilu = ZETHUS_ROWNORM_SILU;
 inline constexpr std::uint32_t kNormL2Clamp = ZETHUS_ROWNORM_L2_CLAMP;
 inline constexpr std::uint32_t kSplitRope = ZETHUS_HEADS_SPLIT_ROPE;
 inline constexpr std::uint32_t kMergeGate = ZETHUS_HEADS_MERGE_GATE;
+inline constexpr std::uint32_t kMergeGateChannel = ZETHUS_HEADS_MERGE_GATE_CHANNEL;
 inline constexpr std::uint32_t kSoftmaxOutputAux = ZETHUS_SOFTMAX_OUTPUT_AUX;
 inline constexpr std::uint32_t kConvBias = ZETHUS_CONV_BIAS;
 inline constexpr std::uint32_t kConvReplicate0 = ZETHUS_CONV_REPLICATE_AXIS0;
@@ -243,7 +244,8 @@ inline std::vector<OpOperand> op_operands(const OpSpec& s) {
     case ZETHUS_OP_HEADS_MERGE:
       act("x", rows * heads * d, false);
       act("y", rows * heads * d, true);
-      if ((s.flags & kMergeGate) != 0) aux("gate", rows * heads);
+      if ((s.flags & kMergeGateChannel) != 0) aux("gate", rows * heads * d);
+      else if ((s.flags & kMergeGate) != 0) aux("gate", rows * heads);
       break;
     case ZETHUS_OP_GATED_RESIDUAL:
       act("x", rows * cols, false);
@@ -428,11 +430,15 @@ inline std::vector<double> op_oracle(const OpSpec& s, const std::vector<std::vec
     case ZETHUS_OP_HEADS_MERGE: {
       y.resize(as_size(rows * heads * d));
       const bool gate = (s.flags & kMergeGate) != 0;
+      const bool gate_channel = (s.flags & kMergeGateChannel) != 0;
       const double scalar = static_cast<double>(static_cast<float>(s.scalar));
       for (std::uint64_t t = 0; t < rows; ++t) {
         for (std::uint64_t h = 0; h < heads; ++h) {
           const double factor = gate ? scalar * sigmoid_reference(at(2, t * heads + h)) : 1.0;
-          for (std::uint64_t i = 0; i < d; ++i) y[as_size(t * heads * d + h * d + i)] = at(0, (h * rows + t) * d + i) * factor;
+          for (std::uint64_t i = 0; i < d; ++i) {
+            const double f = gate_channel ? scalar * sigmoid_reference(at(2, (t * heads + h) * d + i)) : factor;
+            y[as_size(t * heads * d + h * d + i)] = at(0, (h * rows + t) * d + i) * f;
+          }
         }
       }
       break;
@@ -1071,6 +1077,14 @@ inline void op_heads_merge(Fixture& f) {
       for (const double scalar : {1.0, 2.0, 0.37}) {
         OpSpec gated = heads_spec(ZETHUS_OP_HEADS_MERGE, types.act, types.aux, g, ++seed);
         gated.flags = kMergeGate;
+        gated.scalar = scalar;
+        check_op(f, gated);
+      }
+      // The per-channel gate (Krea attention): one sigmoid per (token, head, channel). A plugin
+      // that only reads the per-head flag silently drops it - the Krea native speckle.
+      for (const double scalar : {1.0, 2.0}) {
+        OpSpec gated = heads_spec(ZETHUS_OP_HEADS_MERGE, types.act, types.aux, g, ++seed);
+        gated.flags = kMergeGateChannel;
         gated.scalar = scalar;
         check_op(f, gated);
       }
@@ -2140,7 +2154,9 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_SOFTMAX_ROWS, "SOFTMAX_ROWS flag bit 1", "flag", [](zethus_op_desc& d) { d.flags = 2; });
   bad(ZETHUS_OP_BIAS_ADD, "BIAS_ADD with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
   bad(ZETHUS_OP_HEADS_SPLIT, "HEADS_SPLIT flag bit 1", "flag", [](zethus_op_desc& d) { d.flags |= 2; });
-  bad(ZETHUS_OP_HEADS_MERGE, "HEADS_MERGE flag bit 1", "flag", [](zethus_op_desc& d) { d.flags |= 2; });
+  bad(ZETHUS_OP_HEADS_MERGE, "HEADS_MERGE flag bit 2", "flag", [](zethus_op_desc& d) { d.flags |= 4; });
+  bad(ZETHUS_OP_HEADS_MERGE, "HEADS_MERGE both gates", "GATE",
+      [](zethus_op_desc& d) { d.flags = ZETHUS_HEADS_MERGE_GATE | ZETHUS_HEADS_MERGE_GATE_CHANNEL; });
   bad(ZETHUS_OP_GATED_RESIDUAL, "GATED_RESIDUAL with a flag", "flag", [](zethus_op_desc& d) { d.flags = 1; });
 
   bad(ZETHUS_OP_GELU_TANH, "dtype 0", "dtype", [](zethus_op_desc& d) { d.dtype = 0; });
@@ -2218,7 +2234,7 @@ inline void op_check_rules(Fixture& f) {
   bad(ZETHUS_OP_ADD, "ADD with an aux_dtype", "aux_dtype", [&](zethus_op_desc& d) { d.aux_dtype = f32; });
   bad(ZETHUS_OP_ADD, "ADD with zero rows", "rows", [](zethus_op_desc& d) { d.rows = 0; });
   bad(ZETHUS_OP_ADD, "ADD with zero cols", "cols", [](zethus_op_desc& d) { d.cols = 0; });
-  bad(ZETHUS_OP_ROW_NORM, "ROW_NORM flag bit 7", "flag", [](zethus_op_desc& d) { d.flags |= 1u << 7; });
+  bad(ZETHUS_OP_ROW_NORM, "ROW_NORM LAYERNORM with RMS", "LAYERNORM", [](zethus_op_desc& d) { d.flags |= ZETHUS_ROWNORM_LAYERNORM; });
 
   // The geometry fields belong to CONV and DEPTH_TO_SPACE; any other operation leaves them 0.
   bad(ZETHUS_OP_GELU_TANH, "extent set on GELU_TANH", "geometry", [](zethus_op_desc& d) { d.extent[1] = 4; });

@@ -19,7 +19,10 @@
 #include "ltx25_device.hpp"
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <initializer_list>
 #include <memory>
 #include <numbers>
@@ -566,6 +569,14 @@ std::unique_ptr<BlockWeightSource> krea_block_source(const SafetensorsFile& file
 float krea_gate_multiplier(float logit) noexcept {
   // sigmoid, evaluated in double then rounded once (the worker's sigmoid_(gate) on BF16/F32).
   return static_cast<float>(1.0 / (1.0 + std::exp(-static_cast<double>(logit))));
+}
+
+float krea2_tproj_activation(float x) noexcept {
+  // nn.GELU(approximate="tanh"): 0.5 x (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3))), evaluated in
+  // double and rounded once.
+  const double v = static_cast<double>(x);
+  const double inner = 0.7978845608028654 * (v + 0.044715 * v * v * v);
+  return static_cast<float>(0.5 * v * (1.0 + std::tanh(inner)));
 }
 
 Status krea2_reload_block(DitBlock& block, const SafetensorsFile& file, std::uint32_t block_index) {

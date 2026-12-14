@@ -594,6 +594,10 @@ class ZethusCoreClient:
             # IPC 1.4: the prompt's token ids for a core that runs the text encoder itself, inline as int32 little endian
             ids = [int(i) for i in job["text_token_ids"]]
             spec["text_token_ids"] = {"inline_bytes": struct.pack(f"<{len(ids)}i", *ids)}
+        if job.get("negative_token_ids"):
+            # IPC 1.7: the negative prompt's token ids, same inline form, for routes with a CFG leg
+            nids = [int(i) for i in job["negative_token_ids"]]
+            spec["negative_token_ids"] = {"inline_bytes": struct.pack(f"<{len(nids)}i", *nids)}
         if job.get("decode_outputs"):
             # IPC 1.5: the core decodes the H3 clip itself (capability decode.h3) and answers with its frames and waveform as files
             spec["decode_outputs"] = True
