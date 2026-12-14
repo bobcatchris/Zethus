@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "zethus/core/poll_site.hpp"
@@ -15,6 +16,12 @@
 #include "zethus/runtime/result.hpp"
 
 namespace zethus::core::dit2d {
+
+// The sigma ladder the pipeline runs for a family: the Qwen21 families take the shipped
+// flow-match ladders, Krea 2 the reference's bent ladder (krea2_main.py's _timesteps, anchored
+// at x1 = (256 // align)^2 and x2 = (1280 // align)^2 with align = compression(8) * patch(2)).
+// Exported so a host test can pin the ladder the pipeline actually runs, not a re-derived one.
+std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std::uint64_t tokens);
 
 struct PipelineFiles {
   std::filesystem::path transformer;

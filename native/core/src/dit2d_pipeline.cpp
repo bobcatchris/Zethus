@@ -51,16 +51,6 @@ Result<host::Plugin> load_plugin(const PipelineFiles& files) {
   return host::Plugin::load(host::plugin_path(files.plugin_dir, backend));
 }
 
-std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std::uint64_t tokens) {
-  if (family == "qwen21_turbo") {
-    std::vector<double> s(models::dit2d::qwen21_turbo_sigmas().begin(), models::dit2d::qwen21_turbo_sigmas().end());
-    return s;
-  }
-  if (is_qwen21(family)) return models::dit2d::flowmatch_ladder(steps);
-  // Krea 2: x1/x2 are the worker's (256/8)^2 and (1280/8)^2 patch counts.
-  return models::dit2d::krea2_ladder(static_cast<std::uint32_t>(tokens), steps, 1024u, 25600u);
-}
-
 Result<media::RgbaImage> to_image(const wan22::VaeTensor& rgb, std::uint32_t width, std::uint32_t height) {
   const std::size_t pixels = static_cast<std::size_t>(width) * height;
   if (rgb.shape.c < 3 || rgb.shape.t != 1 || rgb.shape.h != height || rgb.shape.w != width || rgb.values.size() < 3 * pixels) {
@@ -81,6 +71,21 @@ Result<media::RgbaImage> to_image(const wan22::VaeTensor& rgb, std::uint32_t wid
 }
 
 }  // namespace
+
+std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std::uint64_t tokens) {
+  if (family == "qwen21_turbo") {
+    std::vector<double> s(models::dit2d::qwen21_turbo_sigmas().begin(), models::dit2d::qwen21_turbo_sigmas().end());
+    return s;
+  }
+  if (is_qwen21(family)) return models::dit2d::flowmatch_ladder(steps);
+  // Krea 2: the reference bends at x1 = (256 // align)^2 and x2 = (1280 // align)^2 with
+  // align = compression(8) * patch(2) = 16 (krea2_main.py) - the same align the pipeline's
+  // grid (width / 16) divides by, so seq_len and the anchors live on one scale. The old
+  // align-8 hardcode (1024 / 25600) bent every Krea job's ladder off the reference's.
+  constexpr std::uint32_t align = 16;  // compression(8) * patch(2)
+  return models::dit2d::krea2_ladder(static_cast<std::uint32_t>(tokens), steps,
+                                     (256u / align) * (256u / align), (1280u / align) * (1280u / align));
+}
 
 Dit2dPipeline::Dit2dPipeline(PipelineFiles files, models::dit2d::FamilySpec spec)
     : files_(std::move(files)), spec_(std::move(spec)) {}

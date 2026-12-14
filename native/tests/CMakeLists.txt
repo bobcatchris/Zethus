@@ -58,6 +58,13 @@ zethus_add_test(dit2d_ladder_test
     SOURCES models/dit2d_ladder_test.cpp
     LIBS zethus_models zethus_test_support)
 
+# The Krea 2 ladder the pipeline runs (dit2d_pipeline.cpp's ladder_for), pinned against the
+# reference's bend (krea2_main.py's _timesteps): x1 = (256 // align)^2 and x2 = (1280 // align)^2
+# with align = compression(8) * patch(2) = 16. Host code only, no checkpoint.
+zethus_add_test(dit2d_pipeline_ladder_test
+    SOURCES core/dit2d_pipeline_ladder_test.cpp
+    LIBS zethus_dit2d zethus_test_support)
+
 zethus_add_test(dit2d_k2_dit_test
     SOURCES models/dit2d_k2_dit_test.cpp
     LIBS zethus_dit2d zethus_test_support)
