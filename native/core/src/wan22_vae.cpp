@@ -12,6 +12,8 @@
 #include <utility>
 #include <vector>
 
+#include "zethus/runtime/strutil.hpp"
+
 namespace zethus::wan22 {
 namespace {
 namespace model = models::wan22;
@@ -19,6 +21,9 @@ using Id = std::size_t;
 constexpr Id External = 0, HostInput = 1, Candidate = 2;
 constexpr std::uint64_t MaxElements = 0x7fffffff;
 [[noreturn]] void fail(Errc code, const char* text) {
+  throw make_error(code, std::string("Wan2.1 device VAE: ") + text);
+}
+[[noreturn]] void fail(Errc code, const std::string& text) {
   throw make_error(code, std::string("Wan2.1 device VAE: ") + text);
 }
 void require(bool ok, const char* text) { if (!ok) fail(Errc::InvalidArgument, text); }
@@ -169,14 +174,21 @@ struct Wan22VaeDecoder::Impl {
     auto it = norms.find(&w); if (it != norms.end()) return it->second;
     const auto id = upload(w.gamma); norms.emplace(&w, id); return id;
   }
-  ConvBinding& bind(const model::VaeConvWeights& w, VaeShape input, bool phase = false) {
+  ConvBinding& bind(const model::VaeConvWeights& w, VaeShape input, bool phase = false, bool needs_history = false) {
     auto it = bindings.find(&w); if (it != bindings.end()) return it->second;
     const auto filter = resource(Resource::Kind::Weight, w.weight.size());
     uploads.push_back({filter, &w.weight, &w, phase});
     const auto bias = resource(Resource::Kind::Weight, w.bias.size());
     uploads.push_back({bias, &w.bias, phase ? &w : nullptr, phase});
     Id history = External;
-    if (w.kernel[0] == 3) history = resource(Resource::Kind::History, mul(frame_elements(input), 2));
+    if (w.kernel[0] == 3) {
+      // A still's first frame never reads the temporal history: `valid` starts at 0 and the conv
+      // pads with zeros, so the two-frame bank was allocated and written for nothing. Only the
+      // temporal upsampler's Repeat (zero_repeat) and a multi-frame decode need it. At 1.5K the
+      // per-conv banks were 20.8 GB of a 25 GB plan, which is what refused the decode.
+      const std::uint64_t frames = (needs_history || input.t > 1) ? 2 : 0;
+      if (frames > 0) history = resource(Resource::Kind::History, mul(frame_elements(input), frames));
+    }
     return bindings.emplace(&w, ConvBinding{filter, bias, history, 0, false}).first->second;
   }
   void emit(zethus_op_desc d, std::initializer_list<Ref> refs) {
@@ -191,7 +203,7 @@ struct Wan22VaeDecoder::Impl {
     emit(d, {{x.id}, {y.id}, {norm_weight(w)}}); return y;
   }
   Value convolution(Value x, const model::VaeConvWeights& w, bool phase = false, bool zero_repeat = false) {
-    auto& b = bind(w, x.shape, phase);
+    auto& b = bind(w, x.shape, phase, zero_repeat);
     const auto valid = b.valid;
     auto source = x;
     if (w.kernel[0] == 3) {
@@ -200,9 +212,11 @@ struct Wan22VaeDecoder::Impl {
       const auto f = frame_elements(s);
       if (valid) copy({b.history}, {source.id}, mul(valid, s.h * s.w), s.c);
       copy({x.id}, {source.id, mul(valid, f)}, rows(x.shape), s.c);
-      const auto keep = std::min<std::size_t>(2, source.shape.t);
-      copy({source.id, mul(source.shape.t - keep, f)}, {b.history}, mul(keep, s.h * s.w), s.c);
-      b.valid = keep;
+      if (b.history != External) {
+        const auto keep = std::min<std::size_t>(2, source.shape.t);
+        copy({source.id, mul(source.shape.t - keep, f)}, {b.history}, mul(keep, s.h * s.w), s.c);
+        b.valid = keep;
+      }
       if (zero_repeat && x.shape.t == 1) {
         // Repeat starts with no input from the skipped first latent. The next
         // history must nevertheless be exactly [zero,current], as in the oracle.
@@ -493,7 +507,15 @@ struct Wan22VaeDecoder::Impl {
     memory.boundary_bytes = add(add(mul(elements(latent), 4), mul(elements(output), 8)),
                                 mul(flag_count, sizeof(std::int32_t)));
     memory.total_bytes = add(add(memory.weights_bytes, memory.history_bytes), add(memory.scratch_bytes, memory.boundary_bytes));
-    if (memory.total_bytes > options.max_device_bytes) fail(Errc::LimitExceeded, "owned device memory exceeds configured budget");
+    if (memory.total_bytes > options.max_device_bytes) {
+      fail(Errc::LimitExceeded, strf("owned device memory exceeds configured budget (%llu MB planned: weights %llu, history %llu, scratch %llu, boundary %llu; cap %llu MB)",
+                                     static_cast<unsigned long long>(memory.total_bytes >> 20),
+                                     static_cast<unsigned long long>(memory.weights_bytes >> 20),
+                                     static_cast<unsigned long long>(memory.history_bytes >> 20),
+                                     static_cast<unsigned long long>(memory.scratch_bytes >> 20),
+                                     static_cast<unsigned long long>(memory.boundary_bytes >> 20),
+                                     static_cast<unsigned long long>(options.max_device_bytes >> 20)));
+    }
     const auto info = take(ctx->info());
     if (info.free_memory_bytes && memory.total_bytes > info.free_memory_bytes) fail(Errc::OutOfMemory, "planned decoder exceeds free device memory");
   }

@@ -838,8 +838,14 @@ Result<QwenVaeDecoder> QwenVaeDecoder::create(host::Context& context, const Safe
   if (!weights) return std::move(weights).take_error();
   std::unique_ptr<Impl> impl(new Impl(context, grid_h, grid_w));
   const wan22::VaeShape shape{16, 1, static_cast<std::size_t>(grid_h) * 2, static_cast<std::size_t>(grid_w) * 2};
+  // The decode runs on its own stage context (the denoise stage is unloaded first), so its fixed
+  // plan is capped by the card, not the 16 GiB default: a 1.5K still's decoder planned past it.
+  wan22::VaeDeviceOptions dec_options;
+  if (Result<host::DeviceInfo> info = context.info(); info && info.value().total_memory_bytes > 0) {
+    dec_options.max_device_bytes = info.value().total_memory_bytes;
+  }
   Result<wan22::Wan22VaeDecoder> d =
-      wan22::Wan22VaeDecoder::create(context, weights.value(), wan22::VaeConfig{}, shape, qwen_scale());
+      wan22::Wan22VaeDecoder::create(context, weights.value(), wan22::VaeConfig{}, shape, qwen_scale(), dec_options);
   if (!d) return std::move(d).take_error();
   impl->decoder = std::make_unique<wan22::Wan22VaeDecoder>(std::move(d).value());
   return QwenVaeDecoder(std::move(impl));
@@ -1362,8 +1368,16 @@ Result<std::vector<float>> QwenVaeEncoder16::encode(const std::vector<float>& rg
     Result<models::wan22::VaeEncoderWeights> weights = load_qwen_vae_encoder(*im.file);
     if (!weights) return std::move(weights).take_error();
     const wan22::VaeShape shape{3, 1, static_cast<std::size_t>(height), static_cast<std::size_t>(width)};
-    Result<wan22::Wan22VaeEncoder> enc =
-        wan22::Wan22VaeEncoder::create(im.ctx, weights.value(), wan22::VaeConfig{}, shape, qwen_scale());
+    // The encoder runs on its own stage context (the pipeline unloads the text stage first), so
+    // its fixed-plan cap is the card, not the 8 GiB default: a 1.5K reference (1888x1248) planned
+    // past 8 GiB and was refused before any allocation. The free-memory check inside still judges
+    // what the card can actually hold.
+    wan22::Wan22VaeEncoderOptions enc_options;
+    if (Result<host::DeviceInfo> info = im.ctx.info(); info && info.value().total_memory_bytes > 0) {
+      enc_options.max_device_bytes = info.value().total_memory_bytes;
+    }
+    Result<wan22::Wan22VaeEncoder> enc = wan22::Wan22VaeEncoder::create(im.ctx, weights.value(), wan22::VaeConfig{}, shape,
+                                                                       qwen_scale(), enc_options);
     if (!enc) return std::move(enc).take_error();
     im.encoder.emplace(std::move(enc).value());
     im.enc_h = height;
