@@ -735,9 +735,12 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
 
 // ------------------------------------------------------------------------------------- protocol 1.4 and 1.5
 
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_7) {
+// 1.8: the CFG leg's negative token ids (tag 35, `negative_token_ids`) ride the GenerateSpec. The pin
+// moved with the bump in 2fe85d389; the golden frames were regenerated with
+// tools/ops/make_ipc_golden_frames.py.
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_8) {
   ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 7u);
+  ZT_CHECK_EQ(kProtocolMinor, 8u);
 }
 
 // 1.6: GenerateSpec.first_picture_rgb and last_picture_rgb (tags 36 and 37, PayloadRefs naming raw pixel files) hand an H3 job's pictures to the core's own picture
