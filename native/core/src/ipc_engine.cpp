@@ -4598,7 +4598,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
                           const std::function<void(const std::string&)>& fail,
                           const std::function<std::optional<Clock::time_point>()>& cancelled_at,
                           const std::function<void(Clock::time_point)>& finish_cancelled, std::int64_t seed,
-                          const SettingsRequest& /*applied*/) {
+                          const SettingsRequest& applied) {
   const GenerateSpec& spec = job->spec;
   const auto begun = Clock::now();
   const auto wall = [&] { return rounded(seconds_of(Clock::now() - begun), 1000.0); };
@@ -4651,6 +4651,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   for (const auto& lora : spec.loras) {
     pjob.adapters.push_back({lora.name, lora.path, lora.strength, lora.rank, lora.alpha});
   }
+  pjob.resident_budget_mb = applied.resident_budget_mb;
   if (spec.text_token_ids && spec.text_token_ids->inline_bytes) {
     const std::vector<std::uint8_t>& bytes = *spec.text_token_ids->inline_bytes;
     pjob.token_ids.resize(bytes.size() / 4);

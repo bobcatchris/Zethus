@@ -532,12 +532,19 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (Result<host::BackendDescription> desc = plugin.value().describe(); desc && desc.value().device) {
     if (Result<host::DeviceInfo> info = ctx.value().info(); info && info.value().total_memory_bytes > 0) {
       const auto& dev = info.value();
-      constexpr std::uint64_t kHeadroom = 9216ull * 1024ull * 1024ull;
+      // A still's live activations are a few hundred MiB, not the video stages' multi-GiB peaks the
+      // old 9 GiB reserve protected, so the reserve here is 2 GiB (still bounded by live free
+      // memory, and the shared-memory guard still cancels any job that actually spills).
+      constexpr std::uint64_t kHeadroom = 2048ull * 1024ull * 1024ull;
       const std::uint64_t cap55 = (dev.total_memory_bytes / 100ull) * 55ull;
       const std::uint64_t avail = dev.free_memory_bytes > 0 ? std::min(dev.free_memory_bytes, dev.total_memory_bytes)
                                                             : dev.total_memory_bytes;
       const std::uint64_t after_headroom = avail > kHeadroom ? (avail - kHeadroom) : 0;
-      resident_budget_bytes = std::min(cap55, after_headroom);
+      const std::uint64_t internal = std::min(cap55, after_headroom);
+      // The gateway's bank budget is a floor, never a ceiling below what fits: stills go fully
+      // resident when the card has room (which also ends per-step adapter re-folds on the tail).
+      const std::uint64_t applied = job.resident_budget_mb * 1024ull * 1024ull;
+      resident_budget_bytes = std::min(std::max(applied, internal), after_headroom);
     }
   }
   const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);

@@ -28,6 +28,9 @@ class Qwen21DiT {
 
   std::uint32_t block_count() const noexcept;
   std::uint32_t resident_block_count() const noexcept;
+  // How many times the run loop has applied the adapter stack to a block (diagnostic): a resident
+  // block must be adapted once for the object's lifetime, not once per denoise step.
+  std::uint64_t adapter_application_count() const noexcept;
 
   // latent: [tokens, 64] patchified latent; text: [text_tokens, 4096] Qwen3-VL hidden states;
   // height/width: the target image's patch grid (so the rope's height/width axes are centered).

@@ -177,3 +177,54 @@ ZT_TEST(dit2d_adapter, a_fused_qkv_adapter_applies_and_strength_zero_is_a_noop) 
   }
   ZT_CHECK(diff > 0.0);
 }
+
+// Regression (2026-12-15): on the resident path the run loop re-applied the whole adapter stack to
+// every block on every denoise step (host fused-factor builds + device uploads per block per step),
+// which made a LoRA job ~10x slower than the same job without one. A resident block's weights never
+// change between steps, so its adapters must be applied once for the DiT's lifetime. Two runs over
+// two resident blocks must therefore count exactly two applications, and stay bit-identical.
+ZT_TEST(dit2d_adapter, resident_blocks_apply_adapters_once_not_per_step) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kQwen21);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+
+  // One-to-one adapters on img_mlp.out of blocks 0 and 1 (rank 2), like adapter_file above.
+  std::vector<Tensor> tensors;
+  for (int blk = 0; blk < 2; ++blk) {
+    const std::string base = "transformer_blocks." + std::to_string(blk) + ".img_mlp.out";
+    Tensor a{base + ".lora_A.weight", "F32", {2, 12288}, std::vector<std::uint8_t>(2 * 12288 * 4)};
+    Tensor b{base + ".lora_B.weight", "F32", {4096, 2}, std::vector<std::uint8_t>(4096 * 2 * 4)};
+    for (std::size_t i = 0; i < a.bytes.size() / 4; ++i) {
+      const float v = 0.05F * static_cast<float>(static_cast<int>(i % 13) - 6);
+      std::memcpy(a.bytes.data() + i * 4, &v, 4);
+    }
+    for (std::size_t i = 0; i < b.bytes.size() / 4; ++i) {
+      const float v = 0.05F * static_cast<float>(static_cast<int>(i % 11) - 5);
+      std::memcpy(b.bytes.data() + i * 4, &v, 4);
+    }
+    tensors.push_back(std::move(a));
+    tensors.push_back(std::move(b));
+  }
+  const std::filesystem::path lora_path =
+      write_safetensors(zt::scratch_dir() / "dit2d_lora_resident.safetensors", tensors);
+  models::AdapterRequest req{"resident", lora_path, 1.0, 2, 0.0};
+  Result<models::AdapterStack> stack = models::AdapterStack::open("qwen21_turbo", kQwen21.parent_path(), {&req, 1});
+  ZT_REQUIRE_OK(stack);
+
+  // A budget that holds both blocks: the all-resident path the production pipeline takes.
+  Result<Qwen21DiT> dit = Qwen21DiT::create(ctx, file.value(), 2, &stack.value(), UINT64_MAX / 2);
+  ZT_REQUIRE_OK(dit);
+  ZT_REQUIRE_EQ(dit.value().resident_block_count(), 2u);
+
+  std::vector<float> latent(4 * 64, 0.01F), text(3 * 4096, 0.01F);
+  Result<std::vector<float>> first = dit.value().run(latent, text, 2, 2, 0.5);
+  ZT_REQUIRE_OK(first);
+  ZT_REQUIRE_EQ(dit.value().adapter_application_count(), 2u);
+  Result<std::vector<float>> second = dit.value().run(latent, text, 2, 2, 0.5);
+  ZT_REQUIRE_OK(second);
+  // The second run must not re-apply: still two applications in total, and identical output.
+  ZT_REQUIRE_EQ(dit.value().adapter_application_count(), 2u);
+  ZT_REQUIRE_EQ(first.value().size(), second.value().size());
+  for (std::size_t i = 0; i < first.value().size(); ++i) ZT_CHECK(first.value()[i] == second.value()[i]);
+}

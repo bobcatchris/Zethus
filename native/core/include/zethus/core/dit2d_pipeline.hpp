@@ -57,6 +57,10 @@ struct PipelineJob {
   std::uint32_t text_tokens{0};
   std::uint32_t block_count{0};  // 0 = the family's full stack; a block prefix is for host tests
   std::vector<models::AdapterRequest> adapters;  // bound to the family's transformer at the core door
+  // The gateway's resident-bank budget for this job (MiB, 0 = send nothing). The pipeline treats it
+  // as a floor under its own live-memory cap: a still's blocks go fully resident when the card has
+  // room, which also keeps adapted blocks from re-folding on every streaming activation.
+  std::uint64_t resident_budget_mb{0};
   // img2img: the start image's RGB planes [3, height, width] in [0, 1], channel-major (empty
   // for text-to-image), and the fraction of the ladder to run (1 = the full ladder from pure
   // noise; below 1 = the tail, from the start latent mixed with that much noise). Encoded

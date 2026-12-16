@@ -139,9 +139,17 @@ Result<std::vector<float>> decode_factor_f32(std::span<const std::byte> raw, DTy
   return out;
 }
 
-Status apply_host_adapters(Lin& dst, std::string_view module, const models::AdapterStack* adapters) {
+Status ensure_dev_linear(host::Context& ctx, const Lin& l);
+
+// Folds each adapter into the layer's device weight once at construction: dev_w += factor * (B @ A)
+// as a single GEMM per adapter. The host triple loop this replaces cost ~100s+ at rank 256 (scalar
+// F32 MACs over every txtfusion linear); the device merge is milliseconds of GEMM plus the uploads.
+Status apply_device_adapters(host::Context& ctx, Lin& dst, std::string_view module,
+                             const models::AdapterStack* adapters) {
   if (adapters == nullptr) return {};
   const std::span<const models::AdapterFactors> layers = adapters->layers(module);
+  if (layers.empty()) return {};
+  if (Status s = ensure_dev_linear(ctx, dst); !s.ok()) return s;
   for (const models::AdapterFactors& f : layers) {
     if (f.out_features != dst.w.rows || f.in_features != dst.w.cols) {
       return make_error(Errc::InvalidArgument,
@@ -155,18 +163,26 @@ Status apply_host_adapters(Lin& dst, std::string_view module, const models::Adap
     if (!a) return std::move(a).take_error();
     Result<std::vector<float>> b = decode_factor_f32(f.b, f.storage, b_count);
     if (!b) return std::move(b).take_error();
-    const float scale = static_cast<float>(f.factor);
-    const std::uint32_t R = f.rank;
-    const std::uint32_t C = dst.w.cols;
-    for (std::uint32_t r = 0; r < dst.w.rows; ++r) {
-      float* wr = dst.w.v.data() + static_cast<std::size_t>(r) * C;
-      const float* br = b.value().data() + static_cast<std::size_t>(r) * R;
-      for (std::uint32_t k = 0; k < R; ++k) {
-        const float bk = br[k] * scale;
-        const float* ak = a.value().data() + static_cast<std::size_t>(k) * C;
-        for (std::uint32_t c = 0; c < C; ++c) wr[c] += bk * ak[c];
-      }
-    }
+    Result<host::Buffer> dev_a = ctx.allocate(a_count * sizeof(float));
+    if (!dev_a) return std::move(dev_a).take_error();
+    if (Status s = ctx.upload(dev_a.value(), 0, std::as_bytes(std::span<const float>(a.value()))); !s.ok()) return s;
+    Result<host::Buffer> dev_b = ctx.allocate(b_count * sizeof(float));
+    if (!dev_b) return std::move(dev_b).take_error();
+    if (Status s = ctx.upload(dev_b.value(), 0, std::as_bytes(std::span<const float>(b.value()))); !s.ok()) return s;
+    zethus::ltx25::detail::GemmShape g;
+    g.m = dst.w.rows;
+    g.n = dst.w.cols;
+    g.k = f.rank;
+    g.trans_b = false;  // A is [rank, cols] row-major: C += alpha * B @ A
+    g.lda = f.rank;
+    g.ldb = dst.w.cols;
+    g.ldc = dst.w.cols;
+    g.alpha = f.factor;
+    g.beta = 1.0;
+    const host::BufferRef a_ref{&dev_a.value(), 0};
+    const host::BufferRef b_ref{&dev_b.value(), 0};
+    const host::BufferRef c_ref{&*dst.dev_w, 0};
+    if (Status s = zethus::ltx25::detail::run_gemm(ctx, "", g, b_ref, a_ref, c_ref); !s.ok()) return s;
   }
   return {};
 }
@@ -378,14 +394,14 @@ Status text_fusion_block(host::Context& ctx, const TextFusionBlockW& b, const ho
   return run_op(ctx, add, {x, {&*sc.out, 0}, x});
 }
 
-Result<TextFusionBlockW> read_text_fusion_block(const SafetensorsFile& file, const std::string& stem,
+Result<TextFusionBlockW> read_text_fusion_block(host::Context& ctx, const SafetensorsFile& file, const std::string& stem,
                                                 const models::AdapterStack* adapters) {
   TextFusionBlockW b;
   auto lin = [&](const std::string& name) -> Result<Lin> {
     const std::string full = stem + name;
     Result<Lin> l = read_lin(file, full, false);
     if (!l) return std::move(l).take_error();
-    if (Status s = apply_host_adapters(l.value(), full, adapters); !s.ok()) return std::move(s).take_error();
+    if (Status s = apply_device_adapters(ctx, l.value(), full, adapters); !s.ok()) return std::move(s).take_error();
     return l;
   };
   Result<Lin> wq = lin(".attn.wq");
@@ -558,6 +574,8 @@ struct K2DiT::Impl {
   std::uint64_t resident_weight_bytes{0};
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
+  mutable std::uint64_t adapter_applications{0};  // run-loop set_adapters calls (diagnostic, see header)
+  mutable std::uint32_t adapters_applied_mask{0};  // pinned slots already adapted (blocks <= 28)
   mutable std::vector<float> cached_context_in;
   mutable std::vector<float> cached_txt_emb;
   // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of
@@ -609,10 +627,10 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   impl->txtmlp_norm = std::move(n0).value();
 
   for (std::uint32_t i = 0; i < 2; ++i) {
-    Result<TextFusionBlockW> b = read_text_fusion_block(file, strf("txtfusion.layerwise_blocks.%u", i), adapters);
+    Result<TextFusionBlockW> b = read_text_fusion_block(context, file, strf("txtfusion.layerwise_blocks.%u", i), adapters);
     if (!b) return std::move(b).take_error();
     impl->layerwise.push_back(std::move(b).value());
-    Result<TextFusionBlockW> r = read_text_fusion_block(file, strf("txtfusion.refiner_blocks.%u", i), adapters);
+    Result<TextFusionBlockW> r = read_text_fusion_block(context, file, strf("txtfusion.refiner_blocks.%u", i), adapters);
     if (!r) return std::move(r).take_error();
     impl->refiner.push_back(std::move(r).value());
   }
@@ -672,6 +690,7 @@ K2DiT& K2DiT::operator=(K2DiT&&) noexcept = default;
 std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
 std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resident_count; }
 std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
+std::uint64_t K2DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w,
@@ -860,7 +879,11 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     const std::uint32_t idx = static_cast<std::uint32_t>(i);
     if (idx < pinned_count) {
       if (Status s = im.block->use_resident(idx); !s.ok()) return std::move(s).take_error();
-      if (im.adapters != nullptr) {
+      // A pinned block's weights never change between steps, so its adapters are folded in once
+      // for this object's lifetime; re-applying every step re-uploads every factor per step.
+      if (im.adapters != nullptr && !(im.adapters_applied_mask & (1u << idx))) {
+        im.adapters_applied_mask |= (1u << idx);
+        ++im.adapter_applications;
         if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
       }
     } else {
@@ -871,6 +894,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
         if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
         im.loaded_block = idx;
         if (im.adapters != nullptr) {
+          ++im.adapter_applications;
           if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
         }
       }

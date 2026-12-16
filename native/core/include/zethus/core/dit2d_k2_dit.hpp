@@ -31,6 +31,9 @@ class K2DiT {
   std::uint32_t block_count() const noexcept;
   std::uint32_t resident_block_count() const noexcept;
   std::uint64_t resident_weight_bytes() const noexcept;
+  // How many times the run loop has applied the adapter stack to a block (diagnostic): a resident
+  // block must be adapted once for the object's lifetime, not once per denoise step.
+  std::uint64_t adapter_application_count() const noexcept;
 
   // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
   // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's

@@ -221,6 +221,8 @@ struct Qwen21DiT::Impl {
   bool all_resident{false};
   mutable std::uint32_t loaded_block{0};
   const models::AdapterStack* adapters{nullptr};
+  mutable std::uint64_t adapter_applications{0};  // run-loop set_adapters calls (diagnostic, see header)
+  mutable std::uint32_t adapters_applied_mask{0};  // resident slots already adapted (blocks <= 32)
   mutable std::optional<host::Buffer> dev_txt_norm;
   mutable std::vector<float> cached_text_in;
   mutable std::vector<float> cached_ctx;  // txt_in output [L, 4096], host copy of the cached projection
@@ -307,6 +309,7 @@ Qwen21DiT& Qwen21DiT::operator=(Qwen21DiT&&) noexcept = default;
 
 std::uint32_t Qwen21DiT::block_count() const noexcept { return impl_->block_total; }
 std::uint32_t Qwen21DiT::resident_block_count() const noexcept { return impl_->all_resident ? impl_->block_total : 1u; }
+std::uint64_t Qwen21DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
 
 Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, const std::vector<float>& text, std::uint32_t height,
                                           std::uint32_t width, double t) const {
@@ -447,13 +450,18 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   for (std::uint32_t i = 0; i < im.block_total; ++i) {
     if (im.all_resident) {
       if (Status s = im.block->use_resident(i); !s.ok()) return std::move(s).take_error();
-      if (im.adapters != nullptr) {
+      // A resident block's weights never change between steps, so its adapters are folded in once
+      // for this object's lifetime; re-applying every step re-uploads every factor per step.
+      if (im.adapters != nullptr && !(im.adapters_applied_mask & (1u << i))) {
+        im.adapters_applied_mask |= (1u << i);
+        ++im.adapter_applications;
         if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
       }
     } else if (i != im.loaded_block) {
       if (Status s = im.block->reload(*im.file, i); !s.ok()) return std::move(s).take_error();
       im.loaded_block = i;
       if (im.adapters != nullptr) {
+        ++im.adapter_applications;
         if (Status s = im.block->set_adapters(*im.adapters, i); !s.ok()) return std::move(s).take_error();
       }
     }

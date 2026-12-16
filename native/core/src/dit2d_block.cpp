@@ -253,19 +253,17 @@ Status DitBlock::set_adapters(std::string_view module, std::span<const LowRankFa
 }
 namespace {
 
-// Decodes a factor's storage bytes to float32. The combined fused factors are always handed to
-// the block as F32; the branch path converts them to the activation type when it uploads them.
-std::vector<float> decode_factors(std::span<const std::byte> bytes, std::uint64_t count, DType storage) {
-  std::vector<float> out(static_cast<std::size_t>(count));
+// One storage element decoded to float32 (the factor multiply happens in float32, then rounds
+// back to BF16 below: identical device bytes to decoding everything to F32 and letting the
+// branch upload convert, without the F32 intermediates' memory traffic).
+inline float storage_to_f32(std::span<const std::byte> bytes, std::uint64_t i, DType storage) {
   if (storage == DType::F32) {
-    std::memcpy(out.data(), bytes.data(), count * 4);
-  } else {
-    const auto* half = reinterpret_cast<const std::uint16_t*>(bytes.data());
-    for (std::uint64_t i = 0; i < count; ++i) {
-      out[i] = storage == DType::BF16 ? bf16_to_f32(half[i]) : f16_to_f32(half[i]);
-    }
+    float v;
+    std::memcpy(&v, bytes.data() + i * 4, 4);
+    return v;
   }
-  return out;
+  const std::uint16_t h = reinterpret_cast<const std::uint16_t*>(bytes.data())[i];
+  return storage == DType::BF16 ? bf16_to_f32(h) : f16_to_f32(h);
 }
 
 // One module's contribution to a fused slot: its factors, the output row offset and how many
@@ -276,16 +274,19 @@ struct FusedPart {
   std::uint32_t repeat{1};
 };
 
-// Builds the block-diagonal A [sum ranks, in] and B [total out, sum ranks] of a fused slot. The
-// factor of each source adapter is folded into its B rows so the whole combined branch carries
-// factor 1. `rows_per_part` is the unfused width of one part (q/k/v or gate/up).
+// Builds the block-diagonal A [sum ranks, in] and B [total out, sum ranks] of a fused slot, in
+// BF16 (the activation type the branch upload wants, so no F32 round-trip). The factor of each
+// source adapter is folded into its B rows so the whole combined branch carries factor 1.
+// `rows_per_part` is the unfused width of one part (q/k/v or gate/up).
 Status build_fused(const models::AdapterStack& stack, const std::vector<FusedPart>& parts, std::uint32_t in,
-                   std::uint32_t rows_per_part, std::vector<float>& a_all, std::vector<float>& b_all,
+                   std::uint32_t rows_per_part, std::vector<std::uint16_t>& a_all, std::vector<std::uint16_t>& b_all,
                    std::uint32_t& rank_all, std::uint32_t total_out) {
   rank_all = 0;
-  std::vector<std::vector<float>> as, bs;
-  std::vector<double> factors;
-  std::vector<std::size_t> part_of;
+  struct Source {
+    const models::AdapterFactors* f;
+    std::size_t part;
+  };
+  std::vector<Source> sources;
   std::uint32_t total_rank = 0;
   for (std::size_t pi = 0; pi < parts.size(); ++pi) {
     const FusedPart& p = parts[pi];
@@ -293,28 +294,35 @@ Status build_fused(const models::AdapterStack& stack, const std::vector<FusedPar
       if (f.in_features != in || f.out_features * p.repeat != rows_per_part) {
         return make_error(Errc::InvalidArgument, "dit2d: a fused adapter's factors have the wrong shape for slot '" + p.module + "'");
       }
-      as.push_back(decode_factors(f.a, static_cast<std::uint64_t>(f.rank) * in, f.storage));
-      bs.push_back(decode_factors(f.b, static_cast<std::uint64_t>(f.out_features) * f.rank, f.storage));
-      factors.push_back(f.factor);
-      part_of.push_back(pi);
+      sources.push_back({&f, pi});
       total_rank += f.rank;
     }
   }
   if (total_rank == 0) return {};
-  a_all.assign(static_cast<std::size_t>(total_rank) * in, 0.0F);
-  b_all.assign(static_cast<std::size_t>(total_out) * total_rank, 0.0F);
+  a_all.assign(static_cast<std::size_t>(total_rank) * in, std::uint16_t{0});
+  b_all.assign(static_cast<std::size_t>(total_out) * total_rank, std::uint16_t{0});
   rank_all = total_rank;
   std::uint32_t r0 = 0;
-  for (std::size_t i = 0; i < as.size(); ++i) {
-    const FusedPart& p = parts[part_of[i]];
-    const std::uint32_t rank = static_cast<std::uint32_t>(as[i].size() / in);
-    std::memcpy(a_all.data() + static_cast<std::size_t>(r0) * in, as[i].data(), as[i].size() * 4);
-    const float factor = static_cast<float>(factors[i]);
+  for (const Source& src : sources) {
+    const FusedPart& p = parts[src.part];
+    const models::AdapterFactors& f = *src.f;
+    const std::uint32_t rank = f.rank;
+    // A carries no factor: copy verbatim when already BF16, otherwise convert element-wise.
+    std::uint16_t* a_dst = a_all.data() + static_cast<std::size_t>(r0) * in;
+    if (f.storage == DType::BF16) {
+      std::memcpy(a_dst, f.a.data(), static_cast<std::size_t>(rank) * in * 2);
+    } else {
+      for (std::uint64_t i = 0; i < static_cast<std::uint64_t>(rank) * in; ++i) {
+        a_dst[i] = f32_to_bf16(storage_to_f32(f.a, i, f.storage));
+      }
+    }
+    const float factor = static_cast<float>(f.factor);
     for (std::uint32_t row = 0; row < rows_per_part; ++row) {
       const std::uint32_t source_row = row / p.repeat;
+      std::uint16_t* b_dst = b_all.data() + (static_cast<std::size_t>(p.offset + row) * total_rank) + r0;
+      const std::uint64_t b_src = static_cast<std::uint64_t>(source_row) * rank;
       for (std::uint32_t j = 0; j < rank; ++j) {
-        b_all[(static_cast<std::size_t>(p.offset + row) * total_rank) + r0 + j] =
-            bs[i][static_cast<std::size_t>(source_row) * rank + j] * factor;
+        b_dst[j] = f32_to_bf16(storage_to_f32(f.b, b_src + j, f.storage) * factor);
       }
     }
     r0 += rank;
@@ -381,15 +389,15 @@ Status DitBlock::set_adapters(const models::AdapterStack& stack, std::uint32_t b
     bool any = false;
     for (const FusedPart& p : plan.parts) any = any || !stack.layers(p.module).empty();
     if (!any) continue;
-    std::vector<float> a_all, b_all;
+    std::vector<std::uint16_t> a_all, b_all;
     std::uint32_t rank_all = 0;
     if (Status s = build_fused(stack, plan.parts, plan.in, plan.rows_per_part, a_all, b_all, rank_all, plan.total_out); !s.ok()) {
       return s;
     }
     if (rank_all == 0) continue;
-    const std::span<const std::byte> a_bytes(reinterpret_cast<const std::byte*>(a_all.data()), a_all.size() * 4);
-    const std::span<const std::byte> b_bytes(reinterpret_cast<const std::byte*>(b_all.data()), b_all.size() * 4);
-    h3::LowRankFactors combined{rank_all, plan.in, plan.total_out, DType::F32, 1.0, a_bytes, b_bytes};
+    const std::span<const std::byte> a_bytes(reinterpret_cast<const std::byte*>(a_all.data()), a_all.size() * 2);
+    const std::span<const std::byte> b_bytes(reinterpret_cast<const std::byte*>(b_all.data()), b_all.size() * 2);
+    h3::LowRankFactors combined{rank_all, plan.in, plan.total_out, DType::BF16, 1.0, a_bytes, b_bytes};
     if (Status s = impl_->block.set_adapters(plan.slot, {&combined, 1}); !s.ok()) return s;
   }
   return {};
