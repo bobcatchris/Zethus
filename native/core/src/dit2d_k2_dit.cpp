@@ -30,6 +30,7 @@
 #include "ltx25_device.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -716,6 +717,10 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
                                           const std::vector<float>& cond_tokens,
                                           const std::vector<CondSpan>& cond_spans) const {
   const Impl& im = *impl_;
+  const auto run_begun = std::chrono::steady_clock::now();
+  const auto host_seconds = [](const char* key, std::chrono::steady_clock::time_point from) {
+    host::op_profile_add(key, std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count());
+  };
   if (img_tokens.size() % 64 != 0 || img_tokens.empty()) {
     return make_error(Errc::InvalidArgument, "dit2d(K2): the patchified latent is not a multiple of 64 values");
   }
@@ -910,6 +915,8 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
       return std::move(s).take_error();
     }
   }
+  host_seconds("host: run setup", run_begun);
+  const auto loop_begun = std::chrono::steady_clock::now();
   const bool resident_active = im.block->resident_ready();
   const bool all_resident = resident_active && im.resident_count == im.block_total;
   const std::uint32_t pinned_count =
@@ -950,6 +957,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
   }
+  host_seconds("host: block loop", loop_begun);
   // 6. The final norm/modulation and projection consume the image suffix in place on the device.
   // Keep the worker's two affine steps (and their rounding) instead of algebraically folding them.
   if (Status s = im.device.ensure_final(im.ctx, T); !s.ok()) return std::move(s).take_error();
@@ -999,6 +1007,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   if (Status s = im.ctx.download(*im.device.last_out, 0, std::as_writable_bytes(std::span<float>(out))); !s.ok()) {
     return std::move(s).take_error();
   }
+  host_seconds("host: run total", run_begun);
   return out;
 }
 

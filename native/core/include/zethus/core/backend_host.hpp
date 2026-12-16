@@ -329,6 +329,9 @@ class Arena {
 bool op_profile_enabled() noexcept;
 void op_profile_reset();  // drops what was measured so far
 void op_profile_flush();  // writes the table so far, slowest first, to the file named by the variable (rewritten whole)
+// A caller's own span (host work between the layer's calls), added to the same table under `key`: the
+// profile above only sees the calls it wraps, so a step's host side is invisible without this.
+void op_profile_add(const std::string& key, double seconds, std::uint64_t bytes = 0);
 
 // A second diagnostic, for the time the device spends with nothing queued (the profile above cannot show it: it synchronizes after every call): with
 // ZETHUS_STEP_TRACE=<file> in the environment, the host layers record when they pass the named points of a model step (a step's begin and end, each

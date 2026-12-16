@@ -899,6 +899,9 @@ void op_profile_reset() {
 void op_profile_flush() {
   if (op_profile().on()) op_profile().flush();
 }
+void op_profile_add(const std::string& key, double seconds, std::uint64_t bytes) {
+  if (op_profile().on()) op_profile().add(key, seconds, bytes);
+}
 
 bool trace_enabled() noexcept { return step_trace().on(); }
 void trace_mark(const char* what, std::uint32_t a, std::uint32_t b) {
