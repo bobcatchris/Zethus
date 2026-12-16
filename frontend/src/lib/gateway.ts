@@ -19,6 +19,7 @@ import { ratioOfLabel, videoShape } from "@/lib/imageShape";
 import type { ActiveJobRead, JobRecord, JobRecordRead } from "@/lib/reattach";
 import { cfgForRequest, serializeSamplerPayload, stepsForRequest } from "@/lib/samplingChoice";
 import { skipStepsFields, stepCacheStateFor } from "@/lib/stepCache";
+import { pruneStackForFamily } from "@/lib/lora";
 import { type QualityState, serializeQualityPayload, stepsFixedByModel } from "@/lib/routeLimits";
 import { useModelStore } from "@/store/useModelStore";
 import { useSettingsStore } from "@/store/useSettingsStore";
@@ -315,8 +316,16 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),
     // "static" is a real answer (a shot that holds), so it travels too rather than being read as "unset"
     ...(call.cameraMotion ? { camera_motion: call.cameraMotion } : {}),
-    // an empty stack is left out: the engine's default is "no adapters", so the key would say nothing
-    ...(call.loras && call.loras.length > 0 ? { loras: call.loras } : {}),
+    // an empty stack is left out: the engine's default is "no adapters", so the key would say nothing.
+    // A persisted stack outlives model switches, so entries made for another family are left out of
+    // this request (the stack itself is kept: switching back restores them). Submitting one would
+    // make the core reject the whole job for a module the model does not have.
+    ...(call.loras && call.loras.length > 0
+      ? (() => {
+          const kept = pruneStackForFamily(call.loras, models.models, family);
+          return kept.length > 0 ? { loras: kept } : {};
+        })()
+      : {}),
     // "no mode" is left out too: the gateway reads an absent preset as the family's base recipe, so the key would
     // only be a claim the user never made
     ...(call.preset === "fast" || call.preset === "quality" ? { preset: call.preset } : {}),

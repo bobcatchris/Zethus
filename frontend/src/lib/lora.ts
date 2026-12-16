@@ -420,6 +420,23 @@ export function loraPayload(stack: readonly LoraStackEntry[]): { id: string; wei
 }
 
 /**
+ * The stack as it stands for `family`: entries the folder table calls made for another family are
+ * dropped; everything else (made for it, unknown folder, not in the catalogue at all) is kept.
+ * The stack is persisted and model-agnostic, so without this a Qwen adapter rides into a Krea run
+ * and the core rejects the whole job for a module it never had. Only a known "other" is pruned —
+ * an unlisted folder is never hidden (see LORA_FOLDERS).
+ */
+export function pruneStackForFamily(
+  stack: readonly LoraStackEntry[],
+  models: readonly ModelInfo[],
+  family: string | null | undefined
+): LoraStackEntry[] {
+  if (!family) return [...stack];
+  const byId = new Map(models.map((m) => [m.model_id, m]));
+  return stack.filter((entry) => loraFit(byId.get(entry.id) ?? null, family) !== "other");
+}
+
+/**
  * The entries of a stored stack, as far as they can be read: an entry with no id is dropped, duplicates keep the
  * first, the list is cut to `MAX_LORAS`, and every weight is clamped again. Never throws.
  */

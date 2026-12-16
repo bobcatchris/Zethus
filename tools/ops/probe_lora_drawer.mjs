@@ -315,11 +315,15 @@ check(
   `wire=${show(wireRange)} ui=[${LORA_WEIGHT_MIN}, ${LORA_WEIGHT_MAX}]`
 );
 
-// A stack on a native or hybrid route is a job the core refuses outright. The claim is pinned to the core's own
-// refusal, not to the ticket: if a route starts accepting adapters, this fails and the warning must go.
+// A stack on a route whose family takes no adapters is a job the core refuses outright. The claim is pinned to
+// the core's own refusals, not to the ticket. The dit2d families apply adapters (stage D), so the invariant is
+// the family-keyed predicate below, not a line count: generic routes still refuse (the lines exist), and no
+// refusal line names a dit2d family.
 const coreSrc = fs.readFileSync(path.join(root, "native", "core", "src", "ipc_engine.cpp"), "utf8");
 const refusals = coreSrc.split("\n").filter((line) => /LoRAs\) are not defined by this route/.test(line));
-check("the core still refuses a LoRA list on the routes it serves", refusals.length === 2, `${refusals.length} refusal(s)`);
+check("the core still refuses a LoRA list on the routes that take none", refusals.length >= 2, `${refusals.length} refusal(s)`);
+check("no refusal line names a dit2d family (they apply adapters)",
+  !refusals.some((line) => /dit2d|krea|qwen21/.test(line)), refusals.join(" | "));
 check("a native route is refused", routeRefusesLoras({ mode: "native" }) === true);
 check("a hybrid route is refused", routeRefusesLoras({ mode: "hybrid" }) === true);
 check("a legacy route takes adapters", routeRefusesLoras({ mode: "legacy" }) === false);
@@ -412,6 +416,39 @@ check("each stacked adapter shows the folder it came from", /data-lora-folder=\{
 check("the drawer's rules come from lib/lora.ts, not from inline copies", /filterLoras\(models, \{ family, query, scope \}\)/.test(drawerSrc));
 check("the drawer warns before the run when the route refuses adapters", /data-lora-refused/.test(drawerSrc) && /routeRefusesLoras\(selected\?\.route/.test(drawerSrc));
 check("the warning offers to clear the stack", /Clear the stack/.test(drawerSrc) && /onClick=\{\(\) => clear\(\)\}/.test(drawerSrc));
+
+// -- the request follows the model: a cross-family adapter is left out of the submission -------------
+// Regression (2026-12-15): the persisted stack is model-agnostic, so switching Qwen21 -> Krea kept a
+// Qwen adapter in the stack; it was submitted verbatim and the core rejected the whole job, which
+// read from the chair as "LoRAs don't work with Krea". The stack itself is kept (switching back
+// restores it); only the request body is filtered.
+console.log("\n# the stack follows the model");
+{
+  const s = await load({ boot: 77 });
+  const qwenLora = { model_id: "chatrlabs-omni-lora-v0.1-bf16", file: "chatrlabs-omni-lora-v0.1-bf16.safetensors", family: "loras", quant: "bf16", size_gb: 1, relative_path: "loras/qwen21/chatrlabs-omni-lora-v0.1-bf16.safetensors", role: "lora" };
+  const kreaLora = { model_id: "krea2_general_edit_v2", file: "krea2_general_edit_v2.safetensors", family: "loras", quant: "bf16", size_gb: 1, relative_path: "loras/krea2/krea2_general_edit_v2.safetensors", role: "lora" };
+  const qwenModel = { model_id: "qwen-image-2.1-turbo-int8-convrot", file: "qwen-image-2.1-turbo-int8-convrot.safetensors", family: "qwen", quant: "int8_convrot", size_gb: 1, relative_path: "qwen_2_1/qwen-image-2.1-turbo-int8-convrot.safetensors", role: "checkpoint", engine_family: "qwen21_turbo" };
+  const kreaModel = { model_id: "Krea2Raw_quanto_bf16_int8", file: "Krea2Raw_quanto_bf16_int8.safetensors", family: "krea", quant: "int8", size_gb: 1, relative_path: "krea/Krea2Raw_quanto_bf16_int8.safetensors", role: "checkpoint", engine_family: "krea2_raw" };
+  s.useModelStore.setState({ models: [qwenModel, kreaModel, qwenLora, kreaLora], selectedModelId: qwenModel.model_id });
+  s.useLoraStore.getState().add("chatrlabs-omni-lora-v0.1-bf16");
+  s.useLoraStore.getState().add("krea2_general_edit_v2");
+  check("setup: both adapters stacked on the qwen pick",
+    s.useLoraStore.getState().stack.length === 2, show(s.useLoraStore.getState().stack));
+  await s.dispatchGenerate({ prompt: "x", loras: s.loraPayload(s.useLoraStore.getState().stack) });
+  const qwenBody = s.sent.at(-1)?.body?.loras ?? [];
+  check("on qwen21_turbo the body carries only the qwen adapter",
+    same(qwenBody.map((l) => l.id), ["chatrlabs-omni-lora-v0.1-bf16"]), show(qwenBody));
+  s.useModelStore.setState({ selectedModelId: kreaModel.model_id });
+  check("the stack survives the switch intact (nothing is destroyed)",
+    same(s.useLoraStore.getState().stack.map((e) => e.id), ["chatrlabs-omni-lora-v0.1-bf16", "krea2_general_edit_v2"]),
+    show(s.useLoraStore.getState().stack));
+  await s.dispatchGenerate({ prompt: "x", loras: s.loraPayload(s.useLoraStore.getState().stack) });
+  const kreaBody = s.sent.at(-1)?.body?.loras ?? [];
+  check("on krea2_raw the body carries only the krea adapter",
+    same(kreaBody.map((l) => l.id), ["krea2_general_edit_v2"]), show(kreaBody));
+  check("the pure helper agrees",
+    same(s.pruneStackForFamily([{ id: "chatrlabs-omni-lora-v0.1-bf16", weight: 1 }], [qwenLora], "krea2_raw"), []));
+}
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);
