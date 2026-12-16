@@ -224,16 +224,25 @@ Status device_linear(host::Context& ctx, const Lin& l, const host::BufferRef& x,
 }
 
 // Compatibility boundary for the small host-owned time/image inputs. Tensor math stays on the device.
-Status matvec(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n, float* y) {
+// The two buffers are kept between calls: the HIP context has no pool, and a hipFree waits for the
+// queue, so a per-step allocate/free pair stalls the GPU at every boundary.
+Status matvec_cached(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n, float* y,
+                     std::optional<host::Buffer>& dx, std::optional<host::Buffer>& dy) {
   const std::size_t x_count = static_cast<std::size_t>(n) * l.w.cols;
   const std::size_t y_count = static_cast<std::size_t>(n) * l.w.rows;
-  Result<host::Buffer> dx = ctx.allocate(x_count * sizeof(float));
-  if (!dx) return std::move(dx).take_error();
-  Result<host::Buffer> dy = ctx.allocate(y_count * sizeof(float));
-  if (!dy) return std::move(dy).take_error();
-  if (Status s = ctx.upload(dx.value(), 0, std::as_bytes(std::span<const float>(x, x_count))); !s.ok()) return s;
-  if (Status s = device_linear(ctx, l, {&dx.value(), 0}, n, {&dy.value(), 0}); !s.ok()) return s;
-  return ctx.download(dy.value(), 0, std::as_writable_bytes(std::span<float>(y, y_count)));
+  if (!dx || dx->size_bytes() < x_count * sizeof(float)) {
+    Result<host::Buffer> made = ctx.allocate(x_count * sizeof(float));
+    if (!made) return std::move(made).take_error();
+    dx.emplace(std::move(made).value());
+  }
+  if (!dy || dy->size_bytes() < y_count * sizeof(float)) {
+    Result<host::Buffer> made = ctx.allocate(y_count * sizeof(float));
+    if (!made) return std::move(made).take_error();
+    dy.emplace(std::move(made).value());
+  }
+  if (Status s = ctx.upload(*dx, 0, std::as_bytes(std::span<const float>(x, x_count))); !s.ok()) return s;
+  if (Status s = device_linear(ctx, l, {&*dx, 0}, n, {&*dy, 0}); !s.ok()) return s;
+  return ctx.download(*dy, 0, std::as_writable_bytes(std::span<float>(y, y_count)));
 }
 
 Status zero_center_rms_norm(host::Context& ctx, const host::BufferRef& x, const host::BufferRef& y,
@@ -586,6 +595,16 @@ struct K2DiT::Impl {
   mutable std::vector<CondSpan> rope_key_spans;
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
 
+  // Per-step device buffers kept across denoise steps. The HIP context allocates with hipMalloc and
+  // frees with hipFree (no pool), and a free waits for the queue: allocating the patch projection's
+  // ~100 MB scratch and the stream buffers every step serialized the GPU at each boundary. These are
+  // reused while they are large enough (the sizes depend only on the token count, which is fixed for
+  // a job).
+  mutable std::optional<host::Buffer> step_patch_x, step_patch_y;  // the `first` projection's matvec
+  mutable std::optional<host::Buffer> step_tv_x, step_tv_y;        // the time vector's matvecs
+  mutable std::optional<host::Buffer> step_cond_x, step_cond_y;    // the conditioning tokens' matvec
+  mutable std::optional<host::Buffer> step_input_f32, step_stream;  // the packed stream, F32 and narrow
+
   host::Context& ctx;
 };
 
@@ -774,12 +793,18 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t).
   const std::vector<float> tv = temb(t, kTdim, 1e4F, 1e3F);
   std::vector<float> tm(kFeatures), tvec(6 * kFeatures);
-  if (Status s = matvec(im.ctx, im.tmlp0, tv.data(), 1, tm.data()); !s.ok()) return std::move(s).take_error();
+  if (Status s = matvec_cached(im.ctx, im.tmlp0, tv.data(), 1, tm.data(), im.step_tv_x, im.step_tv_y); !s.ok()) {
+    return std::move(s).take_error();
+  }
   for (float& v : tm) v = gelu_tanh(v);
-  if (Status s = matvec(im.ctx, im.tmlp2, tm.data(), 1, tm.data()); !s.ok()) return std::move(s).take_error();
+  if (Status s = matvec_cached(im.ctx, im.tmlp2, tm.data(), 1, tm.data(), im.step_tv_x, im.step_tv_y); !s.ok()) {
+    return std::move(s).take_error();
+  }
   std::vector<float> tm_proj(kFeatures);
   for (std::uint32_t j = 0; j < kFeatures; ++j) tm_proj[j] = krea2_tproj_activation(tm[j]);
-  if (Status s = matvec(im.ctx, im.tproj, tm_proj.data(), 1, tvec.data()); !s.ok()) return std::move(s).take_error();
+  if (Status s = matvec_cached(im.ctx, im.tproj, tm_proj.data(), 1, tvec.data(), im.step_tv_x, im.step_tv_y); !s.ok()) {
+    return std::move(s).take_error();
+  }
 
   // 4. Patch projection and the packed stream [ctx, cond..., img]: the conditioning latents
   // ride through the same `first` projection and sit between the text and the image tokens,
@@ -795,11 +820,15 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     }
   }
   std::vector<float> img(static_cast<std::size_t>(T) * kFeatures);
-  if (Status s = matvec(im.ctx, im.first, img_tokens.data(), T, img.data()); !s.ok()) return std::move(s).take_error();
+  if (Status s = matvec_cached(im.ctx, im.first, img_tokens.data(), T, img.data(), im.step_patch_x, im.step_patch_y);
+      !s.ok()) {
+    return std::move(s).take_error();
+  }
   std::vector<float> cond;
   if (cond_count > 0) {
     cond.resize(static_cast<std::size_t>(cond_count) * kFeatures);
-    if (Status s = matvec(im.ctx, im.first, cond_tokens.data(), cond_count, cond.data()); !s.ok()) {
+    if (Status s = matvec_cached(im.ctx, im.first, cond_tokens.data(), cond_count, cond.data(), im.step_cond_x, im.step_cond_y);
+        !s.ok()) {
       return std::move(s).take_error();
     }
   }
@@ -852,22 +881,32 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
   // BF16 residual storage selects H3Block's W8A8 path, preserving the checkpoint's INT8 weights
   // instead of expanding every block to F32. Conversion is a device operation, not a host repack.
-  Result<host::Buffer> dev_input = im.ctx.allocate(stream.size() * sizeof(float));
-  if (!dev_input) return std::move(dev_input).take_error();
-  if (Status s = im.ctx.upload(dev_input.value(), 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+  // The two buffers are kept across steps (see Impl::step_input_f32): a per-step hipMalloc/hipFree
+  // pair waits for the queue and serialized the GPU at every step boundary.
+  if (!im.step_input_f32 || im.step_input_f32->size_bytes() < stream.size() * sizeof(float)) {
+    Result<host::Buffer> made = im.ctx.allocate(stream.size() * sizeof(float));
+    if (!made) return std::move(made).take_error();
+    im.step_input_f32.emplace(std::move(made).value());
+  }
+  host::Buffer& dev_input = *im.step_input_f32;
+  if (Status s = im.ctx.upload(dev_input, 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
     return std::move(s).take_error();
   }
   const DType act = kBlockActivation();
-  Result<host::Buffer> dev_stream = im.ctx.allocate(stream.size() * act_bytes(act));
-  if (!dev_stream) return std::move(dev_stream).take_error();
+  if (!im.step_stream || im.step_stream->size_bytes() < stream.size() * act_bytes(act)) {
+    Result<host::Buffer> made = im.ctx.allocate(stream.size() * act_bytes(act));
+    if (!made) return std::move(made).take_error();
+    im.step_stream.emplace(std::move(made).value());
+  }
+  host::Buffer& dev_stream = *im.step_stream;
   if (act == DType::F32) {
-    if (Status s = im.ctx.upload(dev_stream.value(), 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+    if (Status s = im.ctx.upload(dev_stream, 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
       return std::move(s).take_error();
     }
   } else {
     zethus_op_desc narrow = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T_total, kFeatures);
     narrow.aux_dtype = ZETHUS_DTYPE_F32;
-    if (Status s = run_op(im.ctx, narrow, {{&dev_input.value(), 0}, {&dev_stream.value(), 0}}); !s.ok()) {
+    if (Status s = run_op(im.ctx, narrow, {{&dev_input, 0}, {&dev_stream, 0}}); !s.ok()) {
       return std::move(s).take_error();
     }
   }
@@ -904,7 +943,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     const std::vector<float> row = native_mod_row(double_modulation(mod));
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
     DitBlockIO io;
-    io.hidden = &dev_stream.value();
+    io.hidden = &dev_stream;
     io.tokens = T_total;
     io.modulation_row = &row;
     if (rope != nullptr) io.rope = rope;
@@ -917,7 +956,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   if (Status s = ensure_dev_vector(im.ctx, im.last_norm, im.dev_last_norm); !s.ok()) return std::move(s).take_error();
   const std::uint64_t image_offset =
       static_cast<std::uint64_t>(L + cond_count) * kFeatures * act_bytes(act);
-  if (Status s = zero_center_rms_norm(im.ctx, {&dev_stream.value(), image_offset}, {&*im.device.last_y, 0}, T,
+  if (Status s = zero_center_rms_norm(im.ctx, {&dev_stream, image_offset}, {&*im.device.last_y, 0}, T,
                                       kFeatures, *im.dev_last_norm, act);
       !s.ok()) {
     return std::move(s).take_error();

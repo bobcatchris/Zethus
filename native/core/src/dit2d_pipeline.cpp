@@ -589,6 +589,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     }
   }
   emit_phase("denoise");
+  host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the table of this job's denoise loop alone
   for (std::size_t step = img2img_start_step; step + 1 < sigmas.size(); ++step) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
     const auto step_begun = std::chrono::steady_clock::now();
@@ -610,6 +611,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     const double step_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_begun).count();
     if (callbacks.step) callbacks.step(static_cast<std::uint32_t>(step + 1), total_steps, step_s);
     emit_vram(ctx.value());
+    host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
   }
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
 
