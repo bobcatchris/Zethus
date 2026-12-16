@@ -532,10 +532,22 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (Result<host::BackendDescription> desc = plugin.value().describe(); desc && desc.value().device) {
     if (Result<host::DeviceInfo> info = ctx.value().info(); info && info.value().total_memory_bytes > 0) {
       const auto& dev = info.value();
-      // A still's live activations are a few hundred MiB, not the video stages' multi-GiB peaks the
-      // old 9 GiB reserve protected, so the reserve here is 2 GiB (still bounded by live free
-      // memory, and the shared-memory guard still cancels any job that actually spills).
-      constexpr std::uint64_t kHeadroom = 2048ull * 1024ull * 1024ull;
+      // The budget has to leave room for the job's own working set: the activations scale with
+      // the total token count (text + conditioning references + image), and the adapter factors
+      // sit beside the bank. Measured on windows+gfx1100, the non-bank peak is ~1 GiB of
+      // DiT-level buffers plus ~0.9 MiB/token. A fixed 2 GiB reserve let a 1024x1024 Krea
+      // reference job (8288 tokens, rank-256 adapter) put all 28 blocks resident, and the guard
+      // cancelled it at step 3.
+      const std::uint64_t total_tokens =
+          static_cast<std::uint64_t>(text_tokens) + cond_tokens.size() / 64 + static_cast<std::uint64_t>(tokens);
+      std::uint64_t adapter_bytes = 0;
+      if (stack) {
+        for (const std::string& module : stack->modules()) {
+          for (const models::AdapterFactors& f : stack->layers(module)) adapter_bytes += f.a.size() + f.b.size();
+        }
+      }
+      const std::uint64_t activation_reserve = (1024ull * 1024ull * 1024ull) + total_tokens * 900ull * 1024ull;
+      const std::uint64_t kHeadroom = 2048ull * 1024ull * 1024ull + activation_reserve + adapter_bytes;
       const std::uint64_t cap55 = (dev.total_memory_bytes / 100ull) * 55ull;
       const std::uint64_t avail = dev.free_memory_bytes > 0 ? std::min(dev.free_memory_bytes, dev.total_memory_bytes)
                                                             : dev.total_memory_bytes;
