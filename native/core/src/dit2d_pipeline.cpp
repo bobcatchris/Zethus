@@ -681,6 +681,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (!out) return make_error(Errc::Io, "dit2d: writing '" + job.output_file.string() + "' failed");
   }
   emit_phase("end_to_end");
+  host::trace_flush();  // ZETHUS_STEP_TRACE: this job's phase marks, after the work so writing them costs nothing
 
   PipelineOutcome outcome;
   outcome.served_width = plan_res->width;
