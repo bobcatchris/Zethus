@@ -118,5 +118,17 @@ class Qwen9bEngine {
 
 // Formats prompt enhancement instructions for specific model family and kind
 std::string format_instructions(std::string_view family, std::string_view kind, bool is_i2v = false, bool has_image = false);
+// The answer token budget for a family's rewrite (its instruction's word target plus headroom).
+std::uint32_t answer_token_budget(std::string_view family);
+// The model's answer with any <think> block removed: the answer follows the first </think>; a
+// <think> block left in the answer is dropped; an unclosed think block means the budget ran out
+// mid-reasoning and returns empty (the caller falls back to the user's prompt).
+std::string strip_thinking(std::string_view text);
+// Repairs the H3 video answer's field layout and dialogue grammar without changing the scene:
+// the 9B model sometimes writes `<d>English</d> Made it.</d>` (or leaves the block unclosed) and
+// runs the three field headers together on one line; every field ends up on its own line with
+// `<d>[Language] speech</d>` blocks (reference prompt_enhancer_adapter.py's repair, the part
+// that never invents content).
+std::string normalize_h3_prompt(std::string_view text);
 
 }  // namespace zethus::core::qwen9b

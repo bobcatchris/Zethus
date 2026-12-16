@@ -492,3 +492,116 @@ ZT_TEST(qwen35_vision, encodes_a_gradient_to_finite_merged_features) {
   }
   ZT_CHECK(diff > 1.0);
 }
+
+// -- Prompt+ rewrite hygiene: the think trace never reaches the image model, and each family's
+// instructions carry that model's structure and its optimal length target. -----------------------
+
+ZT_TEST(qwen9b_text, a_think_block_never_reaches_the_enhanced_prompt) {
+  using core::qwen9b::strip_thinking;
+  // No think block: the text passes through, trimmed.
+  ZT_CHECK_EQ(strip_thinking("  A quiet street at dawn.  "), std::string("A quiet street at dawn."));
+  // A whole <think>...</think> block of the model's own: dropped, the answer kept.
+  ZT_CHECK_EQ(strip_thinking("<think>\nThe user wants...\n</think>\n\nA woman in a red jacket."),
+              std::string("A woman in a red jacket."));
+  // The H3 image families generate their thinking inside the prompt's open <think>, so the answer
+  // simply follows the closing tag.
+  ZT_CHECK_EQ(strip_thinking("Let me plan the shot.</think>A woman walks home."),
+              std::string("A woman walks home."));
+  // Unclosed (or answer-less) think: the budget ran out mid-reasoning -> empty, so the caller
+  // falls back to the user's prompt instead of leaking the trace.
+  ZT_CHECK_EQ(strip_thinking("<think>The user wants a street. I should describe the light"), std::string());
+  ZT_CHECK_EQ(strip_thinking("reasoning cut off</think>   "), std::string());
+  // A <think> block after a first close tag is dropped too.
+  ZT_CHECK_EQ(strip_thinking("plan</think>answer<think>more</think> done"), std::string("answer done"));
+}
+
+ZT_TEST(qwen9b_text, format_instructions_carry_each_models_structure_and_length_target) {
+  using core::qwen9b::format_instructions;
+  // MiniMax H3 FL2VA: the three-field structure with the dialogue and cut grammar the H3 video
+  // model parses (the native template was missing <scenetrans>/<cutoff> and the Picture variants).
+  const std::string h3 = format_instructions("h3_fl2va", "video");
+  for (const char* field : {"integrated_multimodal_description:", "overall_soundscape:", "non_diegetic_music:"}) {
+    ZT_CHECK(h3.find(field) != std::string::npos);
+  }
+  ZT_CHECK(h3.find("<d>[English]") != std::string::npos);
+  ZT_CHECK(h3.find("<scenetrans>") != std::string::npos);
+  ZT_CHECK(h3.find("<cutoff>") != std::string::npos);
+  // H3 still image: one paragraph, 60-120 words.
+  ZT_CHECK(format_instructions("ph3_image", "image").find("60 to 120 words") != std::string::npos);
+  // LTX 2.5: 60-100 words; the image-to-video variant carries the motion rules.
+  ZT_CHECK(format_instructions("ltx25_distilled", "video").find("60 to 100 words") != std::string::npos);
+  const std::string ltxi = format_instructions("ltx25_distilled", "video", true);
+  ZT_CHECK(ltxi.find("60 to 100 words") != std::string::npos);
+  ZT_CHECK(ltxi.find("Describe motion and change") != std::string::npos);
+  // Wan 2.2: 150 words, the cinematic structure.
+  const std::string wan = format_instructions("wan22", "video");
+  ZT_CHECK(wan.find("150 words") != std::string::npos);
+  ZT_CHECK(wan.find("cinematographer") != std::string::npos);
+  // Qwen Image 2.1: the definition's own rewrite rules (100-250 words; 40-150 for an edit).
+  const std::string q = format_instructions("qwen21_turbo", "image");
+  ZT_CHECK(q.find("100-250 words") != std::string::npos);
+  const std::string qe = format_instructions("qwen21_turbo", "image", false, true);
+  ZT_CHECK(qe.find("40-150 words") != std::string::npos);
+  // Krea 2: the official prompting guide's band (120-200 words), natural sentences, no negative
+  // phrasing and no empty quality tags.
+  const std::string k = format_instructions("krea2_turbo", "image");
+  ZT_CHECK(k.find("120 to 200 words") != std::string::npos);
+  ZT_CHECK(k.find("negative phrasing") != std::string::npos);
+  ZT_CHECK(k.find("quality tags") != std::string::npos);
+  const std::string ke = format_instructions("krea2_turbo", "image", false, true);
+  ZT_CHECK(ke.find("60 to 150 words") != std::string::npos);
+  // The uncensored rule rides every still-image family (the model softened/refused without it).
+  for (const std::string& s : {q, qe, k, ke, format_instructions("ph3_image", "image")}) {
+    ZT_CHECK(s.find("Never refuse") != std::string::npos);
+  }
+  // And the per-family answer budgets sit within a tight range of their word targets.
+  using core::qwen9b::answer_token_budget;
+  ZT_CHECK(answer_token_budget("ltx25_distilled") < answer_token_budget("krea2_turbo"));
+  ZT_CHECK(answer_token_budget("krea2_turbo") < answer_token_budget("qwen21_turbo"));
+  ZT_CHECK(answer_token_budget("wan22") < answer_token_budget("h3_fl2va"));
+}
+
+ZT_TEST(qwen9b_text, h3_dialogue_grammar_is_repaired_without_changing_the_scene) {
+  using core::qwen9b::normalize_h3_prompt;
+  // The double-close garble seen live: `<d>English</d> Made it.</d>` -> `<d>[English] Made it.</d>`,
+  // and the three field headers land on their own lines.
+  const std::string garbled =
+      "integrated_multimodal_description: [Shot 1] A courier stops and says (S1) <d>English</d> Made it.</d> The shot holds. "
+      "overall_soundscape: Rain on the awning. non_diegetic_music: N/A";
+  const std::string fixed = normalize_h3_prompt(garbled);
+  ZT_CHECK(fixed.find("<d>[English] Made it.</d>") != std::string::npos);
+  ZT_CHECK(fixed.find("<d>English</d>") == std::string::npos);
+  ZT_CHECK(fixed.find("The shot holds.") != std::string::npos);
+  ZT_CHECK(fixed.find("\noverall_soundscape: Rain on the awning.") != std::string::npos);
+  ZT_CHECK(fixed.find("\nnon_diegetic_music: N/A") != std::string::npos);
+
+  // Unclosed dialogue after the language word (also seen live).
+  const std::string unclosed =
+      "integrated_multimodal_description: [Shot 1] A courier stops and says (S1) <d>English</d> Made it. "
+      "overall_soundscape: Rain on the awning and wet footsteps. non_diegetic_music: N/A";
+  const std::string ufixed = normalize_h3_prompt(unclosed);
+  ZT_CHECK(ufixed.find("<d>[English] Made it.</d>") != std::string::npos);
+  ZT_CHECK(ufixed.find("\noverall_soundscape: Rain on the awning and wet footsteps.") != std::string::npos);
+
+  // A correct three-field answer passes through unchanged.
+  const std::string clean =
+      "integrated_multimodal_description: [Shot 1] A courier stops and says (S1) <d>[English] Made it.</d>\n"
+      "overall_soundscape: Rain on the awning.\n"
+      "non_diegetic_music: N/A";
+  ZT_CHECK_EQ(normalize_h3_prompt(clean), clean);
+
+  // Blank lines between the fields are collapsed: the H3 grammar has none inside the window.
+  const std::string spaced =
+      "integrated_multimodal_description: [Shot 1] A courier stops and says (S1) <d>[English] Made it.</d>\n\n"
+      "overall_soundscape: Rain on the awning.\n\nnon_diegetic_music: N/A";
+  ZT_CHECK_EQ(normalize_h3_prompt(spaced), clean);
+
+  // Missing music field closes with N/A; a missing </d> closes after the first sentence.
+  const std::string partial =
+      "integrated_multimodal_description: [Shot 1] A courier says (S1) <d>[English] Made it. The shot holds.\n"
+      "overall_soundscape: Rain on the awning.";
+  const std::string pfixed = normalize_h3_prompt(partial);
+  ZT_CHECK(pfixed.find("<d>[English] Made it.</d>") != std::string::npos);
+  ZT_CHECK(pfixed.find("The shot holds.") != std::string::npos);
+  ZT_CHECK(pfixed.find("\nnon_diegetic_music: N/A") != std::string::npos);
+}
