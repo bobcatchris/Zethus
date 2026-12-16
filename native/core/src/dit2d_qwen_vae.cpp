@@ -1373,6 +1373,10 @@ Result<std::vector<float>> QwenVaeEncoder16::encode(const std::vector<float>& rg
     // past 8 GiB and was refused before any allocation. The free-memory check inside still judges
     // what the card can actually hold.
     wan22::Wan22VaeEncoderOptions enc_options;
+    // The per-buffer element bound defaults to 2^28; a 1.5K reference's 128-channel grid is
+    // 1888*1248*128 = 302M elements, past it, and the encode was refused ("per-buffer F32 element
+    // bound"). The kernels index with 32 bits, so the honest bound is their limit.
+    enc_options.max_tensor_elements = (1ull << 31) - 1;
     if (Result<host::DeviceInfo> info = im.ctx.info(); info && info.value().total_memory_bytes > 0) {
       enc_options.max_device_bytes = info.value().total_memory_bytes;
     }
