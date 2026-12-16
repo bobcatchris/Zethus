@@ -94,6 +94,15 @@ class DitBlock {
   explicit DitBlock(std::unique_ptr<Impl> impl);
 };
 
+// The source row of a fused slot's adapter that output row `row` takes: identity, or the GQA
+// head-major expansion the Krea block's expand_kv applies (each KV head's head_dim rows repeated
+// `repeat` times). dit2d_krea_block.cpp's expand_kv and this must stay one formula: the adapter's
+// delta has to land on the same fused rows the block's K/V weights were expanded onto.
+inline std::uint32_t fused_adapter_source_row(std::uint32_t row, std::uint32_t repeat, std::uint32_t head_dim) {
+  if (repeat <= 1 || head_dim == 0) return row;
+  return (row / head_dim / repeat) * head_dim + (row % head_dim);
+}
+
 // Opens the Qwen21 checkpoint weight source for `block_index` (shared by block creation and tests).
 std::unique_ptr<zethus::h3::BlockWeightSource> qwen21_block_source(const SafetensorsFile& file, const BlockDims& dims,
                                                                    std::uint32_t block_index);

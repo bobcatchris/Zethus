@@ -267,11 +267,13 @@ inline float storage_to_f32(std::span<const std::byte> bytes, std::uint64_t i, D
 }
 
 // One module's contribution to a fused slot: its factors, the output row offset and how many
-// times each KV head's rows repeat (1 except for Krea's GQA k/v).
+// times each KV head's rows repeat (1 except for Krea's GQA k/v; `head_dim` is the KV head width
+// the repeat is taken over, so the adapter lands on the same fused rows expand_kv built).
 struct FusedPart {
   std::string module;
   std::uint32_t offset{0};
   std::uint32_t repeat{1};
+  std::uint32_t head_dim{0};
 };
 
 // Builds the block-diagonal A [sum ranks, in] and B [total out, sum ranks] of a fused slot, in
@@ -318,7 +320,9 @@ Status build_fused(const models::AdapterStack& stack, const std::vector<FusedPar
     }
     const float factor = static_cast<float>(f.factor);
     for (std::uint32_t row = 0; row < rows_per_part; ++row) {
-      const std::uint32_t source_row = row / p.repeat;
+      // Head-major for GQA (the block's expand_kv repeats each KV head's head_dim rows), identity
+      // otherwise. A row-major repeat here put K/V deltas on the wrong heads.
+      const std::uint32_t source_row = fused_adapter_source_row(row, p.repeat, p.head_dim);
       std::uint16_t* b_dst = b_all.data() + (static_cast<std::size_t>(p.offset + row) * total_rank) + r0;
       const std::uint64_t b_src = static_cast<std::uint64_t>(source_row) * rank;
       for (std::uint32_t j = 0; j < rank; ++j) {
@@ -378,7 +382,9 @@ Status DitBlock::set_adapters(const models::AdapterStack& stack, std::uint32_t b
     const std::uint32_t kv = d.kv_heads * d.head_dim;
     const std::uint32_t repeat = d.heads / d.kv_heads;
     plans.push_back({LinearSlot::Qkv,
-                     {{prefix + "attn.wq", 0, 1}, {prefix + "attn.wk", d.hidden, repeat}, {prefix + "attn.wv", d.hidden + d.heads * d.head_dim, repeat}},
+                     {{prefix + "attn.wq", 0, 1},
+                      {prefix + "attn.wk", d.hidden, repeat, d.head_dim},
+                      {prefix + "attn.wv", d.hidden + d.heads * d.head_dim, repeat, d.head_dim}},
                      d.hidden, d.heads * d.head_dim, 3 * d.heads * d.head_dim});
     plans.push_back({LinearSlot::Fc1,
                      {{prefix + "mlp.gate", 0, 1}, {prefix + "mlp.up", d.ffn, 1}},

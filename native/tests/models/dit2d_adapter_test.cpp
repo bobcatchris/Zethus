@@ -10,6 +10,7 @@
 
 #include "adapter_fixture.hpp"
 #include "h3_reference.hpp"
+#include "zethus/core/dit2d_block.hpp"
 #include "zethus/core/dit2d_qwen21_dit.hpp"
 #include "zethus/models/adapter_binding.hpp"
 #include "zethus/models/adapter_stack.hpp"
@@ -176,6 +177,31 @@ ZT_TEST(dit2d_adapter, a_fused_qkv_adapter_applies_and_strength_zero_is_a_noop) 
     ZT_CHECK(std::isfinite(with_one[i]));
   }
   ZT_CHECK(diff > 0.0);
+}
+
+// Regression (2026-12-16): the fused QKV slot expanded a GQA adapter row-major (each single row
+// repeated `repeat` times) while the block's expand_kv repeats each KV HEAD's head_dim rows. For
+// Krea (48 query heads, 12 KV heads, head_dim 128) the K/V deltas landed on the wrong heads, which
+// forced every LoRA image to a near-identical, defective look. The adapter must use the block's
+// formula, row for row.
+ZT_TEST(dit2d_adapter, fused_gqa_adapter_rows_follow_the_blocks_head_major_expansion) {
+  const std::uint32_t heads = 48, kv_heads = 12, head_dim = 128;
+  const std::uint32_t repeat = heads / kv_heads;
+  std::uint32_t mismatches = 0;
+  std::uint32_t first_bad = 0;
+  for (std::uint32_t r = 0; r < heads * head_dim; ++r) {
+    // dit2d_krea_block.cpp expand_kv, written out independently: each KV head's head_dim rows
+    // repeated `repeat` times, head-major.
+    const std::uint32_t block_src = (r / head_dim / repeat) * head_dim + (r % head_dim);
+    if (fused_adapter_source_row(r, repeat, head_dim) != block_src) {
+      if (mismatches == 0) first_bad = r;
+      ++mismatches;
+    }
+  }
+  ZT_CHECK_EQ(mismatches, 0u);
+  if (mismatches != 0) std::printf("first mismatched row: %u\n", first_bad);
+  // The identity case (Qwen21's q/k/v, every FC1) is untouched.
+  for (std::uint32_t r = 0; r < 64; ++r) ZT_CHECK_EQ(fused_adapter_source_row(r, 1, 0), r);
 }
 
 // Regression (2026-12-15): on the resident path the run loop re-applied the whole adapter stack to
