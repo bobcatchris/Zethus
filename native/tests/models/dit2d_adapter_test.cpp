@@ -5,9 +5,12 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
+#include "../../core/src/ltx25_branch.hpp"
 #include "adapter_fixture.hpp"
 #include "h3_reference.hpp"
 #include "zethus/core/dit2d_block.hpp"
@@ -253,4 +256,61 @@ ZT_TEST(dit2d_adapter, resident_blocks_apply_adapters_once_not_per_step) {
   ZT_REQUIRE_EQ(dit.value().adapter_application_count(), 2u);
   ZT_REQUIRE_EQ(first.value().size(), second.value().size());
   for (std::size_t i = 0; i < first.value().size(); ++i) ZT_CHECK(first.value()[i] == second.value()[i]);
+}
+
+// Regression (2026-12-16): a fused slot's branch was computed into a row-major [rows, parts*width]
+// buffer and then added part by part with the flat offset part*width. Part p of row r sits at
+// r*parts*width + p*width there, so every row after the first read another part's data: the LoRA
+// delta landed on the wrong tokens, which is the owner's "almost identical but with defects". The
+// branch must write each part's [rows, width] block contiguously (part-major), so the caller's flat
+// offset part*rows*width reaches it.
+ZT_TEST(dit2d_adapter, a_fused_branch_writes_each_part_contiguously) {
+  const MockDevice device;
+  host::Context ctx = mock_context();
+  const std::uint32_t in = 4, out = 6, parts = 3, width = out / parts, rows = 3, rank = 2;
+  std::vector<float> a(rank * in), b(out * rank), x(rows * in);
+  for (std::size_t i = 0; i < a.size(); ++i) a[i] = static_cast<float>(static_cast<int>(i % 5) - 2);
+  for (std::size_t i = 0; i < b.size(); ++i) b[i] = static_cast<float>(static_cast<int>(i % 7) - 3);
+  for (std::size_t i = 0; i < x.size(); ++i) x[i] = static_cast<float>(static_cast<int>(i % 3) - 1);
+
+  Result<host::Buffer> src = ctx.allocate(x.size() * sizeof(float));
+  ZT_REQUIRE_OK(src);
+  Result<host::Buffer> dst = ctx.allocate(static_cast<std::size_t>(rows) * out * sizeof(float));
+  ZT_REQUIRE_OK(dst);
+  ZT_CHECK(ctx.upload(src.value(), 0, std::as_bytes(std::span(x.data(), x.size()))).ok());
+  const std::vector<float> zero(static_cast<std::size_t>(rows) * out, 0.0F);
+  ZT_CHECK(ctx.upload(dst.value(), 0, std::as_bytes(std::span(zero.data(), zero.size()))).ok());
+
+  ltx25::LowRankFactors factors;
+  factors.rank = rank;
+  factors.in_features = in;
+  factors.out_features = out;
+  factors.storage = DType::F32;
+  factors.factor = 1.0;
+  factors.a = std::as_bytes(std::span(a.data(), a.size()));
+  factors.b = std::as_bytes(std::span(b.data(), b.size()));
+  std::vector<ltx25::detail::DeviceBranch> branches;
+  ZT_CHECK(ltx25::detail::fill_device_branches(ctx, DType::F32, branches, "the test's fused layer", out, in,
+                                               std::span(&factors, 1), false, 0)
+               .ok());
+  std::optional<host::Buffer> scratch;
+  ZT_CHECK(ltx25::detail::add_device_branches(ctx, std::string(), DType::F32, branches, in, out, src.value(), rows,
+                                              dst.value(), DType::F32, scratch, 1.0, parts)
+               .ok());
+
+  std::vector<float> got(static_cast<std::size_t>(rows) * out);
+  ZT_REQUIRE(ctx.download(dst.value(), 0, std::as_writable_bytes(std::span(got.data(), got.size()))).ok());
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    for (std::uint32_t p = 0; p < parts; ++p) {
+      for (std::uint32_t c = 0; c < width; ++c) {
+        double want = 0.0;
+        for (std::uint32_t j = 0; j < rank; ++j) {
+          double t = 0.0;
+          for (std::uint32_t k = 0; k < in; ++k) t += static_cast<double>(a[j * in + k]) * x[r * in + k];
+          want += static_cast<double>(b[(p * width + c) * rank + j]) * t;
+        }
+        ZT_CHECK_EQ(got[static_cast<std::size_t>(p) * rows * width + r * width + c], static_cast<float>(want));
+      }
+    }
+  }
 }

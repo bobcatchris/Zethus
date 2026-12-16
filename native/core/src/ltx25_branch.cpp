@@ -73,8 +73,12 @@ Status fill_device_branches(host::Context& ctx, DType act, std::vector<DeviceBra
 
 Status add_device_branches(host::Context& ctx, const std::string& gemm_implementation, DType act, std::span<const DeviceBranch> branches,
                            std::uint32_t in, std::uint32_t out, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst,
-                           DType dst_type, std::optional<host::Buffer>& scratch, double beta) {
+                           DType dst_type, std::optional<host::Buffer>& scratch, double beta, std::uint32_t parts) {
   if (branches.empty()) return {};
+  if (parts == 0 || out % parts != 0) {
+    return make_error(Errc::InvalidArgument, strf("a branch's %u output rows do not split into %u parts", out, parts));
+  }
+  const std::uint32_t width = out / parts;
   std::uint32_t widest = 0;
   for (const DeviceBranch& branch : branches) widest = std::max(widest, branch.rank);
   const std::uint64_t need = std::max<std::uint64_t>(rows * widest * dtype_size(act), 16);
@@ -95,19 +99,24 @@ Status add_device_branches(host::Context& ctx, const std::string& gemm_implement
     down.lda = down.ldb = in;
     down.ldc = branch.rank;
     if (Status s = run_gemm(ctx, gemm_implementation, down, {&src, 0}, {&*branch.a, 0}, {&*scratch, 0}); !s.ok()) return s;
-    // dst[rows, out] += factor * t . B^T, B being [out, rank]
-    GemmShape up;
-    up.m = static_cast<std::int64_t>(rows);
-    up.n = out;
-    up.k = branch.rank;
-    up.trans_b = true;
-    up.a = up.b = act;
-    up.c = dst_type;
-    up.lda = up.ldb = branch.rank;
-    up.ldc = out;
-    up.alpha = branch.factor;
-    up.beta = beta;
-    if (Status s = run_gemm(ctx, gemm_implementation, up, {&*scratch, 0}, {&*branch.b, 0}, {&dst, 0}); !s.ok()) return s;
+    // dst[rows, out] += factor * t . B^T, B being [out, rank]. With `parts` > 1 each part's rows of B
+    // go to their own contiguous [rows, width] block (part-major), the layout the caller adds from.
+    for (std::uint32_t part = 0; part < parts; ++part) {
+      GemmShape up;
+      up.m = static_cast<std::int64_t>(rows);
+      up.n = width;
+      up.k = branch.rank;
+      up.trans_b = true;
+      up.a = up.b = act;
+      up.c = dst_type;
+      up.lda = up.ldb = branch.rank;
+      up.ldc = width;
+      up.alpha = branch.factor;
+      up.beta = beta;
+      const std::uint64_t b_offset = static_cast<std::uint64_t>(part) * width * branch.rank * dtype_size(act);
+      const std::uint64_t dst_offset = static_cast<std::uint64_t>(part) * rows * width * dtype_size(dst_type);
+      if (Status s = run_gemm(ctx, gemm_implementation, up, {&*scratch, 0}, {&*branch.b, b_offset}, {&dst, dst_offset}); !s.ok()) return s;
+    }
   }
   return {};
 }

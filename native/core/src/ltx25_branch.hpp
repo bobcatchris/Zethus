@@ -42,8 +42,13 @@ Status fill_device_branches(host::Context& ctx, DType act, std::vector<DeviceBra
 // For each of `branches` in order: t[rows, rank] = src[rows, in] . A^T, then dst[rows, out] += factor * (t . B^T), `dst` holding `dst_type`.
 // `scratch` holds t: it is made, or made larger, when `rows` x the widest rank needs more than it has. `gemm_implementation` is the GEMM
 // choice of the caller's options (empty: the first that fits).
+//
+// `parts` splits the output rows into that many equal blocks written one after another - part p's [rows, out/parts] block starts at
+// element p*rows*(out/parts) - which is the layout a fused slot's caller adds each part from with a flat offset. 1 writes the plain
+// row-major [rows, out]. A row-major [rows, parts*width] buffer cannot be read part by part with a flat offset: part p of row r sits at
+// r*parts*width + p*width, so the add would land on the wrong tokens (the Krea LoRA defect of 2026-12-16).
 Status add_device_branches(host::Context& ctx, const std::string& gemm_implementation, DType act, std::span<const DeviceBranch> branches,
                            std::uint32_t in, std::uint32_t out, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst,
-                           DType dst_type, std::optional<host::Buffer>& scratch, double beta = 1.0);
+                           DType dst_type, std::optional<host::Buffer>& scratch, double beta = 1.0, std::uint32_t parts = 1);
 
 }  // namespace zethus::ltx25::detail

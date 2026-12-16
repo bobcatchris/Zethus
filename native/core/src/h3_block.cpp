@@ -557,10 +557,13 @@ Status H3Block::Impl::apply_fused_branches(const LinearDevice& layer, const host
     dense.fused_branch.emplace(std::move(made).value());
   }
   host::Buffer& fused = *dense.fused_branch;
-  if (Status s = add_branches_written(layer, src, rows, fused, act); !s.ok()) return s;
+  // Part-major: part p's [rows, width] block starts at element p*rows*width (add_branches_written's
+  // `parts`), so the flat offset below reaches it. A row-major buffer would put part p of row r at
+  // r*parts*width + p*width and the add would land on the wrong tokens.
+  if (Status s = add_branches_written(layer, src, rows, fused, act, parts); !s.ok()) return s;
   for (std::uint32_t part = 0; part < parts; ++part) {
     const zethus_op_desc add = op_desc(ZETHUS_OP_ADD, act, rows, width);
-    if (Status s = run_op(add, {{outputs[part], 0}, {&fused, static_cast<std::uint64_t>(part) * width * act_bytes()}, {outputs[part], 0}});
+    if (Status s = run_op(add, {{outputs[part], 0}, {&fused, static_cast<std::uint64_t>(part) * rows * width * act_bytes()}, {outputs[part], 0}});
         !s.ok()) {
       return s;
     }

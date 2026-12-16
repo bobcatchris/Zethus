@@ -217,8 +217,10 @@ class StageOps {
   // activation type (the reference's: the adapter's factors are cast to the model's type and the branch is an addmm onto the finished output),
   // the second accumulating in float32 onto what `dst` holds with one rounding to `dst_type`. `src` is the input as the layer received it.
   Status add_branches(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type);
-  // Writes the branches into a fresh destination (beta 0), for a fused slot whose parts are split afterwards.
-  Status add_branches_written(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type);
+  // Writes the branches into a fresh destination (beta 0), for a fused slot whose parts are split afterwards. `parts` writes each part's
+  // [rows, out/parts] block contiguously (part-major), so the caller's flat offset part*rows*(out/parts) reaches it.
+  Status add_branches_written(const LinearDevice& layer, const host::Buffer& src, std::uint64_t rows, const host::Buffer& dst, DType dst_type,
+                              std::uint32_t parts = 1);
   // The adapters of `factors` written into the layer's own set (fill_device_branches): the layer's shape is checked against every adapter's
   // before anything is written, a factor stored in another type than the activation's is converted on the host, and the copies are done at
   // once (the context is idle) ...
