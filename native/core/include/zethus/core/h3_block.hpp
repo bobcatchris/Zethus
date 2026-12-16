@@ -238,6 +238,9 @@ class AttentionProvider {
   // provider) refuses the run by name instead of handing the provider nothing; a block that has the layer skips the product when this is
   // false, so a model's dense runs do not pay for a projection they never read. Asked once per block run, before the attention.
   virtual bool wants_gate() const { return false; }
+  // Frees any device scratch the provider keeps across calls; the caller synchronizes first and
+  // the next attend rebuilds it. A provider that keeps none does nothing.
+  virtual void release_scratch() {}
 };
 
 enum class Attention : std::uint8_t {
@@ -325,6 +328,9 @@ class H3Block {
                        const std::function<bool()>& cancel);
   Status use_resident(std::uint32_t index);
   bool resident_ready() const noexcept;
+  // Frees the run scratch (activations, attention scores, quantized inputs) after a synchronize;
+  // the weight layers and resident sets stay. The next run rebuilds the scratch for its tokens.
+  Status release_scratch();
 
   H3Block(H3Block&&) noexcept;
   H3Block& operator=(H3Block&&) noexcept;

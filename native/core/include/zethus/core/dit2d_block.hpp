@@ -86,6 +86,8 @@ class DitBlock {
                        const std::function<bool()>& cancel = {});
   Status use_resident(std::uint32_t index);
   bool resident_ready() const noexcept;
+  // Frees the H3 block's run scratch; the weight sets stay (see H3Block::release_scratch).
+  Status release_scratch();
 
 
  private:

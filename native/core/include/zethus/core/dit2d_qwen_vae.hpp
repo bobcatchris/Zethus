@@ -28,7 +28,12 @@ Result<models::wan22::VaeEncoderWeights> load_qwen_vae_encoder(const Safetensors
 class QwenVaeDecoder {
  public:
   // `grid_h`, `grid_w` are the DiT's latent grid (pixels / 16); the VAE sees twice that per axis.
-  static Result<QwenVaeDecoder> create(host::Context& context, const SafetensorsFile& file, std::uint32_t grid_h, std::uint32_t grid_w);
+  // With `defer_device` the 16-channel decoder's host side (weights, plan, preflight) is built
+  // now and its device buffers are allocated later by initialize_device().
+  static Result<QwenVaeDecoder> create(host::Context& context, const SafetensorsFile& file, std::uint32_t grid_h,
+                                       std::uint32_t grid_w, bool defer_device = false);
+  // Allocates the deferred device buffers; a no-op when the decoder was created initialized.
+  Status initialize_device();
   ~QwenVaeDecoder();
   QwenVaeDecoder(QwenVaeDecoder&&) noexcept;
   QwenVaeDecoder& operator=(QwenVaeDecoder&&) noexcept;

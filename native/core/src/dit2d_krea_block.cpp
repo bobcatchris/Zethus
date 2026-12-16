@@ -17,6 +17,7 @@
 #include "zethus/core/dit2d_krea_block.hpp"
 
 #include "ltx25_device.hpp"
+#include "zethus/core/backend_host.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -492,6 +493,11 @@ class KreaAttentionProvider : public AttentionProvider {
     return {};
   }
 
+  void release_scratch() override {
+    scratch_ = Scratch{};
+    flash_ = FlashScratch{};
+  }
+
   Scratch scratch_;
   std::uint32_t heads_{48}, head_dim_{128};
 };
@@ -597,13 +603,16 @@ Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile
   h3_dims.ffn = d->ffn;
   h3_dims.rope_pairs = 1;
   h3_dims.norm_eps = d->norm_eps;
+  host::trace_mark("krea_block_create_begin");
   KreaSource source(file, *d, block_index);
   BlockWeightSource& src = source;
   Result<H3Block> block = H3Block::create(context, h3_dims, activation, src, BlockOptions{}, /*with_adaln=*/false, /*with_gate=*/true);
   if (!block) return std::move(block).take_error();
+  host::trace_mark("krea_block_created");
   Result<DitBlock> result = DitBlock::adopt(context, std::move(block).value(), *d);
   if (!result) return std::move(result).take_error();
   result.value().set_attention_provider(std::make_unique<KreaAttentionProvider>());
+  host::trace_mark("krea_block_adopted");
   return result;
 }
 

@@ -35,6 +35,16 @@ class K2DiT {
   // block must be adapted once for the object's lifetime, not once per denoise step.
   std::uint64_t adapter_application_count() const noexcept;
 
+  // Frees the device buffers a later run rebuilds (the text-fusion/projection weights, the
+  // text/final/step scratch and the block's run scratch); the host weight copies and the
+  // resident block bank stay. Used before a VAE decode so the cached model does not sit beside
+  // the decoder's working set in VRAM.
+  void release_transient();
+  // When enabled, the prompt-only device weights (the text-fusion blocks and txtmlp) are freed
+  // right after the text stack is encoded, before the block loop allocates its scratch. Only for
+  // a single-context job (no CFG): with two alternating legs the next call re-uploads them.
+  void free_prompt_weights_after_encode(bool enable) noexcept;
+
   // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
   // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's
   // layer stack) -> the velocity of the image tokens [T, 64].

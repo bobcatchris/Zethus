@@ -80,6 +80,10 @@ struct PipelineJob {
   // family's text checkpoint). Empty when no conditioning picture is carried.
   std::filesystem::path vision_checkpoint;
   std::filesystem::path output_file;
+  // Keep the loaded DiT (blocks, text fusion, resident bank) on the card after the job and
+  // reuse it for the next job of the same model, adapters and resident budget. The IPC route
+  // sets this; a direct caller/test leaves it off so every stage's memory still returns in one run.
+  bool cache_model{false};
 };
 
 struct PipelineOutcome {
@@ -92,6 +96,9 @@ struct PipelineOutcome {
   std::size_t peak_memory_bytes = 0;
   std::string format;
   std::vector<models::AdapterOutcome> adapters;
+  // True when the denoise stage reused the model the previous job left cached instead of
+  // reading and uploading it again.
+  bool model_cache_hit{false};
 };
 
 using CancelFn = std::function<bool()>;

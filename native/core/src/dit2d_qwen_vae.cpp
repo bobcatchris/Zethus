@@ -21,6 +21,7 @@
 
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
+#include "zethus/core/backend_host.hpp"
 
 namespace zethus::core::dit2d {
 namespace {
@@ -821,10 +822,14 @@ struct QwenVaeDecoder::Impl {
   std::uint32_t grid_h, grid_w;
   std::unique_ptr<wan22::Wan22VaeDecoder> decoder;
   std::unique_ptr<Qwen21VaeDecoder> qwen21;
+  // A deferred 16-channel decoder's build keeps spans into the weight and scale vectors until
+  // initialize_device() uploads them, so the host copy stays alive until then.
+  std::shared_ptr<VaeDecoderWeights> decoder_weights_hold;
+  wan22::VaeScale decoder_scale_hold;
 };
 
 Result<QwenVaeDecoder> QwenVaeDecoder::create(host::Context& context, const SafetensorsFile& file, std::uint32_t grid_h,
-                                               std::uint32_t grid_w) {
+                                               std::uint32_t grid_w, bool defer_device) {
   if (grid_h == 0 || grid_w == 0) return make_error(Errc::InvalidArgument, "dit2d(QwenVae): an empty image grid");
   const TensorInfo* pq = file.index().find("post_quant_conv.weight");
   if (pq != nullptr && pq->rank == 4 && pq->dims[0] == 64 && pq->dims[1] == 64) {
@@ -836,6 +841,7 @@ Result<QwenVaeDecoder> QwenVaeDecoder::create(host::Context& context, const Safe
   }
   Result<VaeDecoderWeights> weights = load_qwen_vae_decoder(file);
   if (!weights) return std::move(weights).take_error();
+  host::trace_mark("qvae_weights_loaded");
   std::unique_ptr<Impl> impl(new Impl(context, grid_h, grid_w));
   const wan22::VaeShape shape{16, 1, static_cast<std::size_t>(grid_h) * 2, static_cast<std::size_t>(grid_w) * 2};
   // The decode runs on its own stage context (the denoise stage is unloaded first), so its fixed
@@ -844,11 +850,38 @@ Result<QwenVaeDecoder> QwenVaeDecoder::create(host::Context& context, const Safe
   if (Result<host::DeviceInfo> info = context.info(); info && info.value().total_memory_bytes > 0) {
     dec_options.max_device_bytes = info.value().total_memory_bytes;
   }
+  std::shared_ptr<VaeDecoderWeights> weights_hold = std::make_shared<VaeDecoderWeights>(std::move(weights.value()));
+  impl->decoder_weights_hold = weights_hold;
+  impl->decoder_scale_hold = qwen_scale();
   Result<wan22::Wan22VaeDecoder> d =
-      wan22::Wan22VaeDecoder::create(context, weights.value(), wan22::VaeConfig{}, shape, qwen_scale(), dec_options);
-  if (!d) return std::move(d).take_error();
+      wan22::Wan22VaeDecoder::create(context, *weights_hold, wan22::VaeConfig{}, shape, impl->decoder_scale_hold,
+                                     dec_options, !defer_device);
+  if (!d) {
+    impl->decoder_weights_hold.reset();
+    return std::move(d).take_error();
+  }
+  {
+    const wan22::VaeDeviceMemory m = d.value().device_memory();
+    host::trace_mark("vae_mem_weights_boundary", static_cast<std::uint32_t>(m.weights_bytes >> 20),
+                     static_cast<std::uint32_t>(m.boundary_bytes >> 20));
+    host::trace_mark("vae_mem_scratch_history", static_cast<std::uint32_t>(m.scratch_bytes >> 20),
+                     static_cast<std::uint32_t>(m.history_bytes >> 20));
+  }
   impl->decoder = std::make_unique<wan22::Wan22VaeDecoder>(std::move(d).value());
+  if (!defer_device) impl->decoder_weights_hold.reset();  // initialize() consumed the upload spans
   return QwenVaeDecoder(std::move(impl));
+}
+
+Status QwenVaeDecoder::initialize_device() {
+  if (impl_ && impl_->decoder) {
+    Status s = impl_->decoder->initialize_device();
+    if (s.ok() && impl_->decoder_weights_hold) {
+      impl_->decoder_weights_hold.reset();  // initialize() cleared the upload spans
+      impl_->decoder_scale_hold = {};
+    }
+    return s;
+  }
+  return {};  // the 64-channel decoder is created initialized
 }
 
 QwenVaeDecoder::QwenVaeDecoder(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}

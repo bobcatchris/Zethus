@@ -441,3 +441,57 @@ ZT_TEST(dit2d_pipeline, each_stage_gives_its_memory_back_before_the_next_one_all
   const double both_together_mb = denoise_resident + vae_resident;
   ZT_CHECK(static_cast<double>(res->peak_memory_bytes) / (1024.0 * 1024.0) < both_together_mb);
 }
+
+// The IPC route keeps the loaded DiT on the card between jobs of the same model: the second
+// job of the same family, checkpoint, geometry, adapters and budget reuses it (the create, the
+// host weight conversion and the upload are skipped). A different geometry is a different key,
+// and a run that does not ask for the cache leaves nothing behind.
+ZT_TEST(dit2d_pipeline, the_model_cache_serves_the_next_job_of_the_same_model) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+  job.cache_model = true;
+
+  const Result<core::dit2d::PipelineOutcome> first = pipe.run(job);
+  ZT_REQUIRE_OK(first);
+  ZT_CHECK(!first->model_cache_hit);
+
+  job.seed = 43;  // another latent, the same model
+  const Result<core::dit2d::PipelineOutcome> second = pipe.run(job);
+  ZT_REQUIRE_OK(second);
+  ZT_CHECK(second->model_cache_hit);
+  ZT_CHECK_EQ(second->blocks_resident, first->blocks_resident);
+
+  job.width = 32;
+  job.height = 64;  // a different token count is a different cache key
+  const Result<core::dit2d::PipelineOutcome> third = pipe.run(job);
+  ZT_REQUIRE_OK(third);
+  ZT_CHECK(!third->model_cache_hit);
+
+  job.width = 32;
+  job.height = 32;
+  job.cache_model = false;  // a run without the cache clears the entry
+  const Result<core::dit2d::PipelineOutcome> fourth = pipe.run(job);
+  ZT_REQUIRE_OK(fourth);
+  ZT_CHECK(!fourth->model_cache_hit);
+  job.cache_model = true;
+  const Result<core::dit2d::PipelineOutcome> fifth = pipe.run(job);
+  ZT_REQUIRE_OK(fifth);
+  ZT_CHECK(!fifth->model_cache_hit);
+}

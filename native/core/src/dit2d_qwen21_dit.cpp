@@ -511,4 +511,22 @@ Result<std::vector<float>> Qwen21DiT::run(const std::vector<float>& latent, cons
   return result;
 }
 
+void Qwen21DiT::release_transient() {
+  Impl& im = *impl_;
+  (void)im.ctx.synchronize();
+  const auto release_lin = [](Lin& l) {
+    l.dev_w.reset();
+    l.dev_b.reset();
+  };
+  release_lin(im.img_in); release_lin(im.txt_in_layer); release_lin(im.txt_in_out);
+  release_lin(im.time_linear1); release_lin(im.time_linear2); release_lin(im.modulation);
+  release_lin(im.norm_out); release_lin(im.proj_out);
+  im.dev_txt_norm.reset();
+  im.cached_text_in.clear();
+  im.cached_text_in.shrink_to_fit();
+  im.cached_ctx.clear();
+  im.cached_ctx.shrink_to_fit();
+  if (im.block) (void)im.block->release_scratch();
+}
+
 }  // namespace zethus::core::dit2d

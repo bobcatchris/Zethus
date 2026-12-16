@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "zethus/core/backend_host.hpp"
 #include "zethus/runtime/strutil.hpp"
 
 namespace zethus::wan22 {
@@ -141,6 +142,7 @@ struct Wan22VaeDecoder::Impl {
   std::optional<host::Arena> scratch_arena;
   unsigned candidate_bank{0};
   bool published{false}, poisoned{false};
+  bool device_ready{false};
   std::vector<float> host_input, host_rgb;
 
   // Construction-only references; destroyed before create returns. No checkpoint
@@ -520,6 +522,7 @@ struct Wan22VaeDecoder::Impl {
     if (info.free_memory_bytes && memory.total_bytes > info.free_memory_bytes) fail(Errc::OutOfMemory, "planned decoder exceeds free device memory");
   }
   void initialize() {
+    if (device_ready) return;
     // All validation, planning and descriptor checks have finished before here.
     scratch_arena.emplace(take(host::Arena::create(*ctx, memory.scratch_bytes)));
     for (Id id = 1; id < resources.size(); ++id) {
@@ -561,6 +564,7 @@ struct Wan22VaeDecoder::Impl {
     check(ctx->synchronize());
     // Pointer-bearing construction tables never survive create.
     uploads.clear(); bindings.clear(); norms.clear(); zeros.clear(); unit_filters.clear();
+    device_ready = true;
   }
   host::BufferRef ref(Ref r, host::BufferRef input) const {
     if (r.id == External) return {input.buffer, add(input.offset_bytes, mul(r.offset, 4))};
@@ -630,7 +634,8 @@ struct Wan22VaeDecoder::Impl {
 };
 
 Result<Wan22VaeDecoder> Wan22VaeDecoder::create(host::Context& ctx, const VaeDecoderWeights& weights,
-    VaeConfig config, VaeShape shape, const VaeScale& scale, VaeDeviceOptions options) {
+    VaeConfig config, VaeShape shape, const VaeScale& scale, VaeDeviceOptions options,
+    bool initialize_now) {
   try {
     require(shape.c && shape.t && shape.h && shape.w && shape.c == config.z_dim, "fixed latent geometry/channel mismatch");
     require(options.attention_query_chunk && options.conv_slices && options.max_tensor_elements &&
@@ -643,9 +648,22 @@ Result<Wan22VaeDecoder> Wan22VaeDecoder::create(host::Context& ctx, const VaeDec
     for (const float v : scale.inverse_std) require(v > 0, "scale inverse_std must be positive finite");
     auto impl = std::make_unique<Impl>(ctx, config, shape, std::move(options));
     impl->bound(elements(shape)); impl->bound(elements(impl->output));
-    impl->build(weights, scale); impl->plan_memory(); impl->preflight(); impl->initialize();
+    host::trace_mark("wvae_build_begin");
+    impl->build(weights, scale);
+    host::trace_mark("wvae_built");
+    impl->plan_memory();
+    host::trace_mark("wvae_planned");
+    impl->preflight();
+    host::trace_mark("wvae_preflighted");
+    if (initialize_now) impl->initialize();
+    host::trace_mark("wvae_initialized");
     return Wan22VaeDecoder(std::move(impl));
   } catch (...) { return exception_error(); }
+}
+Status Wan22VaeDecoder::initialize_device() {
+  if (!impl_) return make_error(Errc::InvalidHandle, "Wan VAE decoder moved from");
+  try { impl_->initialize(); return {}; }
+  catch (...) { return impl_->drain_error(exception_error()); }
 }
 Wan22VaeDecoder::Wan22VaeDecoder(std::unique_ptr<Impl> p) : impl_(std::move(p)) {}
 Wan22VaeDecoder::Wan22VaeDecoder(Wan22VaeDecoder&&) noexcept = default;
@@ -653,11 +671,13 @@ Wan22VaeDecoder& Wan22VaeDecoder::operator=(Wan22VaeDecoder&&) noexcept = defaul
 Wan22VaeDecoder::~Wan22VaeDecoder() = default;
 Status Wan22VaeDecoder::decode_device(host::BufferRef input, const std::function<bool()>& cancel) {
   if (!impl_) return make_error(Errc::InvalidHandle, "Wan VAE decoder moved from");
+  if (!impl_->device_ready) return make_error(Errc::InvalidArgument, "Wan VAE decoder device buffers are not initialized");
   try { impl_->validate_ref(input); impl_->execute(input, cancel); return {}; }
   catch (...) { return impl_->drain_error(exception_error()); }
 }
 Result<VaeTensor> Wan22VaeDecoder::decode(const VaeTensor& input, const std::function<bool()>& cancel) {
   if (!impl_) return make_error(Errc::InvalidHandle, "Wan VAE decoder moved from");
+  if (!impl_->device_ready) return make_error(Errc::InvalidArgument, "Wan VAE decoder device buffers are not initialized");
   try {
     if (impl_->poisoned) fail(Errc::Device, "a failed synchronization left this decoder unusable");
     poll(cancel); require(input.shape == impl_->latent && input.values.size() == elements(impl_->latent), "host latent shape/storage mismatch");

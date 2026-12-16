@@ -37,9 +37,14 @@ struct VaeDeviceMemory {
 // object and must not be driven concurrently. Weights/scale are copied at create.
 class Wan22VaeDecoder {
  public:
+  // `initialize_now=false` runs the host side only (weight copy, memory plan, descriptor
+  // preflight); the device buffers are allocated and uploaded by initialize_device() later.
   static Result<Wan22VaeDecoder> create(host::Context&, const VaeDecoderWeights&,
       VaeConfig, VaeShape fixed_latent_shape,
-      const VaeScale& = models::wan22::vae_default_scale(), VaeDeviceOptions = {});
+      const VaeScale& = models::wan22::vae_default_scale(), VaeDeviceOptions = {},
+      bool initialize_now = true);
+  // Allocates and uploads the decoder's device buffers after a deferred create; a no-op once ready.
+  Status initialize_device();
   Wan22VaeDecoder(Wan22VaeDecoder&&) noexcept;
   Wan22VaeDecoder& operator=(Wan22VaeDecoder&&) noexcept;
   Wan22VaeDecoder(const Wan22VaeDecoder&) = delete;

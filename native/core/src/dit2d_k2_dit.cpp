@@ -28,6 +28,7 @@
 #include "zethus/core/dit2d_k2_dit.hpp"
 
 #include "ltx25_device.hpp"
+#include "zethus/core/backend_host.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -588,6 +589,7 @@ struct K2DiT::Impl {
   mutable std::uint32_t adapters_applied_mask{0};  // pinned slots already adapted (blocks <= 28)
   mutable std::vector<float> cached_context_in;
   mutable std::vector<float> cached_txt_emb;
+  mutable bool free_prompt_weights{false};  // release the prompt-only weights after the text encode
   // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of
   // a job - so they are built once and reused (the per-step rebuild cost ~80K transcendentals
   // plus a full-table upload for nothing).
@@ -672,8 +674,9 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   }
   const std::uint64_t after_b0 = context.allocation_stats().live_bytes;
   const std::uint64_t per_block = after_b0 > before_b0 ? (after_b0 - before_b0) : 0;
-  impl->block = std::make_unique<DitBlock>(std::move(b).value());
+  impl->block = std::make_unique<DitBlock>(std::move(b.value()));
   impl->loaded_block = 0;
+  host::trace_mark("k2_block0", static_cast<std::uint32_t>(per_block >> 20));
   // All blocks share ONE scratch set via H3Block::make_resident, so only 1x weight size per block is needed.
   // Fit as many blocks as the VRAM budget allows (all 28 when they fit, or a partial bank + 1 streaming tail slot).
   if (block_count > 1 && resident_budget_bytes > before_b0 && per_block > 0) {
@@ -682,6 +685,7 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
     if (fit > 1) {
       Status s = impl->block->make_resident(
           fit, [&](std::uint32_t idx) { return krea_block_source(file, kKrea2, idx); });
+      host::trace_mark("k2_bank", fit, static_cast<std::uint32_t>((after_b0 - before_b0) >> 20));
       if (s.ok()) {
         impl->resident_count = fit;
         impl->loaded_block = fit - 1;
@@ -792,6 +796,28 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     }
     im.cached_context_in = context;
     im.cached_txt_emb = std::move(encoded);
+    if (im.free_prompt_weights) {
+      // The prompt-only weights and text scratch did their one precompute; free them before the
+      // block loop allocates its run scratch (a single-context job; with CFG the next call would
+      // have to re-upload them anyway, so the flag stays off there).
+      const auto release_lin = [](const Lin& l) { l.dev_w.reset(); l.dev_b.reset(); };
+      const auto release_fusion = [&](const TextFusionBlockW& b) {
+        release_lin(b.wq); release_lin(b.wk); release_lin(b.wv); release_lin(b.wo); release_lin(b.gate);
+        release_lin(b.mlp_gate); release_lin(b.mlp_up); release_lin(b.mlp_down);
+        b.dev_qnorm.reset(); b.dev_knorm.reset(); b.dev_prenorm.reset(); b.dev_postnorm.reset();
+      };
+      for (const TextFusionBlockW& b : im.layerwise) release_fusion(b);
+      for (const TextFusionBlockW& b : im.refiner) release_fusion(b);
+      release_lin(im.txtmlp1);
+      release_lin(im.txtmlp3);
+      im.device.stack.reset();
+      im.device.txt.reset();
+      im.device.normed.reset();
+      im.device.hidden.reset();
+      im.device.encoded.reset();
+      im.device.projector_rows.reset();
+      im.device.fusion = TextFusionScratch{};
+    }
   }
   const std::vector<float>& ctx = im.cached_txt_emb;
 
@@ -1010,5 +1036,37 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   host_seconds("host: run total", run_begun);
   return out;
 }
+
+void K2DiT::release_transient() {
+  Impl& im = *impl_;
+  (void)im.ctx.synchronize();  // queued work may still read the buffers about to go
+  const auto release_lin = [](Lin& l) {
+    l.dev_w.reset();
+    l.dev_b.reset();
+  };
+  const auto release_fusion = [&](TextFusionBlockW& b) {
+    release_lin(b.wq); release_lin(b.wk); release_lin(b.wv); release_lin(b.wo); release_lin(b.gate);
+    release_lin(b.mlp_gate); release_lin(b.mlp_up); release_lin(b.mlp_down);
+    b.dev_qnorm.reset(); b.dev_knorm.reset(); b.dev_prenorm.reset(); b.dev_postnorm.reset();
+  };
+  release_lin(im.first); release_lin(im.tmlp0); release_lin(im.tmlp2); release_lin(im.tproj);
+  release_lin(im.txtmlp1); release_lin(im.txtmlp3); release_lin(im.last_linear);
+  for (TextFusionBlockW& b : im.layerwise) release_fusion(b);
+  for (TextFusionBlockW& b : im.refiner) release_fusion(b);
+  im.dev_txtmlp_norm.reset();
+  im.dev_last_norm.reset();
+  im.device = K2DeviceScratch{};
+  im.step_patch_x.reset(); im.step_patch_y.reset();
+  im.step_tv_x.reset(); im.step_tv_y.reset();
+  im.step_cond_x.reset(); im.step_cond_y.reset();
+  im.step_input_f32.reset(); im.step_stream.reset();
+  im.cached_context_in.clear();
+  im.cached_context_in.shrink_to_fit();
+  im.cached_txt_emb.clear();
+  im.cached_txt_emb.shrink_to_fit();
+  if (im.block) (void)im.block->release_scratch();
+}
+
+void K2DiT::free_prompt_weights_after_encode(bool enable) noexcept { impl_->free_prompt_weights = enable; }
 
 }  // namespace zethus::core::dit2d

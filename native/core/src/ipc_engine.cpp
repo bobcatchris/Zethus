@@ -4652,6 +4652,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
     pjob.adapters.push_back({lora.name, lora.path, lora.strength, lora.rank, lora.alpha});
   }
   pjob.resident_budget_mb = applied.resident_budget_mb;
+  pjob.cache_model = true;  // the core keeps the loaded DiT for the next job of the same model
   if (spec.text_token_ids && spec.text_token_ids->inline_bytes) {
     const std::vector<std::uint8_t>& bytes = *spec.text_token_ids->inline_bytes;
     pjob.token_ids.resize(bytes.size() / 4);
@@ -4817,6 +4818,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   w.key("height").raw(json_number(res.value().served_height));
   w.key("steps").raw(json_number(res.value().steps_executed));
   w.key("blocks_resident").raw(json_number(res.value().blocks_resident));
+  w.key("model_cache_hit").raw(res.value().model_cache_hit ? "true" : "false");
   w.key("vram_resident_blocks_mb").raw(json_number(static_cast<double>(res.value().resident_weight_bytes) / (1024.0 * 1024.0)));
   w.key("format").value(res.value().format);
   w.key("duration_ms").raw(json_number(rounded(res.value().duration_ms, 10.0)));

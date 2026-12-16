@@ -32,6 +32,11 @@ class Qwen21DiT {
   // block must be adapted once for the object's lifetime, not once per denoise step.
   std::uint64_t adapter_application_count() const noexcept;
 
+  // Frees the device buffers a later run rebuilds (the stitch weights, the text projection
+  // cache, the block's run scratch); the resident block weights stay. Used before a VAE decode
+  // so the cached model does not sit beside the decoder's working set in VRAM.
+  void release_transient();
+
   // latent: [tokens, 64] patchified latent; text: [text_tokens, 4096] Qwen3-VL hidden states;
   // height/width: the target image's patch grid (so the rope's height/width axes are centered).
   // t is the worker's timestep/1000; returns the velocity [tokens, 64].

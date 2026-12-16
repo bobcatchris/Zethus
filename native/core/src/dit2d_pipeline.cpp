@@ -30,10 +30,51 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <dxgi1_4.h>
+#include <wrl/client.h>
 #endif
 
 namespace zethus::core::dit2d {
 namespace {
+
+// What the Windows video memory manager grants this process on the card right now: the DXGI
+// local Budget and CurrentUsage (Task Manager's Dedicated GPU memory ledger). A process whose
+// allocations exceed its Budget has them moved to shared system memory (the guard's spill).
+struct WddmBudget {
+  std::uint64_t budget{0};
+  std::uint64_t usage{0};
+  bool ok{false};
+};
+
+WddmBudget wddm_budget() {
+  WddmBudget out;
+#if defined(_WIN32)
+  Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+  if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return out;
+  Microsoft::WRL::ComPtr<IDXGIAdapter1> best;
+  DXGI_ADAPTER_DESC1 best_desc{};
+  for (UINT index = 0;; ++index) {
+    Microsoft::WRL::ComPtr<IDXGIAdapter1> candidate;
+    if (factory->EnumAdapters1(index, &candidate) == DXGI_ERROR_NOT_FOUND) break;
+    DXGI_ADAPTER_DESC1 desc{};
+    if (FAILED(candidate->GetDesc1(&desc))) continue;
+    if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) continue;
+    if (best == nullptr || desc.DedicatedVideoMemory > best_desc.DedicatedVideoMemory) {
+      best = candidate;
+      best_desc = desc;
+    }
+  }
+  if (best == nullptr) return out;
+  Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter;
+  if (FAILED(best.As(&adapter))) return out;
+  DXGI_QUERY_VIDEO_MEMORY_INFO local{};
+  if (FAILED(adapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &local))) return out;
+  out.budget = local.Budget;
+  out.usage = local.CurrentUsage;
+  out.ok = local.Budget > 0;
+#endif
+  return out;
+}
 
 bool is_qwen21(std::string_view family) {
   return family == "qwen21_base" || family == "qwen21_turbo" || family == "qwen21_noctq";
@@ -70,6 +111,51 @@ Result<media::RgbaImage> to_image(const wan22::VaeTensor& rgb, std::uint32_t wid
   return img;
 }
 
+// The denoise stage's loaded model kept on the card across jobs. A job's first stage would
+// otherwise read the checkpoint, convert its text-fusion weights to host float and upload the
+// resident block bank again at every start (measured ~14 s on a warm Krea 1024 job). One entry:
+// a different family, checkpoint, block count, adapter set, geometry or budget replaces it.
+// The Context is owned by pointer so its address never moves under the DiT objects, which hold
+// a reference to it (and to the file and adapter stack declared before them).
+struct CachedModel {
+  std::string key;
+  bool valid{false};
+  std::unique_ptr<host::Plugin> plugin;
+  std::unique_ptr<host::Context> ctx;
+  std::optional<SafetensorsFile> file;
+  std::optional<models::AdapterStack> stack;
+  std::optional<K2DiT> krea_dit;
+  std::optional<Qwen21DiT> qwen_dit;
+  std::uint32_t resident_blocks{0};
+  std::uint64_t resident_weight_bytes{0};
+  bool all_resident{false};
+
+  void reset() {
+    krea_dit.reset();
+    qwen_dit.reset();
+    stack.reset();
+    file.reset();
+    ctx.reset();
+    plugin.reset();
+    resident_blocks = 0;
+    resident_weight_bytes = 0;
+    all_resident = false;
+    valid = false;
+    key.clear();
+  }
+  std::uint64_t live_bytes() const {
+    return ctx ? ctx->allocation_stats().live_bytes : 0;
+  }
+  std::uint64_t peak_bytes() const {
+    return ctx ? ctx->allocation_stats().peak_live_bytes : 0;
+  }
+};
+
+CachedModel& cached_model() {
+  static CachedModel cache;
+  return cache;
+}
+
 }  // namespace
 
 std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std::uint64_t tokens) {
@@ -99,9 +185,11 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   };
   const auto emit_vram = [&](const host::Context& context) {
     if (!callbacks.vram) return;
-    const double mb = static_cast<double>(context.allocation_stats().live_bytes) / (1024.0 * 1024.0);
+    const double mb = static_cast<double>(context.allocation_stats().live_bytes + cached_model().live_bytes()) /
+                      (1024.0 * 1024.0);
     callbacks.vram(mb);
   };
+  if (!job.cache_model) cached_model().reset();  // a non-caching run never inherits or leaves a model
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "dit2d: canceled before execution started");
   }
@@ -115,11 +203,13 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before the text stage");
 
   const auto begun = std::chrono::steady_clock::now();
+  host::trace_mark("dit2d_begin");
   emit_phase("cold_load");
   Result<host::Plugin> plugin = load_plugin(files_);
   if (!plugin) return std::move(plugin).take_error();
   Result<host::Context> ctx = plugin.value().create_context(0);
   if (!ctx) return std::move(ctx).take_error();
+  host::trace_mark("dit2d_ctx");
 
   // Stage unload (the fleet's one-stage-at-a-time rule, enforced): freeing a stage's buffers
   // is not enough on WDDM - the driver keeps the freed segments committed to this process, so
@@ -153,6 +243,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       return make_error(Errc::Unsupported, "dit2d: token ids present but no text encoder checkpoint is configured");
     }
     emit_phase("text_encode");
+    host::trace_mark("text_begin");
     const std::span<const std::int32_t> ids(job.token_ids.data(), job.token_ids.size());
     const bool krea_family = !is_qwen21(spec_.id);
     if (krea_family) {
@@ -285,6 +376,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       Result<h3::EncodedPrompt> encoded =
           h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel, {}, capture, visuals);
       if (!encoded) return std::move(encoded).take_error();
+      host::trace_mark("text_pos_done");
       if (encoded.value().run.tokens <= kPrefix) {
         return make_error(Errc::InvalidArgument, "dit2d: the Krea conditioning is shorter than its 34-token template prefix");
       }
@@ -316,6 +408,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
         Result<h3::EncodedPrompt> neg_encoded =
             h3::encode_text_from_ids(ctx.value(), files_.text_encoder, neg_ids, cancel, {}, capture, visuals);
         if (!neg_encoded) return std::move(neg_encoded).take_error();
+        host::trace_mark("text_neg_done");
         if (neg_encoded.value().run.tokens <= kPrefix) {
           return make_error(Errc::InvalidArgument,
                             "dit2d: the Krea negative conditioning is shorter than its 34-token template prefix");
@@ -365,8 +458,10 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
         return make_error(Errc::Corrupt, "dit2d: the 8B encoder's states are not [tokens, 4096]");
       }
       text.assign(states.begin() + static_cast<std::ptrdiff_t>(drop) * kHidden, states.end());
+      host::trace_mark("text_pos_done");
     }
   }
+  host::trace_mark("text_done");
   const bool krea = !is_qwen21(spec_.id);
   // Qwen21 wants the final hidden states [tokens, 4096]; Krea wants the Qwen3-VL mid-layer stack
   // [tokens, 12, 2560]. Neither is invented from a prompt string.
@@ -393,6 +488,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // it read go back to the OS here, and the context goes too (stage unload), before the VAE
   // encode or the denoise stage opens its own mapping on a fresh context.
   if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
+  host::trace_mark("text_unloaded");
 
   // ---- img2img pre-stage: the start image is encoded with the in-core Qwen VAE encoder (its buffers die with
   // this scope, before the transformer maps). The ladder is cut to the denoise fraction below and the initial
@@ -412,6 +508,12 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     }
     if (plan_res->width % 32 != 0 || plan_res->height % 32 != 0) {
       return make_error(Errc::InvalidArgument, "dit2d: img2img needs both sides to be multiples of 32 (the VAE patch grid)");
+    }
+    // The VAE encoder stage needs the card to itself: a model cached by an earlier job is let go
+    // before this stage allocates (the denoise stage loads the model again for this job).
+    if (job.cache_model) {
+      host::trace_mark("model_cache_evicted_for_vae_encode");
+      cached_model().reset();
     }
     emit_phase("vae_encode");
     Result<SafetensorsFile> vae_enc_file = SafetensorsFile::open(files_.vae);
@@ -457,6 +559,12 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (!job.cond_pictures.empty()) {
     if (!krea) {
       return make_error(Errc::InvalidArgument, "dit2d: conditioning pictures are a Krea-family input");
+    }
+    // The VAE encoder stage needs the card to itself: a model cached by an earlier job is let go
+    // before this stage allocates (the denoise stage loads the model again for this job).
+    if (job.cache_model) {
+      host::trace_mark("model_cache_evicted_for_vae_encode");
+      cached_model().reset();
     }
     emit_phase("vae_encode");
     Result<SafetensorsFile> vae_enc_file = SafetensorsFile::open(files_.vae);
@@ -520,15 +628,18 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // ---- stage 2: denoise. The transformer mapping, the adapters and the DiT live from here to the release after the
   // ladder. The DiT streams one block at a time and reads the mapping and the adapters through raw pointers, so it
   // is the first to go.
-  Result<SafetensorsFile> file = SafetensorsFile::open(files_.transformer);
-  if (!file) return std::move(file).take_error();
-  std::optional<models::AdapterStack> stack;
+  host::trace_mark("stage2_begin");
+  const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
+  // Adapter factor bytes for the budget: the stack is opened once here and moved into the
+  // model slot below when the model has to be built (a cache hit drops the probe).
+  std::optional<models::AdapterStack> adapter_probe;
   if (!job.adapters.empty()) {
     Result<models::AdapterStack> opened = models::AdapterStack::open(spec_.id, files_.checkpoint_root, job.adapters);
     if (!opened) return std::move(opened).take_error();
-    stack.emplace(std::move(opened).value());
+    adapter_probe.emplace(std::move(opened).value());
   }
   std::uint64_t resident_budget_bytes = 0;
+  bool cache_enabled = job.cache_model;
   if (Result<host::BackendDescription> desc = plugin.value().describe(); desc && desc.value().device) {
     if (Result<host::DeviceInfo> info = ctx.value().info(); info && info.value().total_memory_bytes > 0) {
       const auto& dev = info.value();
@@ -541,51 +652,169 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       const std::uint64_t total_tokens =
           static_cast<std::uint64_t>(text_tokens) + cond_tokens.size() / 64 + static_cast<std::uint64_t>(tokens);
       std::uint64_t adapter_bytes = 0;
-      if (stack) {
-        for (const std::string& module : stack->modules()) {
-          for (const models::AdapterFactors& f : stack->layers(module)) adapter_bytes += f.a.size() + f.b.size();
+      if (adapter_probe) {
+        for (const std::string& module : adapter_probe->modules()) {
+          for (const models::AdapterFactors& f : adapter_probe->layers(module)) adapter_bytes += f.a.size() + f.b.size();
         }
       }
       const std::uint64_t activation_reserve = (1024ull * 1024ull * 1024ull) + total_tokens * 900ull * 1024ull;
-      const std::uint64_t kHeadroom = 2048ull * 1024ull * 1024ull + activation_reserve + adapter_bytes;
+      const std::uint64_t out_pixels = static_cast<std::uint64_t>(plan_res->width) * plan_res->height;
+      // A still larger than 1024^2 has one block more than the activation reserve accounts for
+      // near the usable-VRAM ceiling: a plain 1888x1248 Krea job with 27 blocks paged ~30 MB
+      // into shared memory for three seconds (guard "over"); a gigabyte of headroom lowers the
+      // bank by a couple of blocks (25 held; peak 17.65 GB) and keeps the run clean.
+      const std::uint64_t large_still_reserve =
+          (krea && out_pixels > 1024ull * 1024ull) ? (1024ull << 20) : 0;
+      const std::uint64_t base_headroom =
+          2048ull * 1024ull * 1024ull + activation_reserve + adapter_bytes + large_still_reserve;
       const std::uint64_t cap55 = (dev.total_memory_bytes / 100ull) * 55ull;
-      const std::uint64_t avail = dev.free_memory_bytes > 0 ? std::min(dev.free_memory_bytes, dev.total_memory_bytes)
-                                                            : dev.total_memory_bytes;
-      const std::uint64_t after_headroom = avail > kHeadroom ? (avail - kHeadroom) : 0;
-      const std::uint64_t internal = std::min(cap55, after_headroom);
+      // The device's free figure excludes a model cached by the previous job. That memory is
+      // ours and is either the entry this job reuses or the one a miss frees before building,
+      // so it counts as available here; without it the budget collapses to 0 on the second job
+      // and the key (which carries the budget) misses.
+      const std::uint64_t cached_bytes = job.cache_model ? cached_model().live_bytes() : 0;
+      const std::uint64_t avail = dev.free_memory_bytes > 0
+          ? std::min(dev.total_memory_bytes, dev.free_memory_bytes + cached_bytes)
+          : dev.total_memory_bytes;
       // The gateway's bank budget is a floor, never a ceiling below what fits: stills go fully
       // resident when the card has room (which also ends per-step adapter re-folds on the tail).
       const std::uint64_t applied = job.resident_budget_mb * 1024ull * 1024ull;
-      resident_budget_bytes = std::min(std::max(applied, internal), after_headroom);
+      const auto budget_for = [&](std::uint64_t headroom) {
+        const std::uint64_t after = avail > headroom ? (avail - headroom) : 0;
+        const std::uint64_t internal = std::min(cap55, after);
+        return std::min(std::max(applied, internal), after);
+      };
+      const std::uint64_t base_budget = budget_for(base_headroom);
+      if (job.cache_model && krea) {
+        // A cached Krea job pre-allocates the 16-channel VAE decoder before the denoise (see the
+        // prepare below), so the bank must leave room for its fixed plan: measured 1024^2
+        // weights 279 MB + boundary 25 MB + scratch 1560 MB, scaling with the output pixels.
+        // The cache is used only when the full block stack still fits resident; a bank that has
+        // to stream its tail on every step costs more than the reload it saves.
+        const std::uint64_t decoder_reserve =
+            (279ull << 20) + ((25ull + 1560ull) << 20) * out_pixels / (1024ull * 1024ull);
+        const std::uint64_t with_budget = budget_for(base_headroom + decoder_reserve);
+        // Without CFG (the default) the prompt precompute's device weights are freed before the
+        // block loop (K2DiT::free_prompt_weights_after_encode), so the full bank + pre-allocated
+        // decoder peaks ~18.3 GB. With CFG the two prompt legs keep those weights: the bank is
+        // capped at 26 blocks so the peak stays ~19.0 GB, a gigabyte under the card's usable VRAM
+        // (the 28-block peak of ~20.0 GB sat right at the WDDM cliff where allocations paged into
+        // shared memory).
+        const std::uint32_t want_blocks = cfg ? std::min<std::uint32_t>(blocks, 26u) : blocks;
+        constexpr std::uint64_t kKreaBlockBytes = 469ull << 20;  // one K2 block set, rounded up
+        const std::uint64_t need = static_cast<std::uint64_t>(want_blocks) * kKreaBlockBytes;
+        if (with_budget >= need) {
+          resident_budget_bytes = want_blocks < blocks ? std::min(with_budget, need) : with_budget;
+        } else {
+          cache_enabled = false;
+          resident_budget_bytes = base_budget;
+        }
+      } else {
+        resident_budget_bytes = base_budget;
+      }
     }
   }
-  const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
-  std::optional<Qwen21DiT> qwen_dit;
-  std::optional<K2DiT> krea_dit;
-  if (krea) {
-    Result<K2DiT> made = K2DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr,
-                                       resident_budget_bytes);
-    if (!made) return std::move(made).take_error();
-    krea_dit.emplace(std::move(made).value());
+  if (cache_enabled && krea && resident_budget_bytes == 0) cache_enabled = false;
+  if (!cache_enabled) cached_model().reset();  // a run that leaves no cache never inherits one
+  if (host::trace_enabled()) {
+    const WddmBudget wm = wddm_budget();
+    if (wm.ok) host::trace_mark("wddm_start", static_cast<std::uint32_t>(wm.budget >> 20), static_cast<std::uint32_t>(wm.usage >> 20));
+  }
+  // The cache key: everything that shapes the device-side model and its resident bank. A job
+  // with a different key (another family, checkpoint, block count, geometry, adapter set or
+  // budget) replaces the entry. The model slot owns the mapping, the adapters and the DiT from
+  // here to the end of the denoise stage (and past it when the job caches the model).
+  std::string cache_key(spec_.id);
+  cache_key += "|"; cache_key += files_.transformer.string();
+  cache_key += "|"; cache_key += files_.plugin_dir.string();
+  cache_key += "|"; cache_key += files_.backend;
+  cache_key += "|"; cache_key += std::to_string(blocks);
+  cache_key += "|"; cache_key += std::to_string(tokens);
+  cache_key += "|"; cache_key += std::to_string(resident_budget_bytes);
+  for (const models::AdapterRequest& a : job.adapters) {
+    cache_key += "|"; cache_key += a.name; cache_key += "="; cache_key += a.path.string();
+    cache_key += "@"; cache_key += std::to_string(a.strength);
+    cache_key += "/"; cache_key += std::to_string(a.declared_rank);
+    cache_key += "/"; cache_key += std::to_string(a.alpha);
+  }
+  CachedModel local_model;
+  CachedModel& model = cache_enabled ? cached_model() : local_model;
+  bool cache_hit = false;
+  if (cache_enabled && cached_model().valid && cached_model().key == cache_key) {
+    cache_hit = true;
   } else {
-    Result<Qwen21DiT> made = Qwen21DiT::create(ctx.value(), file.value(), blocks, stack ? &stack.value() : nullptr,
-                                              resident_budget_bytes);
-    if (!made) return std::move(made).take_error();
-    qwen_dit.emplace(std::move(made).value());
-  }
-  // When every block is resident in VRAM, the transformer mmap is no longer needed during denoise:
-  // close it and trim the host working set before step 1.
-  const std::uint32_t resident_blocks = krea ? krea_dit->resident_block_count() : qwen_dit->resident_block_count();
-  const std::uint64_t resident_weight_bytes = krea ? krea_dit->resident_weight_bytes() : 0;
-  const bool all_resident = resident_blocks == blocks;
-  if (all_resident) {
-    file->close();
+    model.reset();
+    host::Context* build_ctx = nullptr;
+    if (cache_enabled) {
+      Result<host::Plugin> cached_plugin = load_plugin(files_);
+      if (!cached_plugin) return std::move(cached_plugin).take_error();
+      model.plugin = std::make_unique<host::Plugin>(std::move(cached_plugin.value()));
+      Result<host::Context> cached_ctx = model.plugin->create_context(0);
+      if (!cached_ctx) {
+        model.reset();
+        return std::move(cached_ctx).take_error();
+      }
+      model.ctx = std::make_unique<host::Context>(std::move(cached_ctx.value()));
+      build_ctx = model.ctx.get();
+    } else {
+      build_ctx = &ctx.value();
+    }
+    Result<SafetensorsFile> file = SafetensorsFile::open(files_.transformer);
+    if (!file) {
+      model.reset();
+      return std::move(file).take_error();
+    }
+    host::trace_mark("dit_opened");
+    model.file.emplace(std::move(file.value()));
+    if (adapter_probe) {
+      model.stack.emplace(std::move(*adapter_probe));
+      adapter_probe.reset();
+    }
+    host::trace_mark("adapters_opened");
+    host::trace_mark("dit_create_begin", blocks, static_cast<std::uint32_t>(resident_budget_bytes >> 20));
+    if (krea) {
+      Result<K2DiT> made = K2DiT::create(*build_ctx, *model.file, blocks, model.stack ? &*model.stack : nullptr,
+                                         resident_budget_bytes);
+      if (!made) {
+        model.reset();
+        return std::move(made).take_error();
+      }
+      model.krea_dit.emplace(std::move(made).value());
+    } else {
+      Result<Qwen21DiT> made = Qwen21DiT::create(*build_ctx, *model.file, blocks, model.stack ? &*model.stack : nullptr,
+                                                resident_budget_bytes);
+      if (!made) {
+        model.reset();
+        return std::move(made).take_error();
+      }
+      model.qwen_dit.emplace(std::move(made).value());
+    }
+    model.resident_blocks = krea ? model.krea_dit->resident_block_count() : model.qwen_dit->resident_block_count();
+    model.resident_weight_bytes = krea ? model.krea_dit->resident_weight_bytes() : 0;
+    model.all_resident = model.resident_blocks == blocks;
+    host::trace_mark("dit_created", model.resident_blocks, blocks);
+    // When every block is resident in VRAM, the transformer mmap is no longer needed during denoise:
+    // close it and trim the host working set before step 1.
+    if (model.all_resident) {
+      model.file->close();
 #if defined(_WIN32)
-    ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+      ::SetProcessWorkingSetSize(::GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
 #endif
+    }
+    model.key = cache_key;
+    model.valid = true;
   }
+  adapter_probe.reset();
+  if (cache_hit) {
+    host::trace_mark("model_cache_hit", model.resident_blocks,
+                     static_cast<std::uint32_t>(model.resident_weight_bytes >> 20));
+  }
+  const std::uint32_t resident_blocks = model.resident_blocks;
+  const std::uint64_t resident_weight_bytes = model.resident_weight_bytes;
 
   emit_vram(ctx.value());
+  host::trace_mark("dit_ready", resident_blocks, static_cast<std::uint32_t>(resident_weight_bytes >> 20));
+  if (krea && model.krea_dit) model.krea_dit->free_prompt_weights_after_encode(!cfg);
   Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
   if (!latent) return std::move(latent).take_error();
   const std::vector<double> sigmas = ladder_for(spec_.id, plan_res->steps, tokens);
@@ -600,15 +829,41 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       latent.value()[i] = sigma_start * latent.value()[i] + (1.0F - sigma_start) * start_latent[i];
     }
   }
+  // The stage-3 decoder's host side (weights, memory plan, descriptor preflight) is built before the
+  // denoise when the model is cached: its device buffers are then allocated by initialize_device()
+  // immediately after the last denoise step, while the card is still busy and the process's WDDM
+  // residency budget is high. Created after the pause, the 1.5 GB scratch arena is placed in shared
+  // system memory beside the cached bank (observed: 1,538 MB shared, decode 2.4 s -> 5.9 s).
+  host::Context* decode_ctx = (cache_enabled && model.ctx) ? model.ctx.get() : &ctx.value();
+  std::optional<SafetensorsFile> vae_file;
+  std::optional<QwenVaeDecoder> vae;
+  if (cache_enabled) {
+    Result<SafetensorsFile> opened = SafetensorsFile::open(files_.vae);
+    if (!opened) return std::move(opened).take_error();
+    vae_file.emplace(std::move(opened).value());
+    Result<QwenVaeDecoder> prepared = QwenVaeDecoder::create(*decode_ctx, vae_file.value(), gh, gw, /*defer_device=*/true);
+    if (!prepared) return std::move(prepared).take_error();
+    vae.emplace(std::move(prepared).value());
+    // Allocate the decoder's device buffers now, while the free VRAM is still unfragmented by the
+    // denoise stage's scratch: requested after the denoise frees 4.5 GB in scattered buffers, the
+    // 1.5 GB scratch arena was placed in shared system memory (observed 1,538 MB, decode 5.9 s
+    // instead of 2.4 s) even with the DXGI budget 8 GB under its ceiling.
+    host::trace_mark("vae_prepared");
+    if (Result<void> initialized = vae->initialize_device(); !initialized) {
+      return std::move(initialized).take_error();
+    }
+    host::trace_mark("vae_preinitialized");
+  }
   emit_phase("denoise");
+  host::trace_mark("denoise_begin", total_steps, cfg ? 1u : 0u);
   host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the table of this job's denoise loop alone
   for (std::size_t step = img2img_start_step; step + 1 < sigmas.size(); ++step) {
     if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during denoise");
     const auto step_begun = std::chrono::steady_clock::now();
     const double t = sigmas[step];
     auto predict = [&](const std::vector<float>& states) -> Result<std::vector<float>> {
-      if (krea) return krea_dit.value().run(latent.value(), states, t, gh, gw, cond_tokens, cond_spans);
-      return qwen_dit.value().run(latent.value(), states, gh, gw, t);
+      if (krea) return model.krea_dit.value().run(latent.value(), states, t, gh, gw, cond_tokens, cond_spans);
+      return model.qwen_dit.value().run(latent.value(), states, gh, gw, t);
     };
     Result<std::vector<float>> velocity = predict(text);
     if (!velocity) return std::move(velocity).take_error();
@@ -625,50 +880,103 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     emit_vram(ctx.value());
     host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
   }
+  host::trace_mark("denoise_done");
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
 
-  // ---- stage 2 is over. The DiT's device buffers, the adapters' LoRA mappings and the transformer mapping (every
-  // page the block streaming touched) are given back before the VAE stage loads anything; the working-set trim comes
-  // after the frees, where it has something to hand back.
+  // ---- stage 2 is over. A run that does not cache its model gives the DiT's device buffers, the
+  // adapters' LoRA mappings and the transformer mapping back before the VAE stage loads anything;
+  // a caching run keeps them resident for the next job of the same model.
   std::vector<models::AdapterOutcome> adapter_outcomes;
-  if (stack) {
-    const auto outcomes = stack->outcomes();
+  if (model.stack) {
+    const auto outcomes = model.stack->outcomes();
     adapter_outcomes.assign(outcomes.begin(), outcomes.end());
   }
-  krea_dit.reset();
-  qwen_dit.reset();
-  stack.reset();
-  file.value().close();
-  // Stage unload again: the denoise context goes before the decoder allocates.
-  if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
-  emit_vram(ctx.value());
-
-  // ---- stage 3: decode. The VAE mapping and its decoder live to the release below; nothing of the denoise stage
-  // is left beside them.
-  std::optional<SafetensorsFile> vae_file;
-  {
-    Result<SafetensorsFile> opened = SafetensorsFile::open(files_.vae);
-    if (!opened) return std::move(opened).take_error();
-    vae_file.emplace(std::move(opened).value());
+  if (!cache_enabled) {
+    model.reset();
+  } else if (model.valid) {
+    // The cached model stays for the next job, but its transient buffers (text-fusion/projection
+    // device weights and the run scratch) are let go so the VAE decoder's working set fits beside
+    // the resident block bank without spilling into shared memory. The next run re-uploads them.
+    if (krea && model.krea_dit) model.krea_dit->release_transient();
+    if (!krea && model.qwen_dit) model.qwen_dit->release_transient();
   }
-  std::optional<QwenVaeDecoder> vae;
-  {
-    Result<QwenVaeDecoder> made = QwenVaeDecoder::create(ctx.value(), vae_file.value(), gh, gw);
-    if (!made) return std::move(made).take_error();
-    vae.emplace(std::move(made).value());
+  // Stage unload again for a non-caching run: its denoise context goes before the decoder allocates.
+  // A caching run's local context has been empty since the text stage and the model lives in its
+  // own context, so no unload is needed and the decoder's device buffers initialize at once.
+  if (!cache_enabled) {
+    if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
+  }
+  emit_vram(ctx.value());
+  host::trace_mark("denoise_unloaded");
+
+  const auto log_free = [&](const char* tag) {
+    if (!host::trace_enabled()) return;
+    if (Result<host::DeviceInfo> inf = decode_ctx->info(); inf) {
+      host::trace_mark(tag, static_cast<std::uint32_t>(inf.value().free_memory_bytes >> 20),
+                       static_cast<std::uint32_t>(inf.value().total_memory_bytes >> 20));
+    }
+  };
+  log_free("free_before_vae");
+  if (host::trace_enabled()) {
+    const WddmBudget wm = wddm_budget();
+    if (wm.ok) host::trace_mark("wddm_before_vae", static_cast<std::uint32_t>(wm.budget >> 20), static_cast<std::uint32_t>(wm.usage >> 20));
+  }
+  if (cache_enabled && vae) {
+    Result<void> initialized = vae->initialize_device();
+    if (!initialized && cached_model().valid && initialized.error().code == Errc::OutOfMemory) {
+      // The decoder's plan needs more than the cached model leaves free: the cache is only a
+      // speed cache, so it is let go and the decoder is created fresh on the local context.
+      host::trace_mark("model_cache_evicted_for_vae_decode");
+      vae.reset();
+      vae_file.reset();
+      cached_model().reset();
+      decode_ctx = &ctx.value();
+    } else if (!initialized) {
+      return std::move(initialized).take_error();
+    }
+  }
+  // ---- stage 3: decode. The VAE mapping and its decoder live to the release below; nothing of the denoise stage
+  // is left beside them. When the model cache is kept, the decoder lives on the cached context itself so the
+  // resident block bank and the decoder share one context.
+  if (!vae) {
+    if (!vae_file) {
+      Result<SafetensorsFile> opened = SafetensorsFile::open(files_.vae);
+      if (!opened) return std::move(opened).take_error();
+      vae_file.emplace(std::move(opened).value());
+    }
+    Result<QwenVaeDecoder> made = QwenVaeDecoder::create(*decode_ctx, vae_file.value(), gh, gw);
+    if (!made && cache_enabled && cached_model().valid && made.error().code == Errc::OutOfMemory) {
+      host::trace_mark("model_cache_evicted_for_vae_decode");
+      cached_model().reset();
+      decode_ctx = &ctx.value();
+      Result<QwenVaeDecoder> retried = QwenVaeDecoder::create(*decode_ctx, vae_file.value(), gh, gw);
+      if (!retried) return std::move(retried).take_error();
+      vae.emplace(std::move(retried).value());
+    } else {
+      if (!made) return std::move(made).take_error();
+      vae.emplace(std::move(made).value());
+    }
+  }
+  if (host::trace_enabled()) {
+    const WddmBudget wm = wddm_budget();
+    if (wm.ok) host::trace_mark("wddm_after_vae", static_cast<std::uint32_t>(wm.budget >> 20), static_cast<std::uint32_t>(wm.usage >> 20));
   }
   emit_phase("vae_decode");
+  host::trace_mark("vae_created");
+  log_free("free_after_vae_create");
   emit_vram(ctx.value());
   Result<wan22::VaeTensor> rgb = vae.value().decode(latent.value());
   if (!rgb) return std::move(rgb).take_error();
   emit_vram(ctx.value());
+  host::trace_mark("vae_done");
+  log_free("free_after_vae_decode");
 
   // The peak is the largest single stage's live footprint (each stage ran on its own context
   // and handed the card back - unload_stage accumulated their peaks). The VAE stage's release
   // hands the card back before the export runs, which is host only; what the plugin answers
   // to the destruction has nobody left to tell (the image is already decoded).
-  const std::size_t peak_bytes =
-      std::max(peak_live_bytes, ctx.value().allocation_stats().peak_live_bytes);
+  const std::size_t peak_bytes = std::max(
+      {peak_live_bytes, ctx.value().allocation_stats().peak_live_bytes, cached_model().peak_bytes()});
   vae.reset();
   vae_file.reset();
   emit_vram(ctx.value());
@@ -692,6 +1000,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     out.flush();
     if (!out) return make_error(Errc::Io, "dit2d: writing '" + job.output_file.string() + "' failed");
   }
+  host::trace_mark("export_done");
   emit_phase("end_to_end");
   host::trace_flush();  // ZETHUS_STEP_TRACE: this job's phase marks, after the work so writing them costs nothing
 
@@ -705,6 +1014,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";
   outcome.adapters = std::move(adapter_outcomes);
+  outcome.model_cache_hit = cache_hit;
   return outcome;
 }
 

@@ -381,6 +381,12 @@ class Qwen21AttentionProvider final : public AttentionProvider {
     return {};
   }
 
+  void release_scratch() override {
+    scratch_ = Scratch{};
+    causal_mask_.reset();
+    causal_prefix_ = causal_heads_ = 0;
+  }
+
   const Qwen21AttentionState& state_;
   Scratch scratch_;
   std::optional<host::Buffer> causal_mask_;

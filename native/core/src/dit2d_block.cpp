@@ -422,6 +422,12 @@ Status DitBlock::make_resident(
 
 Status DitBlock::use_resident(std::uint32_t index) { return impl_->block.use_resident(index); }
 bool DitBlock::resident_ready() const noexcept { return impl_->block.resident_ready(); }
+Status DitBlock::release_scratch() {
+  Status s = impl_->block.release_scratch();
+  if (!s.ok()) return s;
+  if (impl_->provider) impl_->provider->release_scratch();
+  return {};
+}
 
 Result<DitBlockResult> DitBlock::run(const DitBlockIO& io) const {
   if ((io.src == nullptr && io.hidden == nullptr) || io.tokens == 0) {

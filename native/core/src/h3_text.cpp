@@ -15,6 +15,7 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_vision.hpp"
 #include "zethus/formats/json.hpp"
 #include "zethus/runtime/float_convert.hpp"
@@ -1085,21 +1086,27 @@ Result<EncodedPrompt> encode_text_from_ids(host::Context& context, const std::fi
                                            const std::function<bool()>& cancelled, BlockOptions options, std::span<const std::uint32_t> capture_layers,
                                            std::span<const TextVisual> visuals) {
   const auto begun = std::chrono::steady_clock::now();
+  host::trace_mark("text_fn_begin", static_cast<std::uint32_t>(ids.size()));
   Result<SafetensorsFile> file = SafetensorsFile::open(checkpoint);
   if (!file) return with_context(std::move(file).take_error(), strf("%s checkpoint '%s'", kLabel, path_to_utf8(checkpoint).c_str()));
+  host::trace_mark("text_fn_opened");
   const std::filesystem::path config = checkpoint.parent_path() / "config.json";
   Result<TextDims> dims = read_text_dims(config, file.value());
   if (!dims) return with_context(std::move(dims).take_error(), strf("%s configuration '%s'", kLabel, path_to_utf8(config).c_str()));
   CheckpointTextSource source(file.value());
   Result<H3TextEncoder> encoder = H3TextEncoder::create(context, dims.value(), DType::BF16, source, std::move(options));
   if (!encoder) return std::move(encoder).take_error();
+  host::trace_mark("text_fn_created");
   TextInputs inputs;
   inputs.ids = ids;
   inputs.cancelled = cancelled;
   inputs.visuals = visuals;
   Result<TextResult> run = encoder->run(inputs, !capture_layers.empty(), capture_layers);
+  host::trace_mark("text_fn_ran", run ? run.value().tokens : 0u,
+                   static_cast<std::uint32_t>(encoder->weight_decode_counts().device_layers));
   // the card is given back whatever the run did (the encoder's resident layers and scratch), before the file or the encoder go
   Status released = encoder->release();
+  host::trace_mark("text_fn_released");
   if (!run) return std::move(run).take_error();
   if (!released.ok()) return std::move(released).take_error();
   EncodedPrompt out;

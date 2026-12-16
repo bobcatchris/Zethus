@@ -15,6 +15,7 @@
 
 #include "ltx25_device.hpp"
 #include "ltx25_stage_ops.hpp"
+#include "zethus/core/backend_host.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -334,6 +335,7 @@ struct H3Block::Impl : StageOps {
   Result<std::vector<float>> fetch(const host::Buffer& buffer, std::uint64_t elements, DType type);
 
   Status ensure_scratch(std::uint32_t tokens, std::uint32_t temb_rows);
+  Status release_scratch();
   Status ensure_dense(std::uint32_t tokens);
   Status ensure_flash(std::uint32_t tokens);
   Status dense_attention(std::uint64_t tokens, std::vector<BlockStage>* capture);
@@ -730,6 +732,18 @@ Status H3Block::Impl::ensure_scratch(std::uint32_t tokens, std::uint32_t temb_ro
     }
   }
   scratch = std::move(fresh);
+  return {};
+}
+
+Status H3Block::Impl::release_scratch() {
+  if (Status s = ctx->synchronize(); !s.ok()) return s;
+  rotation.valid = false;
+  gate_ready = false;
+  scratch = Scratch{};
+  dense = DenseScratch{};
+  flash = FlashScratch{};
+  adaln_scratch = AdalnScratch{};
+  release_activation_scratch();
   return {};
 }
 
@@ -1622,6 +1636,7 @@ Status H3Block::make_resident(std::uint32_t blocks,
 Status H3Block::use_resident(std::uint32_t index) { return impl_->use_resident(index); }
 
 bool H3Block::resident_ready() const noexcept { return impl_->resident_ready(); }
+Status H3Block::release_scratch() { return impl_->release_scratch(); }
 
 Result<std::vector<std::vector<float>>> H3Block::adaln_tables(std::span<const std::span<const float>> time_embeddings) {
   return impl_->adaln_tables(time_embeddings);
@@ -1836,7 +1851,9 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
       }
     }
     if (mode != Mode::Off) {
+      host::trace_mark("h3b_head_rope_begin");
       if (Status s = impl->probe_head_rope(dims.rope_pairs); !s.ok()) return std::move(s).take_error();
+      host::trace_mark("h3b_head_rope_done");
       impl->fused_head_rope = impl->head_rope_support == StageOps::HeadRopeSupport::Yes;
       if (!impl->fused_head_rope && mode == Mode::On) {
         return make_error(Errc::Unsupported,
@@ -1860,7 +1877,9 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
       }
     }
     if (mode != Mode::Off && int8_layers) {
+      host::trace_mark("h3b_swiglu_begin");
       if (Status s = impl->probe_swiglu(); !s.ok()) return std::move(s).take_error();
+      host::trace_mark("h3b_swiglu_done");
       impl->fused_swiglu = impl->swiglu_support == StageOps::SwigluSupport::Yes;
     }
     if (mode == Mode::On && !impl->fused_swiglu) {
@@ -1888,6 +1907,7 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     impl->fp4_wanted = mode == Mode::Fp4;
   }
 
+  host::trace_mark("h3b_create_begin");
   // layers, one at a time: decode straight to the activation type, upload, drop the host copy
   impl->linears.reserve(kLinearSlotCount);
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
@@ -1982,6 +2002,7 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     impl->linears.push_back(std::move(device).value());
   }  // the layer's host copy is gone here, before the next one is read
 
+  host::trace_mark("h3b_linears_done");
   // the four norm weights, float32 on the device
   impl->vectors.reserve(kVectorSlotCount);
   for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
@@ -2013,6 +2034,7 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
     if (!mark) return std::move(mark).take_error();
     impl->activation_mark = mark.value();
   }
+  host::trace_mark("h3b_create_done");
   return H3Block(std::move(impl));
 }
 
