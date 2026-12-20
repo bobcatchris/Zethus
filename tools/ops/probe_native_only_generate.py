@@ -25,7 +25,8 @@ queued job that completes or fails by name.
   11  the gateway's own import and request path load no torch
  12  Krea Pose Control: PV (a DWPose skeleton extracted from a photo) is a Python detector with no native port, so the native route
      does not offer it - 422 before a job exists, the same refusal in the pre-stage, and never run as V; V (a rendered OpenPose map)
-     is staged natively by the real pre-stage (a tokenizer fixture stands in for the model store)
+     is staged natively by the real pre-stage (a tokenizer fixture stands in for the model store); the Python detector itself is deleted
+     and the legacy generator refuses PV by the same name
  13 what a job kept on this side: an empty hybrid_components is none (every stage ran in the core), which is not a missing key; an LTX job on a
     row labelled hybrid, on a core that encodes its text, is reported native with no worker text encoder
  14 an LTX 2.5 row labelled hybrid (the Linux cells'): the core's own text stage or the job ends by name, said plainly - the worker's Gemma encoder
@@ -115,7 +116,6 @@ class Tripwires:
 
     NAMES = {
         "engine_bridge": ("generate", "first_frame_prestage", "last_frame_prestage"),
-        "krea_pose": ("extract_openpose",),
     }
     # The worker's text encoders, the H3 Python stages and the encode child's text kinds: wrapped where the tree still has one (a trip is the
     # failure this probe exists to catch), and named as gone once the pre-stage stages inputs only (14e, 15z)
@@ -134,9 +134,8 @@ class Tripwires:
     }
 
     def __enter__(self) -> "Tripwires":
-        from app.engine import encode_child, engine_bridge, h3_hybrid, krea_pose, prompt_plus, worker
-        self.modules = {"engine_bridge": engine_bridge, "h3_hybrid": h3_hybrid, "krea_pose": krea_pose, "prompt_plus": prompt_plus,
-                        "encode_child": encode_child}
+        from app.engine import encode_child, engine_bridge, h3_hybrid, prompt_plus, worker
+        self.modules = {"engine_bridge": engine_bridge, "h3_hybrid": h3_hybrid, "prompt_plus": prompt_plus, "encode_child": encode_child}
         self.saved: dict = {}
         self.hits: list[str] = []
         for module, names in self.NAMES.items():
@@ -870,6 +869,14 @@ def case_krea_pose(h: Harness) -> None:
           "from .krea_pose" not in inspect.getsource(real) and "extract_openpose" not in inspect.getsource(real)
           and getattr(eb, "KREA_POSE_PV_UNAVAILABLE", None) and "KREA_POSE_PV_UNAVAILABLE" in inspect.getsource(h.g.check_krea_conditioning)
           and [hit for hit in h.wires.hits if "krea_pose" in hit] == detector_before, json.dumps(h.wires.hits))
+    bridge_source = inspect.getsource(eb)
+    check("12j the Python DWPose detector is deleted (app.engine.krea_pose is not importable), and the legacy generator refuses PV by the "
+          "route's own name instead of drawing a photo as V",
+          importlib.util.find_spec("app.engine.krea_pose") is None and "extract_openpose" not in bridge_source
+          and bridge_source.count("raise ValueError(KREA_POSE_PV_UNAVAILABLE)") == 1
+          and "krea_refs.append(_load_ref_image(raw_pose))" in bridge_source,
+          json.dumps({"importable": importlib.util.find_spec("app.engine.krea_pose") is not None,
+                      "legacy_refusals": bridge_source.count("raise ValueError(KREA_POSE_PV_UNAVAILABLE)")}))
 
 
 def case_kept_components(h: Harness) -> None:

@@ -932,12 +932,12 @@ def solver_choices(family: str) -> list[dict]:
 # the Noct V4 merge, the distilled Turbo and the undistilled RAW.
 KREA_FAMILIES = ("krea_noct", "krea2_turbo", "krea2_raw")
 # Pose Control's two modes. V is an already-rendered OpenPose map: the pre-stage passes it on as it is, natively. PV is a photo that
-# the DWPose detector (two ONNX models under ckpts/support/pose) is run over first to draw that map. krea_pose.py runs that detector
-# in Python and the native route has no port of it, so the native route does not offer PV: the request is refused by this name, at
-# admission (main.check_krea_conditioning) and again in native_dit2d_prestage, and the catalogue publishes the feature as pending.
-# A PV request is never run as V: that would condition on the photo itself. Offering PV again takes a native port of the detector,
-# qualified like any other stage (IPC goldens and a live receipt against krea_pose.extract_openpose); then this constant, the two
-# refusals and the entries' krea_pose_pv state go together.
+# the DWPose detector (two ONNX models under ckpts/support/pose) is run over first to draw that map. The detector ran in Python
+# (krea_pose.py, deleted handoff 2026-12-20) and the native route has no port of it, so no route offers PV: the request is refused by
+# this name, at admission (main.check_krea_conditioning) and again in native_dit2d_prestage, and the legacy generator refuses it the
+# same way; the catalogue publishes the feature as pending. A PV request is never run as V: that would condition on the photo itself.
+# Offering PV again takes a native port of the detector, qualified like any other stage (IPC goldens and a live receipt against a
+# reference capture of the detector); then this constant, the three refusals and the entries' krea_pose_pv state go together.
 KREA_POSE_PV_UNAVAILABLE = ("Krea Pose Control's PV mode (extracting a DWPose skeleton from a photo) is not available on the native route: "
                             "the detector has no native port yet. Use V with a rendered OpenPose map.")
 
@@ -3161,11 +3161,12 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
             if raw_refs or raw_pose:
                 krea_refs = []
                 if raw_pose:
-                    pose_img = _load_ref_image(raw_pose)
                     if pose_mode != "V":
-                        from .krea_pose import extract_openpose
-                        pose_img = extract_openpose(pose_img, width, height)
-                    krea_refs.append(pose_img)
+                        # PV (a DWPose skeleton drawn from a photo) was the Python detector's, and krea_pose.py is gone (handoff 2026-12-20).
+                        # Refused by the route's own name, as admission and the native pre-stage refuse it - never drawn as V: that would
+                        # condition on the photo itself.
+                        raise ValueError(KREA_POSE_PV_UNAVAILABLE)
+                    krea_refs.append(_load_ref_image(raw_pose))
                 for ref_src in raw_refs:
                     krea_refs.append(_load_ref_image(ref_src))
                 vpt = "KI" if raw_pose else (ref_mode if ref_mode in ("KI", "I") else "KI")
