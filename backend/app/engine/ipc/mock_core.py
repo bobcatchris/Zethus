@@ -33,7 +33,9 @@ class MockZethusCore:
                  outcome: str = "ok",                 # ok | fail
                  step_seconds: float = 0.05,
                  decode_outputs: bool = False,        # answer an H3 job as a core that advertises decode.h3 does: the clip as two files (IPC 1.5)
-                 decoded_dir: str | None = None):     # where those files go (the temp dir when not given)
+                 decoded_dir: str | None = None,     # where those files go (the temp dir when not given)
+                 enhance: str = "ok"):                # the core's enhancer (enhance_prompt): "ok" = a plain rewrite; "fail" = the job fails by
+                                                       # name; "hang" = nothing until the job is cancelled; any other text = the rewrite it returns
         self.control_endpoint = control_endpoint
         self.event_endpoint = event_endpoint
         self.capabilities = dict(capabilities or {})
@@ -47,6 +49,7 @@ class MockZethusCore:
         self.step_seconds = step_seconds
         self.decode_outputs = decode_outputs
         self.decoded_dir = decoded_dir
+        self.enhance = enhance
 
         self._stopped = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -60,6 +63,7 @@ class MockZethusCore:
         self.received_commands: list[dict] = []
         self.received_specs: list[dict] = []
         self.received_settings: list[dict] = []       # each settings command's body, as the core decoded it (Z-188)
+        self.received_enhance_specs: list[dict] = []  # each enhance_prompt command's spec, as the core decoded it
         self.rejections: list[dict] = []
         # what the next job start takes (the real core's JobEngine::pending_): queued by settings, taken and cleared by the
         # generate that follows, so a sender that wants a setting for every job sends it before every job
@@ -274,6 +278,36 @@ class MockZethusCore:
         self._cancel.set()
         self._emit_event({"event": "cancel_ack", "job_id": job_id,
                           "flag_set_ms": round((time.perf_counter() - t0) * 1000, 2)})
+
+    def _on_enhance_prompt(self, spec: dict, env: dict):
+        job_id = env.get("job_id") or messages.new_request_id()
+        self.received_enhance_specs.append(spec)
+        self._active_job = job_id
+        self._cancel.clear()
+        threading.Thread(target=self._run_enhance, args=(job_id, spec), daemon=True).start()
+
+    # ---- the fake rewrite: the events ipc_engine.cpp's enhance path publishes ---------------------------------
+    def _run_enhance(self, job_id: str, spec: dict):
+        emit = self._emit_event
+        emit({"event": "job_started", "job_id": job_id, "dispatch_ms": 0.2,
+              "kind": "enhance_prompt", "execution_mode": "native", "engine": "zethus-core",
+              "backend": self.hardware.get("backend", "mock"), **self.hardware})
+        scenario = self.enhance
+        if scenario == "hang":
+            deadline = time.monotonic() + 60.0
+            while not self._cancel.is_set() and not self._stopped.is_set() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            emit({"event": "job_cancelled", "job_id": job_id, "cancel_latency_ms": 8.0, "wall_s": 0.2})
+        elif scenario == "fail":
+            emit({"event": "job_failed", "job_id": job_id, "error": "mock: the enhancer's weights could not be read",
+                  "wall_s": 0.1})
+        else:
+            text = "a plain rewrite of the prompt (mock core)" if scenario == "ok" else str(scenario)
+            emit({"event": "job_completed", "job_id": job_id, "wall_s": 0.3,
+                  "result": {"text": text, "seconds": 0.3, "load_seconds": 0.1, "tokens_generated": 12,
+                             "execution_mode": "native", "engine": "zethus-core"}})
+        emit({"event": "job_released", "job_id": job_id, "lock_released": True})
+        self._active_job = None
 
     # ---- the fake generation --------------------------------------------------------------
     def _run_scenario(self, job_id: str, spec: dict, applied: dict | None = None):

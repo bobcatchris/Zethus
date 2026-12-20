@@ -16,6 +16,9 @@ queued job that completes or fails by name.
   6  an occupied slot: 409, and the running job keeps its claim
   7  the worker cannot start: 503, no claim left
   8  a cancel: the job ends cancelled, the slot is free, and the next job runs (recovery)
+  P  Prompt+ on a core route: the core's own enhancer rewrites the prompt before a pre-stage tokenizes it - the rewrite is the prompt
+     the job runs, the core's enhance lifecycle never reaches the gateway as the job's own, a job that does not ask sends nothing,
+     an accepted rewrite is not rewritten again, a failed rewrite keeps the original prompt and says so, a cancel propagates
   9  the six dit2d families and the three native-only image families ride the same seam: a core that does not advertise one ends
      the job by name, one that does runs it (tokenising doubled: this probe needs no checkpoint)
  10  no Python model, loader or child ran anywhere in this probe, and the worker no longer calls them
@@ -598,6 +601,77 @@ def case_no_worker(h: Harness) -> None:
               f"{status} {detail_of(body)[:140]}")
     finally:
         h.state.ensure_worker = saved
+
+
+def case_prompt_plus(h: Harness) -> None:
+    """The inline Prompt+ branch (engine_bridge._dispatch_generate): on a core route the core's own enhancer rewrites the prompt before
+    a pre-stage tokenizes it. Never fatal - a failed rewrite keeps the original prompt and the outcome says so; cancelling is the one
+    exception. The cases probe_engine_helpers section 7 held for the Python stage this branch replaced."""
+    caps = {"model.ltx25_distilled": "e2e_verified"}
+    rewrite = "a lighthouse in a gale, seen from the cliff path at dusk"
+    plain = "a lighthouse"
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps, enhance=rewrite):
+        return skip("P Prompt+ on a core route", "no mock core")
+
+    def run(**extra) -> tuple:
+        before = len(h.mock.received_enhance_specs)
+        status, _body, job_id = generate(h, **extra)
+        evt = h.wait_terminal(job_id) if job_id else None
+        feats = ((evt or {}).get("result") or {}).get("features") or {}
+        return status, evt, feats, h.mock.received_enhance_specs[before:], (h.mock.received_specs or [{}])[-1], job_id
+
+    status, evt, feats, enh, spec, job_id = run(prompt_enhancer="T")
+    own = [e.get("event") for e in h.events if e.get("job_id") == job_id
+           and e.get("event") in ("job_started", "job_completed", "job_failed", "job_cancelled")]
+    check("P1 a job that asks for Prompt+ has the core rewrite the prompt first: one enhance job told the prompt, the family and the kind, "
+          "then the generate whose prompt is the rewrite, and the outcome says so",
+          status == 200 and (evt or {}).get("event") == "job_completed" and len(enh) == 1
+          and enh[0].get("prompt") == plain and enh[0].get("family") == "ltx25_distilled" and enh[0].get("generation_kind") == "video"
+          and enh[0].get("mode") == "text" and not enh[0].get("image") and spec.get("prompt") == rewrite
+          and feats.get("prompt_enhancer_applied") is True and feats.get("prompt_used") == rewrite
+          and feats.get("prompt_enhancer_seconds") == 0.3,
+          f"{status} {(evt or {}).get('event')} enhance={json.dumps(enh)[:220]} spec_prompt={spec.get('prompt')!r} feats={json.dumps(feats)[:200]}")
+    check("P1b the core's enhance lifecycle never reaches the gateway as the job's own: one job_started and one terminal event, the worker's",
+          own == ["job_started", "job_completed"] and not [e for e in h.events if e.get("kind") == "enhance_prompt"], json.dumps(own))
+    status, evt, feats, enh, spec, _ = run()
+    check("P2 a job that does not ask for Prompt+ sends no enhance job and runs its prompt as written",
+          status == 200 and (evt or {}).get("event") == "job_completed" and enh == [] and spec.get("prompt") == plain
+          and feats.get("prompt_enhancer_applied") is False and "prompt_used" not in feats,
+          f"enhance={len(enh)} spec_prompt={spec.get('prompt')!r} feats={json.dumps(feats)[:160]}")
+    accepted = "integrated_multimodal_description: [Shot 1] A gale over a lighthouse.\noverall_soundscape: Wind."
+    status, evt, feats, enh, spec, _ = run(prompt_enhancer="T", prompt=accepted)
+    check("P3 an accepted Prompt+ rewrite (a structured prompt) is not rewritten again: no enhance job, the prompt as given, applied at 0.0 s",
+          status == 200 and (evt or {}).get("event") == "job_completed" and enh == [] and spec.get("prompt") == accepted
+          and feats.get("prompt_enhancer_applied") is True and feats.get("prompt_enhancer_seconds") == 0.0
+          and feats.get("notes") == ["Using accepted Prompt+ rewrite"],
+          f"enhance={len(enh)} spec_prompt={spec.get('prompt')!r} feats={json.dumps(feats)[:200]}")
+
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps, enhance="fail"):
+        return skip("P4-P5 Prompt+ failure and cancel", "no mock core")
+    status, evt, feats, enh, spec, _ = run(prompt_enhancer="T")
+    notes = feats.get("notes") or []
+    check("P4 a failed rewrite is never fatal: the job completes on its original prompt, and the outcome says Prompt+ could not run",
+          status == 200 and (evt or {}).get("event") == "job_completed" and len(enh) == 1 and spec.get("prompt") == plain
+          and feats.get("prompt_enhancer_applied") is False and len(notes) == 1
+          and notes[0].startswith("Prompt+ could not run (") and notes[0].endswith("; the original prompt was used")
+          and "prompt_used" not in feats,
+          f"{status} {(evt or {}).get('event')} spec_prompt={spec.get('prompt')!r} notes={notes}")
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps, enhance="hang"):
+        return skip("P5 a cancel during the rewrite", "no mock core")
+    status, _body, job_id = generate(h, prompt_enhancer="T")
+    deadline = time.time() + 10
+    while time.time() < deadline and not h.mock.received_enhance_specs:
+        time.sleep(0.02)
+    status2, _body2 = h.http("POST", "/api/v1/cancel", {"job_id": job_id})
+    evt = h.wait_terminal(job_id)
+    check("P5 a cancel while the core is rewriting propagates: the job ends cancelled and no generate is sent",
+          status == 200 and bool(h.mock.received_enhance_specs) and status2 == 200 and (evt or {}).get("event") == "job_cancelled"
+          and h.mock.received_specs == [] and h.claim_at_terminal.get(job_id) == job_id and h.state.active_job_id is None,
+          f"{status} {(evt or {}).get('event')} cancel={status2} specs={len(h.mock.received_specs)} "
+          f"claim_at_terminal={h.claim_at_terminal.get(job_id)} now={h.state.active_job_id}")
 
 
 def case_families(h: Harness) -> None:
@@ -1218,6 +1292,7 @@ def main() -> int:
             case_route_decisions(h)
             case_unsupported(h)
             case_occupied_and_cancel(h)
+            case_prompt_plus(h)
             case_families(h)
             case_krea_pose(h)
             case_kept_components(h)
