@@ -882,6 +882,38 @@ inline bool is_raw_reference_picture(const PayloadRef& ref) {
          ref.path.compare(ref.path.size() - 4, 4, ".rgb") == 0;
 }
 
+// The file name a raw reference picture's path ends in.
+inline std::string raw_reference_name(const PayloadRef& ref) { return path_from_utf8(ref.path).filename().string(); }
+
+// The index and the pixel size a raw reference picture's name carries (`reference_<i>_<w>x<h>.rgb`), read the one way by the validator and the
+// executor: empty when the name is one, the refusal when it is not. The rules are the picture stage's own (h3_pictures.cpp): a positive size on
+// the 16 pixel cell, and at least 32 pixels on a side, where the engine's resize snaps a reference.
+inline std::string read_raw_reference_name(std::string_view name, int& index, int& width, int& height) {
+  const std::size_t underscore = name.rfind('_');
+  const std::size_t separator = underscore == std::string_view::npos ? std::string_view::npos : name.find('x', underscore + 1);
+  const std::size_t dot = name.rfind('.');
+  const bool named = underscore != std::string_view::npos && separator != std::string_view::npos && dot != std::string_view::npos && dot > separator &&
+                      std::sscanf(std::string(name).c_str(), "reference_%d_%dx%d.rgb", &index, &width, &height) == 3;
+  if (!named) return "a reference picture must be named reference_<index>_<width>x<height>.rgb: " + std::string(name);
+  if (width <= 0 || height <= 0 || width % 16 || height % 16) {
+    return "a reference picture's name must carry a positive 16-aligned size: " + std::string(name);
+  }
+  if (width < 32 || height < 32) return strf("a reference picture is %dx%d; the engine sends references snapped to a multiple of 32 pixels", width, height);
+  return {};
+}
+
+// The job's pictures travel as pixels the core encodes itself: the clip's first or last picture (IPC 1.6) or a FastH3 reference picture (IPC 1.9).
+// validate_h3_job and run_h3 both decide it here. They once disagreed - the validator counted a raw reference and the executor did not - so a job
+// whose only pictures were references was admitted as a picture job and run as a text-only one, its reference files handed to the pipeline as
+// staged latents.
+inline bool has_core_pictures(const GenerateSpec& spec) {
+  if (spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value()) return true;
+  for (const PayloadRef& ref : spec.image_refs) {
+    if (is_raw_reference_picture(ref)) return true;
+  }
+  return false;
+}
+
 // The MiniMax H3 first/last-frame route (IPC 1.2): the gateway stages the encoded text and its token tags, the noise tape and the
 // keyframe latents (none for a text-to-video job); the core samples. Everything the staged inputs decide is not a request field here.
 std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* manifest, std::string_view family,
@@ -897,7 +929,8 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
   // `.safetensors` path. The two representations never ride the same field entry.
   std::size_t raw_ref_count = 0;
   for (const PayloadRef& ref : spec.image_refs) if (is_raw_reference_picture(ref)) ++raw_ref_count;
-  const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value() || raw_ref_count != 0;
+  // one rule with the executor (has_core_pictures): a raw reference is a picture the core encodes, as a clip picture is
+  const bool core_pictures = has_core_pictures(spec);
   if (core_text) {
     if (!has_core_h3_text_stage(family)) return "the family '" + std::string(family) + "' has no text encoder in this core: text_token_ids is not defined for it";
     if (spec.text_hidden_states || spec.text_token_tags) {
@@ -924,6 +957,19 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
       if (!is_raw_reference_picture(ref) && (spec.first_picture_rgb || spec.last_picture_rgb || raw_ref_count != 0)) {
         return "a job whose pictures are encoded in the core sends every reference as pixels, not as a staged latent";
       }
+    }
+    // Every raw reference's name says its index and its pixel size, read as the executor and the picture stage read it (read_raw_reference_name), and
+    // the indices count from 0 in the order sent: the stage places reference i by that index. Refused here, at the door, and not once the models are loaded.
+    std::size_t expected_index = 0;
+    for (const PayloadRef& ref : spec.image_refs) {
+      if (!is_raw_reference_picture(ref)) continue;
+      int index = 0, width = 0, height = 0;
+      if (std::string problem = read_raw_reference_name(raw_reference_name(ref), index, width, height); !problem.empty()) return problem;
+      if (static_cast<std::size_t>(index) != expected_index) {
+        return strf("a reference picture's name counts its index from 0 in the order sent: '%s' says %d where %zu was expected",
+                    raw_reference_name(ref).c_str(), index, expected_index);
+      }
+      ++expected_index;
     }
     for (const auto& [ref, field] : {std::pair{&spec.first_picture_rgb, "first_picture_rgb"}, std::pair{&spec.last_picture_rgb, "last_picture_rgb"}}) {
       if (ref->has_value() && (!staged_by_path(*ref) || (*ref)->inline_bytes || (*ref)->region)) {
@@ -1023,8 +1069,18 @@ std::string validate_h3_job(const GenerateSpec& spec, const models::Manifest* ma
     }
     const Result<h3::vision::PictureGrid> grid = h3::vision::picture_grid(spec.height, spec.width);
     if (!grid) return grid.error().message;
-    const std::size_t pictures = (spec.first_picture_rgb ? 1u : 0u) + (spec.last_picture_rgb ? 1u : 0u);
-    const std::vector<h3::vision::PictureGrid> grids(pictures, grid.value());
+    // The clip pictures at the job's size, then each raw reference at the size its name carries: the picture stage's own order and sizes
+    // (h3_pictures.cpp). One placeholder per picture, and the whole prompt inside the encoder's window once they are shown: refused here,
+    // where nothing is loaded, rather than inside the stage.
+    std::vector<h3::vision::PictureGrid> grids((spec.first_picture_rgb ? 1u : 0u) + (spec.last_picture_rgb ? 1u : 0u), grid.value());
+    for (const PayloadRef& ref : spec.image_refs) {
+      if (!is_raw_reference_picture(ref)) continue;
+      int index = 0, width = 0, height = 0;
+      (void)read_raw_reference_name(raw_reference_name(ref), index, width, height);  // a name that is not a reference picture's was refused above
+      const Result<h3::vision::PictureGrid> reference = h3::vision::picture_grid(static_cast<std::uint32_t>(height), static_cast<std::uint32_t>(width));
+      if (!reference) return "reference picture '" + raw_reference_name(ref) + "': " + reference.error().message;
+      grids.push_back(reference.value());
+    }
     std::vector<std::int32_t> ids(spec.text_token_ids->inline_bytes->size() / 4);
     std::memcpy(ids.data(), spec.text_token_ids->inline_bytes->data(), ids.size() * 4);
     const Result<std::vector<std::int32_t>> expanded = h3::expand_picture_ids(ids, grids, h3::vision::kImagePadToken);
@@ -3204,8 +3260,9 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   const models::ManifestFamilyFields& fields = *manifest->family_fields;
   // The text is the staged pair or the prompt's ids the core encodes below (validate_h3_job: one of the two).
   const bool core_text = spec.text_token_ids.has_value();
-  // IPC 1.6: the pictures as pixels. The core then makes the text, the tape and the keyframes itself, so none of them is staged.
-  const bool core_pictures = spec.first_picture_rgb.has_value() || spec.last_picture_rgb.has_value();
+  // IPC 1.6 and 1.9: the pictures as pixels, the clip's and the references' alike (has_core_pictures: the validator's own rule, so a job admitted as a
+  // picture job runs as one). The core then makes the text, the tape and the keyframes itself, so none of them is staged.
+  const bool core_pictures = has_core_pictures(spec);
   // IPC 1.8 (Z-845): a text-only job whose two noise files were not sent - the core draws the tape (validate_h3_job checked the envelope).
   const bool core_tape = core_text && !core_pictures && !spec.initial_video_noise.has_value() && !spec.initial_audio_noise.has_value()
       && !spec.first_frame_latent.has_value() && !spec.end_frame_latent.has_value() && !spec.base_image.has_value();
@@ -3496,19 +3553,13 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
     // takes it from the same pixels. They follow the clip pictures in prompt order.
     for (const PayloadRef& ref : spec.image_refs) {
       if (!is_raw_reference_picture(ref)) continue;
-      const std::filesystem::path file = path_from_utf8(ref.path);
-      const std::string name = file.filename().string();
-      const std::size_t x = name.rfind('_'), split = name.rfind('x', x == std::string::npos ? 0 : x);
-      const std::size_t dot = name.rfind('.');
-      if (x == std::string::npos || split == std::string::npos || dot == std::string::npos || split < x || dot < split) {
-        fail("a reference picture must be named reference_<index>_<width>x<height>.rgb: " + name);
-        return;
-      }
+      const std::string name = raw_reference_name(ref);
       int index = 0, w = 0, h = 0;
-      if (std::sscanf(name.c_str(), "reference_%d_%dx%d.rgb", &index, &w, &h) != 3 || w <= 0 || h <= 0 || w % 16 || h % 16) {
-        fail("a reference picture's name must carry a positive 16-aligned size: " + name);
+      if (std::string problem = read_raw_reference_name(name, index, w, h); !problem.empty()) {  // validate() refuses this first; a job here has a defect
+        fail(std::move(problem));
         return;
       }
+      const std::filesystem::path file = path_from_utf8(ref.path);
       std::error_code ec;
       const std::uintmax_t size = std::filesystem::file_size(file, ec);
       const std::uintmax_t want = std::uintmax_t{static_cast<std::uintmax_t>(w)} * static_cast<std::uintmax_t>(h) * 3;

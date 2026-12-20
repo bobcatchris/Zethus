@@ -2929,6 +2929,9 @@ struct H3PictureSeam {
   std::vector<std::int32_t> ids_seen;
   std::vector<h3::Anchor> anchors_seen;
   std::vector<std::vector<std::uint8_t>> rgb_seen;
+  std::vector<bool> reference_seen;
+  std::vector<std::int32_t> index_seen;                               // a reference's index in the reference order
+  std::vector<std::pair<std::uint32_t, std::uint32_t>> size_seen;     // (width, height): a reference's own; (0, 0) = the job's size
   std::uint32_t width_seen{0}, height_seen{0}, latent_frames_seen{0}, audio_latents_seen{0};
   std::uint64_t seed_seen{0};
   std::filesystem::path text_encoder_seen, video_vae_seen;
@@ -2943,9 +2946,15 @@ void use_picture_seam(H3Rig& rig, const std::shared_ptr<H3PictureSeam>& seam) {
       seam->ids_seen.assign(job.ids.begin(), job.ids.end());
       seam->anchors_seen.clear();
       seam->rgb_seen.clear();
+      seam->reference_seen.clear();
+      seam->index_seen.clear();
+      seam->size_seen.clear();
       for (const h3::JobPicture& picture : job.pictures) {
         seam->anchors_seen.push_back(picture.anchor);
         seam->rgb_seen.push_back(picture.rgb);
+        seam->reference_seen.push_back(picture.reference);
+        seam->index_seen.push_back(picture.frame_index);
+        seam->size_seen.emplace_back(picture.width, picture.height);
       }
       seam->width_seen = job.width;
       seam->height_seen = job.height;
@@ -3042,6 +3051,66 @@ GenerateSpec h3_pictures_spec(const PictureScene& scene, std::uint32_t steps, co
     spec.image_end = named(scene.last);
   }
   return spec;
+}
+
+// Z-845 IPC 1.9: FastH3 Omni's reference pictures as raw pixel files, named as the gateway names them (`reference_<i>_<w>x<h>.rgb`: the index in
+// the reference order and the pixel size), one placeholder each after the clip pictures'. `sizes` are (width, height); `indices` overrides the
+// index each file's name counts (the default counts from 0). The files, in order.
+std::vector<std::filesystem::path> add_reference_pictures(H3Rig& rig, PictureScene& scene, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& sizes,
+                                                          const std::vector<std::int32_t>& indices = {}) {
+  std::filesystem::create_directories(rig.root / "staging");
+  scene.ids.resize(scene.ids.size() - 3);  // the trailing rows follow the references' placeholders
+  std::vector<std::filesystem::path> files;
+  for (std::size_t i = 0; i < sizes.size(); ++i) {
+    const auto& [width, height] = sizes[i];
+    const std::int32_t index = i < indices.size() ? indices[i] : static_cast<std::int32_t>(i);
+    std::vector<std::uint8_t> rgb(static_cast<std::size_t>(width) * height * 3);
+    for (std::size_t pixel = 0; pixel < rgb.size(); ++pixel) rgb[pixel] = static_cast<std::uint8_t>((pixel * 13 + 5 + i) % 251);
+    const std::filesystem::path file =
+        rig.root / "staging" / ("reference_" + std::to_string(index) + "_" + std::to_string(width) + "x" + std::to_string(height) + ".rgb");
+    zt::write_file(file, rgb);
+    files.push_back(file);
+    scene.ids.insert(scene.ids.end(), {27, 60 + static_cast<std::int32_t>(i), kPictureStart, kPicturePad, kPictureEnd});
+  }
+  scene.ids.insert(scene.ids.end(), {32, 19300, 11321});
+  return files;
+}
+
+// FastH3 Omni as the engine carries it, with the two checkpoints its picture stage reads where the manifest says (placeholders: EngineConfig::h3_pictures never opens them).
+H3Rig fasth3_picture_rig(const std::string& name) {
+  H3Rig rig = fasth3_rig(name);
+  models::Manifest& manifest = *std::find_if(rig.config.manifests.begin(), rig.config.manifests.end(),
+                                             [](const models::Manifest& m) { return m.family == "h3_fasth3_omni"; });
+  for (const auto& [id, file] : {std::pair<const char*, const char*>{"text_encoder", "Qwen3-VL-32B-Instruct/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors"},
+                                 std::pair<const char*, const char*>{"video_vae", "minimax_h3/minimax_h3_video_vae_int8_convrot.safetensors"}}) {
+    models::ManifestComponent component;
+    component.id = id;
+    component.path = file;
+    manifest.components.push_back(component);
+    std::filesystem::create_directories((rig.root / "checkpoints" / file).parent_path());
+    zt::write_file(rig.root / "checkpoints" / file, std::vector<std::uint8_t>(16, 0));
+  }
+  return rig;
+}
+
+// The GENERATE the gateway sends: the clip pictures' pixels, then the references' files in order, and the ids with a placeholder for each.
+GenerateSpec fasth3_pictures_spec(const PictureScene& scene, const std::vector<std::filesystem::path>& references) {
+  GenerateSpec spec = h3_pictures_spec(scene, 8, "h3_fasth3_omni");
+  spec.attention_mode = "vsa";
+  for (const std::filesystem::path& file : references) {
+    PayloadRef ref;
+    ref.path = file.string();
+    spec.image_refs.push_back(std::move(ref));
+  }
+  return spec;
+}
+
+// A scene whose prompt is `filler` rows and then its pictures' placeholders (the references added by the caller): nothing else is staged for it.
+PictureScene plain_prompt(H3Rig& rig, std::uint64_t seed, bool first, std::size_t filler) {
+  PictureScene scene = picture_scene(rig, seed, first, false);
+  scene.ids.assign(filler, 900);
+  scene.ids.insert(scene.ids.end(), {32, 19300, 11321});
+  return scene;
 }
 
 }  // namespace
@@ -3206,6 +3275,246 @@ ZT_TEST(ipc_engine, a_fasth3_job_from_pictures_runs_vsa_and_says_the_core_made_i
   ZT_CHECK_EQ(text({"result", "attention", "ran"}), std::string("vsa"));
   ZT_CHECK_EQ(text({"result", "component_routes", "picture_encode"}), std::string("native"));
   ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "pictures"}), 2u);
+}
+
+ZT_TEST(ipc_engine, a_fasth3_job_with_reference_pictures_as_pixels_runs_the_picture_stage_with_every_one_of_them) {
+  // references alone, with a first picture, with a last picture, with both: the clip's pictures first, then every reference, whatever the mix.
+  // A job whose only pictures are references is a picture job (validate_h3_job says so); run_h3 must say the same: it once did not, and ran it
+  // as a staged one, handing the raw pixel file to the pipeline for a latent.
+  struct Case {
+    const char* name;
+    bool first;
+    bool last;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> references;  // (width, height)
+  };
+  const std::vector<Case> cases = {Case{"refs_only", false, false, {{64, 32}, {32, 32}}}, Case{"first_refs", true, false, {{48, 32}}},
+                                   Case{"last_refs", false, true, {{32, 48}, {64, 64}, {96, 32}}}, Case{"first_last_refs", true, true, {{32, 32}}}};
+  for (const Case& c : cases) {
+    H3Rig rig = fasth3_picture_rig(std::string("h3_raw_refs_") + c.name);
+    PictureScene scene = picture_scene(rig, 71, c.first, c.last);
+    const std::vector<std::filesystem::path> references = add_reference_pictures(rig, scene, c.references);
+    Fixture f(rig.config);
+    const std::string id = "job-refs";
+    (void)run_to_release(f, id, fasth3_pictures_spec(scene, references));
+    if (const std::optional<Event> rejected = f.sink.find("job_rejected", id)) {
+      zt::record_failure(__FILE__, __LINE__, std::string(c.name) + ": refused: " + rejected->reason);
+    }
+    if (const std::optional<Event> failed = f.sink.find("job_failed", id); failed && outcome_body(*failed) != nullptr) {
+      zt::record_failure(__FILE__, __LINE__, std::string(c.name) + ": failed: " + outcome_body(*failed)->error);
+    }
+    ZT_REQUIRE_EQ(f.sink.count("job_completed", id), 1u);
+    const H3PictureSeam& seam = *scene.seam;
+    ZT_REQUIRE_EQ(seam.calls, 1);
+
+    // what the stage was asked: the clip's pictures, then every reference with its index and its own size, each with the pixels of its file
+    std::vector<h3::Anchor> anchors;
+    std::vector<bool> is_reference;
+    std::vector<std::int32_t> indices;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> sizes;
+    std::vector<std::vector<std::uint8_t>> pixels;
+    const auto clip = [&](const h3::Anchor anchor, const std::filesystem::path& file) {
+      anchors.push_back(anchor);
+      is_reference.push_back(false);
+      indices.push_back(0);
+      sizes.emplace_back(0u, 0u);  // a clip picture takes the job's size
+      pixels.push_back(read_all(file));
+    };
+    if (c.first) clip(h3::Anchor::First, scene.first);
+    if (c.last) clip(h3::Anchor::Last, scene.last);
+    for (std::size_t i = 0; i < c.references.size(); ++i) {
+      anchors.push_back(h3::Anchor::Frame);
+      is_reference.push_back(true);
+      indices.push_back(static_cast<std::int32_t>(i));
+      sizes.push_back(c.references[i]);
+      pixels.push_back(read_all(references[i]));
+    }
+    ZT_CHECK(seam.anchors_seen == anchors);
+    ZT_CHECK(seam.reference_seen == is_reference);
+    ZT_CHECK(seam.index_seen == indices);
+    ZT_CHECK(seam.size_seen == sizes);
+    ZT_REQUIRE_EQ(seam.rgb_seen.size(), pixels.size());
+    for (std::size_t i = 0; i < pixels.size(); ++i) ZT_CHECK(seam.rgb_seen[i] == pixels[i]);
+
+    // the receipt says the core made every one of them
+    const json::Value done = outcome_of(f.sink, "job_completed", id);
+    ZT_CHECK_EQ(whole_number(done, {"result", "core_pictures", "pictures"}), static_cast<std::uint64_t>(pixels.size()));
+    ZT_CHECK_EQ(zt::rig::string_at(done, {"result", "component_routes", "picture_encode"}), std::string("native"));
+    const json::Value* rows = zt::rig::at_path(done, {"result", "core_pictures", "picture_tokens"});
+    ZT_CHECK(rows != nullptr && rows->is_array() && rows->as_array().size() == pixels.size());
+  }
+}
+
+ZT_TEST(ipc_engine, a_job_with_raw_reference_pictures_is_refused_at_the_door_for_what_the_picture_stage_would_not_take) {
+  H3Rig rig = fasth3_picture_rig("h3_raw_refs_refusals");
+  PictureScene scene = picture_scene(rig, 73, true, true);
+  const std::vector<std::filesystem::path> references = add_reference_pictures(rig, scene, {{64, 32}, {32, 32}});
+  const std::filesystem::path staged_latent = rig.root / "staging" / "reference_image_0_latent.safetensors";  // a staged reference latent, as the older route names it
+  zt::write_file(staged_latent, std::vector<std::uint8_t>(16, 0));
+  const auto named = [](const std::filesystem::path& path) {
+    PayloadRef ref;
+    ref.path = path.string();
+    return std::optional<PayloadRef>(std::move(ref));
+  };
+  // a pixel file under whatever name, with whatever bytes
+  const auto pixel_file = [&](const char* name, std::size_t bytes) {
+    const std::filesystem::path file = rig.root / "staging" / name;
+    zt::write_file(file, std::vector<std::uint8_t>(bytes, 7));
+    PayloadRef ref;
+    ref.path = file.string();
+    return ref;
+  };
+  // a prompt for references alone: no clip picture, then the references' placeholders
+  const auto refs_only = [&](const std::vector<std::pair<std::uint32_t, std::uint32_t>>& sizes, const std::vector<std::int32_t>& indices = {}) {
+    PictureScene alone;
+    alone.seam = scene.seam;
+    alone.ids = {32, 19300, 11321};
+    const std::vector<std::filesystem::path> files = add_reference_pictures(rig, alone, sizes, indices);
+    return fasth3_pictures_spec(alone, files);
+  };
+  Fixture f(rig.config);
+  int case_no = 0;
+  const auto refused = [&](const char* what, GenerateSpec spec, const char* reason_part) {
+    const std::string id = "job-r" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, std::move(spec));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !rejected || !contains(rejected->reason, reason_part)) {
+      const std::optional<Event> failed = f.sink.find("job_failed", id);
+      zt::record_failure(__FILE__, __LINE__, std::string("case '") + what + "': expected a refusal containing \"" + reason_part + "\"; got events " + std::to_string(names.size()) +
+                                                 " and reason \"" + (rejected ? rejected->reason : std::string("<none>")) + "\"" +
+                                                 (failed && outcome_body(*failed) ? ", failure \"" + outcome_body(*failed)->error + "\"" : std::string()));
+    }
+  };
+  const auto with_ids = [&](std::vector<std::int32_t> ids) {
+    GenerateSpec spec = fasth3_pictures_spec(scene, references);
+    spec.text_token_ids = ids_ref(ids);
+    return spec;
+  };
+
+  // the two representations of a reference never ride one job
+  refused("a raw reference beside a staged reference latent", [&] {
+            GenerateSpec spec = fasth3_pictures_spec(scene, references);
+            spec.image_refs.push_back(*named(staged_latent));
+            return spec;
+          }(),
+          "sends every reference as pixels, not as a staged latent");
+  refused("a raw reference with the staged text instead of the ids", [&] {
+            GenerateSpec spec = fasth3_pictures_spec(scene, references);
+            spec.text_token_ids.reset();
+            spec.text_hidden_states = named(rig.root / "staging" / "text_hidden_states.safetensors");
+            return spec;
+          }(),
+          "need text_token_ids");
+  refused("a raw reference with a staged keyframe latent", [&] {
+            GenerateSpec spec = fasth3_pictures_spec(scene, references);
+            spec.first_frame_latent = named(staged_latent);
+            return spec;
+          }(),
+          "stages no noise or keyframe latents");
+  refused("ten references", refs_only(std::vector<std::pair<std::uint32_t, std::uint32_t>>(10, {32, 32})), "at most 9");
+
+  // the prompt holds one placeholder, between its markers, for every picture: a reference's too
+  const std::size_t last_reference_pad = scene.ids.size() - 3 - 2;  // ... start, pad, end, then the trailing three rows
+  ZT_CHECK_EQ(scene.ids[last_reference_pad], kPicturePad);
+  {
+    std::vector<std::int32_t> ids = scene.ids;
+    ids.erase(ids.begin() + static_cast<std::ptrdiff_t>(last_reference_pad));
+    refused("a reference with no placeholder in the prompt", with_ids(ids), "the prompt does not fit its pictures");
+  }
+  {
+    std::vector<std::int32_t> ids = scene.ids;
+    ZT_CHECK_EQ(ids[last_reference_pad - 1], kPictureStart);
+    ids[last_reference_pad - 1] = 5;
+    refused("a reference's placeholder outside its markers", with_ids(ids), "the prompt does not fit its pictures");
+  }
+
+  // a raw reference's name says its index and its size, as the picture stage reads them
+  {
+    GenerateSpec spec = refs_only({{32, 32}});
+    spec.image_refs = {pixel_file("ref0_32x32.rgb", 32 * 32 * 3)};
+    refused("a pixel file whose name is not a reference picture's", spec, "must be named reference_<index>_<width>x<height>.rgb");
+  }
+  {
+    GenerateSpec spec = refs_only({{32, 32}});
+    spec.image_refs = {pixel_file("reference_0_33x32.rgb", 33 * 32 * 3)};
+    refused("a reference whose size is not on the picture cell", spec, "must carry a positive 16-aligned size");
+  }
+  {
+    GenerateSpec spec = refs_only({{16, 16}});
+    spec.image_refs = {pixel_file("reference_0_16x16.rgb", 16 * 16 * 3)};
+    refused("a reference smaller than the engine's snap", spec, "snapped to a multiple of 32 pixels");
+  }
+  refused("references whose indices do not count from 0 in the order sent", refs_only({{32, 32}, {48, 32}}, {1, 0}), "counts its index from 0 in the order sent");
+  ZT_CHECK_EQ(scene.seam->calls, 0);  // every refusal was at the door: the stage was never asked
+  ZT_CHECK(!f.engine.busy());
+
+  // a reference file of the wrong size fails by name, with the size it should have, before the stage is asked
+  {
+    GenerateSpec spec = refs_only({{96, 48}});  // a file no other job here names
+    const std::filesystem::path file(spec.image_refs.front().path);
+    zt::write_file(file, std::vector<std::uint8_t>(100, 3));
+    (void)run_to_release(f, "job-size", std::move(spec));
+    ZT_CHECK_EQ(f.sink.count("job_completed", "job-size"), 0u);
+    const std::optional<Event> failed = f.sink.find("job_failed", "job-size");
+    ZT_REQUIRE(failed.has_value());
+    ZT_REQUIRE(outcome_body(*failed) != nullptr);
+    ZT_CHECK(contains(outcome_body(*failed)->error, "reference picture 'reference_0_96x48.rgb'"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "has the wrong size"));
+    ZT_CHECK(contains(outcome_body(*failed)->error, "13824 bytes"));
+  }
+  ZT_CHECK_EQ(scene.seam->calls, 0);
+  ZT_CHECK(!f.engine.busy());
+
+  // the job itself, unedited, is let in
+  (void)run_to_release(f, "job-ok", fasth3_pictures_spec(scene, references));
+  ZT_CHECK_EQ(f.sink.count("job_rejected", "job-ok"), 0u);
+  ZT_CHECK_EQ(f.sink.count("job_completed", "job-ok"), 1u);
+  ZT_CHECK_EQ(scene.seam->calls, 1);
+}
+
+ZT_TEST(ipc_engine, a_job_whose_prompt_does_not_fit_the_encoder_once_its_reference_pictures_are_shown_is_refused_at_the_door) {
+  H3Rig rig = fasth3_picture_rig("h3_raw_refs_window");
+  // A prompt of 1900 ids in all, one of them a placeholder for each picture. A 32 x 64 reference is shown as 72 rows (the engine's resize takes a
+  // small picture up to its floor), so that prompt fits the encoder's 2048 with it; a 512 x 512 reference is 256 rows, and does not.
+  struct Prompt {
+    PictureScene scene;
+    std::vector<std::filesystem::path> references;
+  };
+  const auto prompt_of = [&](std::uint64_t seed, bool first, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& sizes, std::size_t filler) {
+    Prompt out;
+    out.scene = plain_prompt(rig, seed, first, filler);
+    out.references = add_reference_pictures(rig, out.scene, sizes);
+    return out;
+  };
+  const Prompt fits = prompt_of(74, false, {{32, 64}}, 1892);
+  Fixture f(rig.config);  // built over the first scene's seam: the one job let in below is asked of it, the refused ones never are
+  std::shared_ptr<H3PictureSeam> seam = fits.scene.seam;
+  (void)run_to_release(f, "job-fits", fasth3_pictures_spec(fits.scene, fits.references));
+  if (const std::optional<Event> rejected = f.sink.find("job_rejected", "job-fits")) zt::record_failure(__FILE__, __LINE__, "under the window, refused: " + rejected->reason);
+  if (const std::optional<Event> failed = f.sink.find("job_failed", "job-fits"); failed && outcome_body(*failed) != nullptr) {
+    zt::record_failure(__FILE__, __LINE__, "under the window, failed: " + outcome_body(*failed)->error);
+  }
+  ZT_REQUIRE_EQ(f.sink.count("job_completed", "job-fits"), 1u);
+  ZT_CHECK_EQ(seam->calls, 1);
+  ZT_REQUIRE_EQ(fits.scene.ids.size(), 1900u);
+
+  int case_no = 0;
+  const auto refused = [&](const Prompt& over, const char* tokens) {
+    const std::string id = "job-over" + std::to_string(++case_no);
+    const std::vector<std::string> names = run_to_release(f, id, fasth3_pictures_spec(over.scene, over.references));
+    const std::optional<Event> rejected = f.sink.find("job_rejected", id);
+    const std::optional<Event> failed = f.sink.find("job_failed", id);
+    const std::string reason = rejected ? rejected->reason : std::string("<none>");
+    if (names != std::vector<std::string>{"job_rejected", "job_released"} || !contains(reason, "the prompt does not fit its pictures") ||
+        !contains(reason, std::string("the prompt is ") + tokens + " tokens") || !contains(reason, "the core's encoder takes 2048")) {
+      zt::record_failure(__FILE__, __LINE__, "expected a refusal naming " + std::string(tokens) + " tokens over the encoder's window; got events " + std::to_string(names.size()) +
+                                                 " and reason \"" + reason + "\"" +
+                                                 (failed && outcome_body(*failed) ? ", failure \"" + outcome_body(*failed)->error + "\"" : std::string()));
+    }
+  };
+  refused(prompt_of(75, false, {{512, 512}}, 1892), "2155");  // references alone
+  refused(prompt_of(76, true, {{512, 512}}, 1887), "2213");   // a first picture beside the reference: 1895 ids, 63 and 255 rows for the two pictures
+  ZT_CHECK_EQ(seam->calls, 1);                                // neither reached a stage
+  ZT_CHECK(!f.engine.busy());
 }
 
 ZT_TEST(ipc_engine, an_h3_job_from_pictures_is_refused_for_what_the_picture_stage_does_not_define) {
