@@ -25,6 +25,7 @@ Writes its receipt under outputs/receipts unless given --no-receipt (the CI stag
 from __future__ import annotations
 
 import base64
+import importlib.util
 import io
 import json
 import os
@@ -114,14 +115,16 @@ class Tripwires:
     tree still had one each was wrapped to raise and count (C2 keeps reading ``hits``)."""
 
     GONE = (("bridge", "first_frame_prestage"), ("bridge", "last_frame_prestage"), ("bridge", "_encode_picture_via_child"),
-            ("bridge", "_encode_picture_only"), ("child", "run_child"), ("child", "child_main"))
+            ("bridge", "_encode_picture_only"))
+    CHILD_MODULE = "app.engine.encode_child"        # the child's two sides (run_child, child_main) went with the module
 
     def __enter__(self):
         import app.engine.engine_bridge as bridge
-        from app.engine import encode_child
-        self.modules = {"bridge": bridge, "child": encode_child}
+        self.modules = {"bridge": bridge}
         self.hits: list[str] = []
         self.back = [f"{owner}.{name}" for owner, name in self.GONE if hasattr(self.modules[owner], name)]
+        if importlib.util.find_spec(self.CHILD_MODULE) is not None:
+            self.back.append(self.CHILD_MODULE)
         return self
 
     def __exit__(self, *exc) -> None:

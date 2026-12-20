@@ -14,12 +14,11 @@ CPU only, no torch, no GPU. It drives the real helpers.
       they may exceed mb, which is why the plan names them apart
   F5  last_desktop_reading(since) hands out the stash, and None when it predates `since` (the stale case)
   F6  a plan carries desktop_adapter_mb, desktop_own_mb and desktop_holders, and an EMPTY answer when stale
-  F7  the child's peak rides UNMERGED beside the merged max
   F8  no holders are ever carried beside a None figure (the silent-zero rule, Z-333)
 
 Mutants: M1 no worker stamp; M2 the flag always True; M3 the stash returns the same dict twice (aliasing back);
-M4 the stash ignores `since` (stale accepted); M5 the plan drops desktop_own_mb; M6 child peak set from the
-merged max; M7 holders returned with no figure.
+M4 the stash ignores `since` (stale accepted); M5 the plan drops desktop_own_mb; M7 holders returned with no figure
+(M6, the encode child's fold, went with the child).
 
 Run:  python tools/ops/probe_bank_plan_provenance.py
 Exit: 0 all green, 1 a check or mutant failed.
@@ -130,7 +129,7 @@ def section_d(results_check) -> None:
     import tempfile
 
     from app import config
-    from app.engine import encode_child, engine_bridge, rocm_pacing
+    from app.engine import engine_bridge, rocm_pacing
     from app.engine.ipc import mock_core, routing
 
     family, model_id = "ltx25_distilled", "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
@@ -501,7 +500,7 @@ def section_d(results_check) -> None:
 
 def main() -> int:
     from app import config
-    from app.engine import encode_child, engine_bridge, rocm_pacing
+    from app.engine import engine_bridge, rocm_pacing
 
     # The bank's desktop reading exists on Windows only: elsewhere `desktop_reading()` answers the empty dict by
     # design and leaves NO stash, so F5's `stashed["at"]` would raise TypeError and a crash would be read as a red
@@ -674,13 +673,6 @@ def main() -> int:
           f"adapter {stale_fields['desktop_adapter_mb']} own {stale_fields['desktop_own_mb']} "
           f"holders {len(stale_fields['desktop_holders'])}")
 
-    # F7 the child's peak unmerged
-    folded = encode_child.fold_into_vram({"vram_dedicated_mb": 9000.0},
-                                         {"peak_dedicated_mb": 3284.0, "peak_shared_process_mb": 301.6, "samples": 16})
-    check("F7. the child's dedicated peak rides UNMERGED beside the merged max",
-          folded.get("child_peak_dedicated_mb") == 3284.0 and folded.get("vram_dedicated_mb") == 9000.0,
-          f"child {folded.get('child_peak_dedicated_mb')} merged {folded.get('vram_dedicated_mb')}")
-
     # F8 no holders beside no figure, driven through the REAL read: an adapter row of zero with process rows
     # present is the silent-zero case Z-333 names - the rows arrived, the figure did not, so the holders are dropped.
     def f8_probe() -> tuple[bool, str]:
@@ -783,19 +775,6 @@ def main() -> int:
     mutant("M5. a read that answers without stashing turns F6 red (the dead-field bug v1 shipped)", rocm_pacing,
            "desktop_dedicated_mb", no_stash, m5_probe, "no stash filled")
 
-    # M6 the child peak from the merged max
-    real_fold = encode_child.fold_into_vram
-
-    def bad_fold(event, spill):
-        out = real_fold(dict(event), spill)
-        out["child_peak_dedicated_mb"] = out.get("vram_dedicated_mb")
-        return out
-
-    mutant("M6. child peak set from the merged max turns F7 red", encode_child, "fold_into_vram", bad_fold,
-           lambda: (encode_child.fold_into_vram({"vram_dedicated_mb": 9000.0},
-                                                {"peak_dedicated_mb": 3284.0}).get("child_peak_dedicated_mb") == 3284.0,
-                    "the child's own figure must survive"), "merged value used")
-
     # M7 holders beside no figure
     real_read = rocm_pacing.desktop_reading
 
@@ -879,7 +858,7 @@ def main() -> int:
              "skip": 'print("[SKIP] the bank desktop reading exists on Windows only")\n',
              "hang": "import time\ntime.sleep(60)\n"}
 
-    # (a) the figure must survive every shape the counter text can take; (e) the child peak only when it is a number.
+    # (a) the figure must survive every shape the counter text can take. (e, the encode child's fold, went with the child.)
     # These are cheap, deterministic and do not need the mock core.
     import subprocess as _sp
     _real_run = _sp.run
@@ -911,16 +890,8 @@ def main() -> int:
     check("E1. the plan's figure is the same for en-US text, a comma decimal in the extras, garbage extras and the old two-token shape",
           _figures == {2394.0}, f"figures {sorted(_figures)}")
 
-    _no_num = encode_child.fold_into_vram({"vram_dedicated_mb": 10.0},
-                                          {"peak_shared_process_mb": 301.6, "samples": 4})
-    _with_num = encode_child.fold_into_vram({"vram_dedicated_mb": 10.0},
-                                            {"peak_dedicated_mb": 3284.0, "peak_shared_process_mb": 301.6, "samples": 4})
     # ZCode-1's M9: read_s must be a DURATION, not any number. The stub sleeps 0.3 s, so a constant 0.0 fails.
     import time as _time
-    check("E2. child_peak_dedicated_mb is absent when the spill carries no such number, and present when it does",
-          "child_peak_dedicated_mb" not in _no_num and _with_num.get("child_peak_dedicated_mb") == 3284.0,
-          f"absent {('child_peak_dedicated_mb' not in _no_num)}, present {_with_num.get('child_peak_dedicated_mb')}")
-
     _real_run_s = _sp.run
     _slow = _Txt()
     _slow.stdout, _slow.stderr, _slow.returncode = "2615097754 104857600 8765:654311424", "", 0

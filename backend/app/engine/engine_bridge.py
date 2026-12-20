@@ -3636,14 +3636,6 @@ def unstack_host_ram_before_core(note=None) -> dict:
     return facts
 
 
-from . import encode_child as encode_child          # noqa: E402  (torch-free; Z-343's child side)
-
-
-def pop_child_spill(job_id: str | None) -> dict | None:
-    """Take the cold-encode child's spill for this job, once (Z-343 condition 5)."""
-    return encode_child.pop_child_spill(job_id or "")
-
-
 # Z-547: the two worker stamps a receipt needs to tell a cold plan from a warm one without arithmetic on timings.
 _BANK_PLANS_MADE = 0
 _WORKER_STARTED_AT = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())

@@ -545,14 +545,8 @@ class EngineWorker:
                        # to judge), the excess the formula read, how many successive readings were over, and the age of the reading
                        **(shared_accounting.core_event_fields(core_verdict) if core_verdict is not None
                           else {"core_guard": "unarmed"})}   # Z-333: no guard on this job, said on every tick
-            # Z-363: the child's judged peak is taken BEFORE the guard's test, so a spill the child
-            # reported is judged by the same rule the worker's own line is - the fold used to run
-            # after this test and change only the emitted dict, which made a child's spill
-            # unguardable by construction (ZCode-2).
-            child_spill = engine_bridge.pop_child_spill(job_id)
-            child_judged = engine_bridge.encode_child.judged_peak_of(child_spill)
-            self.emit(engine_bridge.encode_child.fold_into_vram(vram_event, child_spill))
-            shared_over = max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB
+            self.emit(vram_event)
+            shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB      # the encode child that fed a second figure here is gone (1ff6566ac)
             core_breach = core_verdict is not None and core_verdict["breach"]
             # owner msg-55/57: on a Linux host the line is where the card is out of room, less than config.VRAM_GUARD_FREE_MB free (config.vram_guard_limit_mb),
             # not the rule's cap; everywhere else (Windows, a pinned cap, ZETHUS_LIVE_VRAM=0) the two are the same number and this is the test it always was
@@ -1288,12 +1282,6 @@ class EngineWorker:
         except Exception as exc:
             import traceback
             traceback.print_exc()                 # full frame chain into the backend log
-            # Z-409: a cold-encode child that ended on a breach left its figures for the job's next vram event; the job
-            # is failing now, so there is no next tick - fold them into one last vram event so the receipt shows them
-            left = engine_bridge.pop_child_spill(job_id)
-            if left:
-                self.emit(engine_bridge.encode_child.fold_into_vram(
-                    {"event": "vram", "job_id": job_id, "vram_dedicated_mb": 0.0, "vram_shared_mb": 0.0}, left))
             self.emit({"event": "job_failed", "job_id": job_id, "error": f"{type(exc).__name__}: {exc}",
                        "wall_s": round(time.perf_counter() - t_start, 3),
                        "vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1),

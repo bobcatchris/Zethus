@@ -130,14 +130,13 @@ class Tripwires:
         "h3_hybrid": ("_encode_conditioning_via_child", "_encode_prompt_via_child", "_encode_prompt_worker", "encode_prompt_standalone",
                       "encode_conditioning_latents", "h3_poststage", "load_standalone_vaes", "native_video_decode", "native_vae_requested",
                       "_run_h3_child", "_checked_states", "_frames_view"),
-        "encode_child": ("_run_h3_conditioning_child", "_run_h3_prompt_child"),
         # the Python Prompt+ writer (handoff 2026-12-20): the rewrite is the core's own on every route
         "prompt_plus": ("rewrite", "_load", "_release", "_write"),
     }
 
     def __enter__(self) -> "Tripwires":
-        from app.engine import encode_child, engine_bridge, h3_hybrid, prompt_plus, worker
-        self.modules = {"engine_bridge": engine_bridge, "h3_hybrid": h3_hybrid, "prompt_plus": prompt_plus, "encode_child": encode_child}
+        from app.engine import engine_bridge, h3_hybrid, prompt_plus
+        self.modules = {"engine_bridge": engine_bridge, "h3_hybrid": h3_hybrid, "prompt_plus": prompt_plus}
         self.saved: dict = {}
         self.hits: list[str] = []
         for module, names in self.NAMES.items():
@@ -153,9 +152,13 @@ class Tripwires:
         engine_bridge.PipelineCache.ensure = self._trip("engine_bridge.PipelineCache.ensure")
         return self
 
+    # whole modules deleted (handoff 2026-12-20): the encode child, whose two sides staged a picture's latents and sampled its own spill
+    DELETED_MODULES = ("app.engine.encode_child",)
+
     def still_here(self) -> list[str]:
-        """The names in GONE the tree still has."""
-        return [f"{module}.{name}" for module, names in self.GONE.items() for name in names if hasattr(self.modules[module], name)]
+        """The names in GONE the tree still has, and the deleted modules it can still import."""
+        return ([f"{module}.{name}" for module, names in self.GONE.items() for name in names if hasattr(self.modules[module], name)]
+                + [name for name in self.DELETED_MODULES if importlib.util.find_spec(name) is not None])
 
     def _trip(self, name: str):
         def tripped(*_a, **_k):

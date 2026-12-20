@@ -645,7 +645,7 @@ def layer_wiring() -> None:
     worker_src = read(BACKEND / "app" / "engine" / "worker.py")
     pacing_src = read(BACKEND / "app" / "engine" / "rocm_pacing.py")
     check("the guard still cancels on any worker spill above config.VRAM_SHARED_LIMIT_MB (the words probe_shared_accounting pins)",
-          "max(shared_mb, child_judged) > config.VRAM_SHARED_LIMIT_MB" in worker_src)
+          "shared_over = shared_mb > config.VRAM_SHARED_LIMIT_MB" in worker_src)
     check("the dedicated cap is judged on the device-wide figure (torch's mem_get_info is the card's, so the core's footprint is in it)",
           "torch.cuda.mem_get_info()" in worker_src and "effective_used > config.VRAM_DEDICATED_CAP_MB + 128" in worker_src)
 
