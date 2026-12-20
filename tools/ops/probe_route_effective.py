@@ -11,8 +11,9 @@ showed HYBRID on every model. ``engine_bridge.effective_route`` is the catalogue
   C  a stage the core does not advertise, or the owner turned off (``ZETHUS_QWEN_CORE=0`` and its two siblings), leaves exactly that component on the
      worker: no decode stage leaves the two VAEs, no text or no pictures stage leaves the text encoder (a job with a picture needs the pictures stage,
      a job without one the text stage), and the reason names what is left.
-  D  an LTX 2.5 family: native when the core's text stage is taken and the core's picture stage is too; with only the text stage the first/last picture's
-     encode stays on the worker (hybrid, ``picture_encode``); with neither it is the entry's own hybrid; a route that takes no picture needs only the text stage.
+  D  an LTX 2.5 family: native when the core's text stage is taken (a route that takes pictures took them through the core's picture stage already:
+     nothing on the gateway encodes a picture, so there is no worker-side picture encode to show); with no text stage it is the entry's own hybrid; a
+     route that takes no picture needs only the text stage.
   E  no core connected, a route that is not hybrid, and a summary nothing changes come back as they are, and the call never edits the dict it was given.
   F  the decision a JOB gets is not touched: ``route_for`` still says hybrid with the entry's components (the dispatch is what drops them), for the
      families A calls native, on a manifest that names the host's own cell.
@@ -124,10 +125,13 @@ for family in LTX:
     both = eff(family, core(pictures=True), first_frame=True, last_frame=True)
     check(both["mode"] == "native" and "hybrid_components" not in both and "the core runs the text and the pictures itself" in both["reason"],
           f"{family}: the text stage and the picture stage in the core: native", both["reason"][-110:])
-    text_only = eff(family, core(pictures=False), first_frame=True, last_frame=True)
-    check(text_only["mode"] == "hybrid" and text_only["hybrid_components"] == ["picture_encode"]
-          and "(hybrid: picture_encode (pre-stage) stays on the Python worker)" in text_only["reason"] and text_only.get("first_frame") and text_only.get("last_frame"),
-          f"{family}: only the text stage in the core: the picture's encode stays on the worker, and the first/last flags stay", json.dumps(text_only)[:170])
+    # a summary whose first/last flags are set is only ever decided on a core whose picture stage is taken (the route takes a picture through that
+    # stage and nothing else, commit 1B): the flags say the core took the pictures, so with the text stage taken nothing is left on the worker
+    flags_set = eff(family, core(pictures=False), first_frame=True, last_frame=True)
+    check(flags_set["mode"] == "native" and "hybrid_components" not in flags_set and "picture_encode" not in json.dumps(flags_set)
+          and flags_set.get("first_frame") is True and flags_set.get("last_frame") is True,
+          f"{family}: a summary that takes pictures reads native once the text stage is taken: no worker-side picture encode exists any more, and the first/last flags stay",
+          json.dumps(flags_set)[:170])
     no_pictures_route = eff(family, core(pictures=False))
     check(no_pictures_route["mode"] == "native", f"{family}: a route that takes no picture needs only the text stage")
     plain = eff(family, core(gemma=False, pictures=True), first_frame=True, last_frame=True)

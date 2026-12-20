@@ -1202,7 +1202,6 @@ def _route_summary(family: str) -> dict:
 # those stages; the dispatch drops each component whose stage the core takes (core_h3_text_wanted and the rest below), so a default family runs whole in the core
 # and its receipt says "native" - while the page, which read the entry, showed HYBRID on every model (owner msg-54, 2026-11-09). The decision a JOB gets
 # (route_for in dispatch_generate) is untouched: it still names the entry's components and the dispatch is what drops them. This reads the same rules.
-_HYBRID_PICTURE_ENCODE = "picture_encode"     # display only: the worker's own encode of a first or last picture, for an LTX family whose core has no picture stage
 
 
 def _hybrid_stage_label(component: str) -> str:
@@ -1215,7 +1214,7 @@ def effective_route(summary: dict, family: str, core_capabilities: dict | None) 
 
     An H3 family: the text stage takes a job without a picture and the pictures stage one with a picture (which makes the text as well), so the text
     encoder is off the worker only when both are taken; the decode stage takes the two VAEs. An LTX 2.5 family: the text stage takes the text encoder, and
-    a route that takes a first or last picture keeps that picture's encode on the worker unless the core's picture stage is taken. Each stage is asked
+    a route that takes a first or last picture took it through the core's picture stage already (nothing on this side encodes one). Each stage is asked
     the rule the dispatch asks (default families, ``ZETHUS_*`` words, the core's advertised state), so the badge cannot say what a job will not do. With
     no core connected, or on a route that is not hybrid, the summary comes back as it is."""
     if summary.get("mode") != "hybrid" or not core_capabilities:
@@ -1235,12 +1234,8 @@ def effective_route(summary: dict, family: str, core_capabilities: dict | None) 
         if core_text_wanted(family, tuple(left), core_capabilities):
             left = [c for c in left if c != HYBRID_TEXT_ENCODER]
             taken.append("the text")
-            from .ipc import routing
             if summary.get("first_frame") or summary.get("last_frame"):
-                if routing.picture_encode_stage(core_capabilities)[0]:
-                    taken.append("the pictures")
-                else:
-                    left.append(_HYBRID_PICTURE_ENCODE)
+                taken.append("the pictures")          # the route takes a picture only through the core's picture stage
     if not taken or left == list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER]):
         return summary
     reason = str(summary.get("reason") or "")
@@ -5261,8 +5256,8 @@ LAST_FRAME_LATENT_FILE = "last_frame_latent.safetensors"
 
 
 def first_frame_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
-    """Whether this job's start picture goes to the core as a staged latent: an LTX family's job that carries a start picture, on a core that advertised
-    ``ltx.first_frame`` (a core that did not would refuse the picture by name). The ROUTE decided the rest: it keeps a first frame native only when its entry
+    """[not called by the dispatch since commit 1B: nothing on this side encodes a picture; a picture travels as the core's prepared pixels,
+    :func:`core_pictures_wanted`] An LTX family's job that carries a start picture, on a core that advertised ``ltx.first_frame``. The ROUTE decided the rest: it kept a first frame native only when its entry
     declares ``accepts.first_frame`` and the core's state (or the owner's ``ZETHUS_FIRST_FRAME_CORE=1``) takes it, so a job that reaches here with a picture
     on a native route is one the route took."""
     if not family.startswith("ltx25"):
@@ -5278,8 +5273,8 @@ def first_frame_wanted(job: dict, family: str, core_capabilities: dict | None = 
 
 
 def last_frame_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
-    """Whether this job's end picture goes to the core as a staged latent: an LTX family's job that carries one, on a core that advertised
-    ``ltx.last_frame`` (a core that did not would refuse the picture by name). As for the first frame, the ROUTE decided the rest: it keeps a last frame native
+    """[not called by the dispatch since commit 1B: nothing on this side encodes a picture] An LTX family's job that carries an end picture, on a core that
+    advertised ``ltx.last_frame``. As for the first frame, the ROUTE decided the rest: it kept a last frame native
     only when its entry declares ``accepts.last_frame`` and the core's state (or the owner's ``ZETHUS_LAST_FRAME_CORE=1``) takes it."""
     if not family.startswith("ltx25"):
         return False
@@ -5605,18 +5600,18 @@ def _with_picture_stage(staged: dict, stage: dict, name: str) -> dict:
 # ---------------------------------------------------------------------------
 # The pictures as pixels: the core encodes them itself (IPC 1.7, capability ltx.picture_encode)
 # ---------------------------------------------------------------------------
-# The staged-latent stages above need a process that holds the video VAE encoder (the encode child). The core has its own encoder now, so on a core that advertises
-# ``ltx.picture_encode`` the gateway does only the image work that precedes it (``picture_pixels.py``: upright, RGB, resized as the engine resizes, normalised; Pillow
-# and numpy, no torch, no card, no child) and stages the pixels, ``first_frame_pixels.safetensors`` for the start picture and ``end_frame_pixels.safetensors`` for the end one.
-# The core encodes every picture of a job or none, so when this route is taken both pictures of a job go this way and no staged latent is made for either.
+# Nothing on this side encodes a picture (commit 1B): on a core that advertises ``ltx.picture_encode`` the gateway does only the image work that precedes the core's
+# encoder (``picture_pixels.py``: upright, RGB, resized as the engine resizes, normalised; Pillow and numpy, no torch, no card, no child) and stages the pixels,
+# ``first_frame_pixels.safetensors`` for the start picture and ``end_frame_pixels.safetensors`` for the end one. The core encodes every picture of a job or none, so
+# both pictures of a job go this way; a core without the stage takes no picture at all (the route says so).
 CORE_PICTURE_CAPABILITY = "ltx.picture_encode"      # = routing.PICTURE_ENCODE_CAPABILITY; the core advertises it when it can encode a picture itself
 
 
 def core_pictures_wanted(job: dict, family: str, core_capabilities: dict | None = None) -> bool:
     """Whether this job's pictures go to the core as prepared pixels (IPC 1.7) in place of staged latents: an LTX 2.5 family's job that carries a picture, on a core that
     advertised ``ltx.picture_encode`` (a core that did not would refuse the pixels by name, so none are sent to it). Then ``ZETHUS_PICTURE_CORE`` decides, as the route table
-    does for the same stage (:func:`routing.picture_encode_stage`, the one rule): ``0`` keeps the staged-latent route, ``1`` takes the stage whatever it claims, and when it
-    says nothing the stage's own claim must reach the manifest's minimum. The ROUTE decided the rest (it took the picture natively), so this only says how the picture travels."""
+    does for the same stage (:func:`routing.picture_encode_stage`, the one rule): ``0`` keeps the pictures off the core, ``1`` takes the stage whatever it claims, and when it
+    says nothing the stage's own claim must reach the manifest's minimum. The ROUTE decided the rest (it took the picture through this very stage), so the two never differ."""
     if not family.startswith("ltx25"):
         return False
     if not (job.get("image_b64") or job.get("image_path") or job.get("image_end_b64") or job.get("image_end_path")):
@@ -6342,12 +6337,11 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     cold_child_ended = _CHILD_EXITED_AT.pop(job.get("job_id") or "", None) if decision.mode == "hybrid" else None
     cold_since = time.monotonic() if cold_child_ended is not None else None
 
-    # The first frame: when the core advertises the stage and the route kept the picture native, the worker's video VAE encoder stages the picture's latents
-    # (a child that loads the encoder and nothing else) and the core is sent them beside the picture. After the text stage, so the card is free when the
-    # child loads; before the core, so a picture that cannot be encoded ends the job here and not at the core.
+    # A picture the route takes goes to the core as prepared pixels (IPC 1.7, ltx.picture_encode): the gateway does the image work only (upright, RGB, resized as
+    # the engine resizes, normalised - Pillow and numpy) and the core's own video VAE encoder makes the latents. Nothing here encodes a picture: the worker's
+    # latent-child stage is gone, and the route takes a picture only on a core that advertises the stage. The core encodes every picture of a job or none, so
+    # both pictures of a job take this way. After the text stage, before the core, so a picture that cannot be prepared ends the job here and not at the core.
     if core_pictures_wanted(job, family, core_capabilities):
-        # IPC 1.7 (a core that advertises ltx.picture_encode, taken by its claim or by ZETHUS_PICTURE_CORE=1): the pictures go to the core as prepared pixels and the core's own
-        # video VAE encoder makes their latents, so no child is started and no latents are staged. The core encodes every picture of a job or none: both pictures take this way.
         if job.get("image_b64") or job.get("image_path"):
             first = first_frame_pixels_prestage(job, emit=emit)
             job = {**job, "first_frame_pixels_path": first["first_frame_pixels_path"]}
@@ -6356,17 +6350,12 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             last = last_frame_pixels_prestage(job, emit=emit)
             job = {**job, "end_frame_pixels_path": last["last_frame_pixels_path"]}
             staged = _with_last_frame_stage(staged, last)
-    else:
-        if first_frame_wanted(job, family, core_capabilities):
-            first = first_frame_prestage(job, emit=emit)
-            job = {**job, "first_frame_latent_path": first["first_frame_latent_path"]}
-            staged = _with_first_frame_stage(staged, first)
-        # The last frame, the same way (its own child, its own latents file, its own cache entry): the core guides the clip with it. The spec field is the one the H3
-        # route's end-frame latent travels in (`end_frame_latent`); an H3 family never gets here (last_frame_wanted is for the LTX 2.5 families).
-        if last_frame_wanted(job, family, core_capabilities):
-            last = last_frame_prestage(job, emit=emit)
-            job = {**job, "end_frame_latent_path": last["last_frame_latent_path"]}
-            staged = _with_last_frame_stage(staged, last)
+    elif family.startswith("ltx25") and any(job.get(key) for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
+        # an LTX 2.5 job that got past the route with a picture had it taken (a picture the route does not take ends the job at the route),
+        # and the route takes one only through the picture stage - the same rule core_pictures_wanted asks. So this cannot happen while
+        # the two agree; if they ever stop, the job ends here by name rather than reach the core with a picture nothing conditioned
+        raise HybridStagingRefused(f"{family}: the route took the job's picture, but the connected core's {CORE_PICTURE_CAPABILITY} stage is not taken; "
+                                   "nothing on this side encodes a picture")
     # Z-330: the resident block bank's budget follows the job's geometry (config owns the rule and the flat figure it falls back to)
     # Z-478: against the desktop's live share of the card at this job's start, for the families that have a demand curve (a reading is one PowerShell round trip)
     plan_started_at = time.monotonic()                       # Z-547: a stash older than this belongs to an earlier job

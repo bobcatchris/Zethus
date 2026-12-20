@@ -13,11 +13,11 @@ normalised; Pillow and numpy, no torch). This probe holds the contract that make
      are too, but for the half-size stage's last float32 bits, which depend on torch's build and thread count and are held to one bfloat16 step; the divide-by-127.5 versus
      multiply-by-the-reciprocal difference a card makes is counted (one level of 256), not hidden;
   D. the route decision on both Linux cells: the picture stage takes first and last frames when its claim reaches the minimum or the owner asks (ZETHUS_PICTURE_CORE=1), 0 keeps
-     them off it, the staged-latent stages are decided as they were, every other input the core refuses still goes to the worker with its reason;
+     them off it, every other input the core refuses is not taken, with its reason;
   E. who gets the pixels: an LTX 2.5 family's job with a picture, on a core that advertised the stage and is taken at the state or the word;
   F. the pre-stage: one file per picture under the job's directory, the receipt's facts, the clock folded into the job's one pre-stage breakdown, every refusal named;
   G. the dispatch through a mock core: the spec carries the pixels beside the pictures and no staged latent, no encoder child is started, the core is handed nothing for a picture the
-     preparation refuses; with the stage not taken, the staged-latent route runs exactly as it did;
+     preparation refuses; with the stage not taken the job ends at the dispatch (the staged-latent route is gone: nothing on this side encodes a picture);
   H. mutants: each guard removed turns a check red.
 
 Run:  python tools/ops/probe_core_pictures.py        (stdlib + numpy + Pillow; torch for the engine's legs C, skipped without it, as without the engine's dependencies)
@@ -400,18 +400,19 @@ def section_route() -> None:
             check(f"{tag}: ...and the decision's own record says the route holds the frames", decide(both, claimed, hardware=hardware).as_dict().get("first_frame") is True
                   and decide(both, claimed, hardware=hardware).as_dict().get("last_frame") is True)
             unclaimed = decide(both, carried, hardware=hardware)
-            check(f"{tag}: a core that carries the stage with no claim sends a picture to the worker, naming the way to take the stage",
+            check(f"{tag}: a core that carries the stage with no claim is not sent a picture, naming the way to take the stage",
                   unclaimed.mode == "legacy" and "ltx.picture_encode is build_verified, below the required e2e_verified" in unclaimed.reason.replace("the connected core's ", "")
                   and "ZETHUS_PICTURE_CORE=1" in unclaimed.reason, unclaimed.reason)
-            check(f"{tag}: a core that does not advertise it is told so in the reason the staged-latent stages always gave (no word about the picture stage)",
-                  "does not advertise ltx.first_frame" in decide(both, FAMILY_CAPS, hardware=hardware).reason and "ltx.picture_encode" not in decide(both, FAMILY_CAPS, hardware=hardware).reason)
+            check(f"{tag}: a core that does not advertise it is told so by name: the picture stage is the only one that takes a picture",
+                  "does not advertise ltx.picture_encode" in decide(both, FAMILY_CAPS, hardware=hardware).reason
+                  and decide(both, FAMILY_CAPS, hardware=hardware).mode == "legacy", decide(both, FAMILY_CAPS, hardware=hardware).reason)
             check(f"{tag}: a claim above the minimum is taken, one rung short is not",
                   decide(both, {**FAMILY_CAPS, STAGE: "production_enabled"}, hardware=hardware).mode == "hybrid"
                   and decide(both, {**FAMILY_CAPS, STAGE: "graph_verified"}, hardware=hardware).mode == "legacy"
                   and decide(both, {**FAMILY_CAPS, STAGE: ""}, hardware=hardware).mode == "legacy")
-            check(f"{tag}: the stage decides with no staged-latent stage advertised at all, and the staged-latent claims decide as they did when it is not taken",
+            check(f"{tag}: the stage decides with no staged-latent stage advertised at all, and the latent stages' claims alone take nothing",
                   decide(both, {**claimed, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "hybrid"
-                  and decide(both, {**carried, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "hybrid"
+                  and decide(both, {**carried, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "legacy"
                   and decide(both, {**carried, routing.FIRST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "legacy")
             for label, extra, word in (("a mask", {"mask_png": B64}, "mask"), ("a base image", {"base_image_url": "/outputs/x.png"}, "base image"), ("guide frames", {"guide_frames": [B64]}, "guide frames"),
                                        ("LoRAs", {"loras": [{"id": "a", "weight": 1}]}, "LoRAs"), ("a cfg of 3.5", {"cfg": 3.5}, "cfg")):
@@ -452,8 +453,8 @@ def section_route() -> None:
                 check(f"{tag}: ZETHUS_PICTURE_CORE={word!r} keeps the pictures off the stage, and the reason names the word",
                       off.mode == "legacy" and "ZETHUS_PICTURE_CORE=0" in off.reason, off.reason)
         with _Env(ZETHUS_PICTURE_CORE="0"):
-            check(f"{tag}: ...but a core whose staged-latent stages are claimed takes the pictures that way, as it did",
-                  decide(both, {**claimed, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "hybrid")
+            check(f"{tag}: ...and the latent stages' claims alone take nothing: with the picture stage off, no core is sent a picture",
+                  decide(both, {**claimed, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}, hardware=hardware).mode == "legacy")
         with _Env(ZETHUS_PICTURE_CORE="maybe"):
             check(f"{tag}: a word that is neither says nothing: the claim decides", routing.picture_encode_core_setting() is None
                   and decide(both, carried, hardware=hardware).mode == "legacy" and decide(both, claimed, hardware=hardware).mode == "hybrid")
@@ -463,12 +464,12 @@ def section_route() -> None:
     # the stage-specific words still come first
     with _Env(ZETHUS_PICTURE_CORE=None, ZETHUS_FIRST_FRAME_CORE="0"):
         off_first = decide({"image_b64": B64}, claimed)
-        check("ZETHUS_FIRST_FRAME_CORE=0 keeps a start picture on the worker even for a core that claims the picture stage",
+        check("ZETHUS_FIRST_FRAME_CORE=0 keeps a start picture off the core even for a core that claims the picture stage",
               off_first.mode == "legacy" and "ZETHUS_FIRST_FRAME_CORE=0" in off_first.reason, off_first.reason)
         check("...and a job with only an end picture is still taken by it", decide({"image_end_b64": B64}, claimed).mode == "hybrid")
     with _Env(ZETHUS_PICTURE_CORE=None, ZETHUS_LAST_FRAME_CORE="0"):
         off_last = decide({"image_end_b64": B64}, claimed)
-        check("ZETHUS_LAST_FRAME_CORE=0 keeps an end picture on the worker even for a core that claims the picture stage",
+        check("ZETHUS_LAST_FRAME_CORE=0 keeps an end picture off the core even for a core that claims the picture stage",
               off_last.mode == "legacy" and "ZETHUS_LAST_FRAME_CORE=0" in off_last.reason, off_last.reason)
         check("...and a job with only a start picture is still taken by it", decide({"image_b64": B64}, claimed).mode == "hybrid")
     # the stage's own decision, on its own
@@ -692,17 +693,18 @@ def section_dispatch() -> None:
         latent_caps = {**claimed, STAGE: "build_verified", routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}
         before = len(calls["latent"])
         result_l, route_l, _e, latent_specs = run(latent_caps, {**both_job, "job_id": "cp_d9"})
-        check("a core that claims the staged-latent stages and carries the picture stage with no claim: the staged-latent route runs exactly as it did (latents staged, no pixels)",
-              route_l["mode"] == "hybrid" and latent_specs and latent_specs[0].get("first_frame_latent") and latent_specs[0].get("end_frame_latent")
-              and "first_frame_pixels" not in latent_specs[0] and "end_frame_pixels" not in latent_specs[0] and len(calls["latent"]) == before + 2
-              and (result_l or {}).get("first_frame_stage", {}).get("source") is None, str(sorted(latent_specs[0])) if latent_specs else "no spec")
+        check("a core that claims the staged-latent stages and carries the picture stage with no claim: the latent stages' claims alone take nothing - the job "
+              "ends at the dispatch by the route's reason, and no latent is staged and no pixels sent",
+              result_l is None and ended[-1:] == [route_l["reason"]] and route_l["mode"] == "legacy" and not latent_specs
+              and len(calls["latent"]) == before, f"{route_l['reason'][:200]} specs={len(latent_specs)}")
         both_claimed = {**claimed, routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}
         before = len(calls["latent"])
         _r, _rt, _e, both_specs = run(both_claimed, {**both_job, "job_id": "cp_d10"})
         check("every stage claimed: the core's own picture stage wins, and nothing is staged as a latent", both_specs and both_specs[0].get("first_frame_pixels")
               and "first_frame_latent" not in both_specs[0] and len(calls["latent"]) == before)
-        _r, _rt, _e, forced_latent = run(both_claimed, {**both_job, "job_id": "cp_d11"}, ZETHUS_PICTURE_CORE="0")
-        check("ZETHUS_PICTURE_CORE=0 with every stage claimed: the staged-latent route", forced_latent and forced_latent[0].get("first_frame_latent") and "first_frame_pixels" not in forced_latent[0])
+        result_p, route_p, _e, off_specs = run(both_claimed, {**both_job, "job_id": "cp_d11"}, ZETHUS_PICTURE_CORE="0")
+        check("ZETHUS_PICTURE_CORE=0 with every stage claimed: no stage takes the pictures (the latent stages' claims alone take nothing), so the job ends at the dispatch",
+              result_p is None and ended[-1:] == [route_p["reason"]] and route_p["mode"] == "legacy" and not off_specs, route_p["reason"][:200])
 
         # a picture the preparation refuses ends the job here, by name, before the core is handed anything
         failure = ""

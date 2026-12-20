@@ -1338,6 +1338,13 @@ def check_cheap_cpu_probes():
         # route, an input the route does not take, 409, 503, a cancel and the recovery after it. CPU only, no checkpoint;
         # writes only under Temp in the stage's mode (a core whose pipes cannot open is a SKIP, and reads as one here).
         "probe_native_only_generate.py --no-receipt",
+        # handoff 2026-12-20, commit 1B (LTX): a requested, admitted first/last picture needs the core's own picture stage
+        # (ltx.picture_encode); ltx.first_frame / ltx.last_frame alone take nothing, because nothing on the gateway encodes a picture.
+        # The route on the Linux row that declares both pictures (first, last, both; a core with only the latent stages; a short claim;
+        # the owner's words; a LoRA; partial strength, cfg, mask, guide frames, a camera move, stored pictures, the flags the page is
+        # given) and on the Windows AMD row, the dispatch over a mock core (pixels, never a staged latent; a picture job on a core
+        # without the stage ends by name), tripwires on the worker's picture encoder, and source pins. CPU only, no checkpoint.
+        "probe_ltx_picture_stage.py --no-receipt",
     )
     failed = False
     for probe in probes:

@@ -45,7 +45,7 @@ DEFAULT_MINIMUM_QUALIFICATION = "e2e_verified"
 # output crosses as staged safetensors), the post-stage group runs AFTER the core returns
 # (the VAE decode + mux of the latents the core writes back). Every component a hybrid
 # entry names must belong to one of the two groups - a name outside both is a manifest
-# typo the worker would otherwise silently skip, so the route refuses it loudly.
+# typo the dispatch would otherwise silently skip, so the route refuses it loudly.
 HYBRID_PRESTAGE_COMPONENTS = ("text_encoder",)
 HYBRID_POSTSTAGE_COMPONENTS = ("video_vae", "audio_vae")
 
@@ -54,8 +54,8 @@ def stage2_tokens(width: int, height: int, frames: int, guides: int = 0) -> int:
     """The LTX 2.5 core's stage-2 token count for a clip (Z-251): one latent frame per 8 pixel frames
     plus the first, one latent cell per 32 pixels with each side rounded up to a multiple of 64
     (``ltx25_pipeline.cpp`` kTimeScale 8, kSpaceScale 32, round_up_64). 832x512 at 145 frames is 19 x 26 x 16 =
-    7,904 tokens; at 241 frames 12,896. A route entry that names ``max_stage2_tokens`` sends a bigger clip
-    to the Python worker, with the number in the reason.
+    7,904 tokens; at 241 frames 12,896. A route entry that names ``max_stage2_tokens`` makes a bigger clip
+    not runnable on the core, with the number in the reason.
 
     ``guides`` is the number of pictures the core appends to the video stream as guides (the last frame, ``ltx.last_frame``): each one adds
     one latent frame's tokens after the clip's own, in both stages, so the joint pass carries that many more. The first frame replaces a
@@ -70,8 +70,8 @@ def h3_tokens(width: int, height: int, frames: int, fps: float = 24.0) -> int:
     latents the transformer carries twice. The prompt's own tokens (30 for the frozen workload, up to a few hundred for a long one) are not known
     until the text pre-stage has run and are not in it. 832x480 at 175 frames is 52 x 15 x 26 + 2 x 297 = 20,874 (the core's staged ``packed_tokens``
     for that job is 20,904, the 30 being the prompt). The geometry is the staged tape's own (``h3_hybrid.latent_geometry``), so this count and the
-    tape the gateway stages cannot differ. A route entry that names ``max_h3_tokens`` sends a bigger clip to the Python worker, with the number in
-    the reason."""
+    tape the gateway stages cannot differ. A route entry that names ``max_h3_tokens`` makes a bigger clip not runnable on the core, with the
+    number in the reason."""
     from ..h3_hybrid import latent_geometry
     geometry = latent_geometry(int(frames), int(height), int(width), fps)
     return (geometry["latent_t"] * -(-geometry["latent_h"] // 2) * -(-geometry["latent_w"] // 2)
@@ -85,9 +85,9 @@ def h3_tokens(width: int, height: int, frames: int, fps: float = 24.0) -> int:
 # activations need is what the clip needs, and a 12 or 8 GB part has a smaller cap than the 16 GB board the ceiling was measured on
 # (``config.vram_cap_for``: 2 GB left to the desktop, never above 85 % of what is installed). A clip inside the ceiling can therefore be
 # more than a smaller card holds, and the core would meet that as an out-of-memory error in the middle of the job. An entry that carries a
-# ``memory_model`` says what the core's own peak counters read at the token counts it was measured at, and ``route_for`` sends a clip whose
-# expected peak is over THIS card's cap to the Python worker (which streams its weights), with both numbers in the reason, before anything
-# runs. A call that names no shape, or hardware that names no cap, is granted as before.
+# ``memory_model`` says what the core's own peak counters read at the token counts it was measured at, and ``route_for`` makes a clip whose
+# expected peak is over THIS card's cap not runnable, with both numbers in the reason, before anything runs. A call that names no shape, or
+# hardware that names no cap, is granted as before.
 def live_budget_mb(hardware: dict | None) -> float | None:
     """What the card has free for the core's run, in MB, when the caller read the card (``engine_bridge.with_live_card`` lays the reading on
     the hardware block as ``vram_budget_mb``: the free memory, which has what the desktop holds out of it, plus what the core already holds, less the
@@ -208,7 +208,7 @@ def core_peak_mb(model: dict, tokens: int, adapters: bool = False, own_only: boo
 # validate_two_stage_job and validate_h3_job): a job the gateway sent native with a first frame died as a
 # JobRejected, on the default distilled route, after the text pre-stage had been paid. A route entry therefore
 # declares what the native route takes (``accepts``: its ``kind`` and, for the two-stage kind, whether the family
-# applies adapters) and ``route_for`` sends a job carrying anything else to the Python worker WITH the reason,
+# applies adapters) and ``route_for`` makes a job carrying anything else not runnable WITH the reason,
 # naming the first input the core would refuse (in the core's own order). A job the route does accept is untouched:
 # a native route still never silently downgrades.
 #
@@ -307,24 +307,21 @@ def job_inputs(job: dict | None) -> dict | None:
     }
 
 
-# A core that holds the first frame of an LTX clip at a picture the gateway's encoder staged says so in its handshake
-# (``ltx.first_frame``, claimed at its own state the way ``text.gemma4`` is). A route entry that declares ``"first_frame": true`` in its
-# ``accepts`` takes a job's first frame (``image_start``) when the connected core advertises it at the manifest's minimum state, or
-# whatever state it claims when the owner asks for it by name (``ZETHUS_FIRST_FRAME_CORE=1``): a judged stage is the default, an unjudged
-# one stays opt-in, as the core's own Gemma 4 text stage does (``engine_bridge.core_text_wanted``). A mask, a base image
-# and guide frames are still not defined, so a job that carries one runs on the worker with the reason.
+# The core holds an LTX clip's first frame at a picture (``ltx.first_frame``) and its last frame at one (``ltx.last_frame``: the core does not
+# replace a frame of the clip with it but appends it to the video stream as a guide, one more latent frame of tokens, after the clip's own,
+# in both stages). A route entry that declares ``"first_frame": true`` / ``"last_frame": true`` in its ``accepts`` takes a job's picture
+# (``image_start`` / ``image_end``) through the core's own picture encode only (``ltx.picture_encode`` below): nothing on the gateway encodes a
+# picture, so the two names only say which picture a stage is for. On their own they mean the core consumes a latent something else encoded,
+# and no such latent is made any more. The owner's word for a picture (``ZETHUS_FIRST_FRAME_CORE``, ``ZETHUS_LAST_FRAME_CORE``) can still keep
+# it off the core (``0``); it cannot take it (``1`` names a stage that no longer runs here). A mask, a base image and guide frames are still
+# not defined, so a job that carries one is not runnable, with the reason.
 FIRST_FRAME_CAPABILITY = "ltx.first_frame"
-# The last frame is a stage of its own (``ltx.last_frame``), judged and claimed apart from the first: the core does not replace a frame of the clip with
-# it but appends it to the video stream as a guide (one more latent frame of tokens, after the clip's own, in both stages). A route entry that declares
-# ``"last_frame": true`` takes a job's last frame (``image_end``) on the same terms as the first frame above, with ``ZETHUS_LAST_FRAME_CORE`` as the
-# owner's word and the same default: a judged stage is taken, an unjudged one stays opt-in.
 LAST_FRAME_CAPABILITY = "ltx.last_frame"
-# IPC 1.7: the core can also encode the pictures itself (``ltx.picture_encode``): the gateway sends the pictures as prepared pixels
-# (``picture_pixels.py``, image work and no model) and the core runs the video VAE encoder on them, so no encoder child is started and no
-# latents are staged. It is one stage for both pictures of a job (the core encodes every picture of a job or none), claimed at its own state.
-# A route entry that takes first and last frames takes them through this stage too when the core's state reaches the manifest's minimum
-# or the owner asks for it by name (``ZETHUS_PICTURE_CORE=1``): a judged stage is the default, an unjudged one stays opt-in, as for the
-# staged-latent stages above. When it is taken the pictures travel as pixels; when it is not, they travel as they did.
+# IPC 1.7: the core encodes the pictures itself (``ltx.picture_encode``): the gateway sends them as prepared pixels (``picture_pixels.py``,
+# image work and no model) and the core runs the video VAE encoder on them. It is one stage for both pictures of a job (the core encodes
+# every picture of a job or none), claimed at its own state. A route entry's first and last frames are taken through it when the core's
+# state reaches the manifest's minimum or the owner asks for it by name (``ZETHUS_PICTURE_CORE=1``): a judged stage is the default, an
+# unjudged one stays opt-in.
 PICTURE_ENCODE_CAPABILITY = "ltx.picture_encode"
 
 
@@ -360,13 +357,13 @@ def picture_encode_stage(core_capabilities: dict | None, minimum: str | None = N
 
     Needs all of: ``ZETHUS_PICTURE_CORE`` is not ``0``; the connected core advertises ``ltx.picture_encode``; and the state it advertises reaches ``minimum`` (the manifest's
     own when none is given) unless the owner asked for the stage by name (``ZETHUS_PICTURE_CORE=1``). A core that does not advertise the stage says nothing here (the reason
-    is empty), so the staged-latent stages' own reasons stand as they always read. Whether a route entry takes a picture at all is :func:`first_frame_stage`'s and
-    :func:`last_frame_stage`'s to say; they ask this when their own stage is not the one taken."""
+    is empty): :func:`_picture_stage` names the stage then. Whether a route entry takes a picture at all is :func:`first_frame_stage`'s and
+    :func:`last_frame_stage`'s to say, and this is the only stage they take it through."""
     state = (core_capabilities or {}).get(PICTURE_ENCODE_CAPABILITY)
     if not state:
         return False, ""
     if picture_encode_core_setting() == "off":
-        return False, "ZETHUS_PICTURE_CORE=0 keeps the pictures' encode on the worker"
+        return False, "ZETHUS_PICTURE_CORE=0 keeps the pictures' encode off the core"
     if picture_encode_core_setting() == "on":
         return True, ""
     if minimum is None:
@@ -379,44 +376,39 @@ def picture_encode_stage(core_capabilities: dict | None, minimum: str | None = N
 
 def _picture_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None, *, flag: str, capability: str,
                    setting: str | None, variable: str, plural: str) -> tuple[bool, str]:
-    """The decision both picture stages share: ``(taken, why not)`` for the stage a route entry declares as ``accepts.<flag>``. The stage is taken through the core's staged-latent
-    stage (``capability``) or through its own picture encode (``ltx.picture_encode``, :func:`picture_encode_stage`): either one holds the picture, and the dispatch sends it the
-    way the one that is taken takes it. The owner's word for this picture's stage (``variable``) comes first: ``0`` keeps the picture on the worker whichever core it meets."""
+    """The decision both picture stages share: ``(taken, why not)`` for the stage a route entry declares as ``accepts.<flag>``.
+
+    A picture is taken through the core's own picture encode only (:func:`picture_encode_stage`, ``ltx.picture_encode``): the gateway sends it as prepared pixels and the
+    core's video VAE encoder makes its latents. ``capability`` (``ltx.first_frame`` / ``ltx.last_frame``) names the stage for the record; on its own it only says the core
+    consumes a latent something else encoded, and nothing on the gateway encodes a picture. The owner's word for this picture (``variable``) can still keep it off the core
+    (``0``); it cannot take it (``1`` named a stage that no longer runs here)."""
     if not ((entry or {}).get("accepts") or {}).get(flag):
         return False, ""
     if setting == "off":
-        return False, f"{variable}=0 keeps {plural} on the worker"
+        return False, f"{variable}=0 keeps {plural} off the core's picture stage"
     pixels, pixels_why = picture_encode_stage(core_capabilities, minimum)
     if pixels:
         return True, ""
-    also = f"; {pixels_why}" if pixels_why else ""
-    state = (core_capabilities or {}).get(capability)
-    if not state:
-        return False, f"the connected core does not advertise {capability}{also}"
-    if setting == "on":
-        return True, ""
-    if minimum is None:
-        minimum = load_manifest().get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
-    if _rank(state) >= 0 and _rank(state) >= _rank(minimum):
-        return True, ""
-    return False, (f"the connected core's {capability} is {state}, below the required {minimum}; "
-                   f"{variable}=1 takes it anyway{also}")
+    if pixels_why:
+        return False, pixels_why
+    return False, (f"the connected core does not advertise {PICTURE_ENCODE_CAPABILITY}, the only stage that takes a picture "
+                   f"({capability} alone consumes a latent nothing here encodes)")
 
 
 def first_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
-    """``(taken, why not)``: whether this route takes a job's first frame through the core's staged-latent stage, and when it does not,
+    """``(taken, why not)``: whether this route takes a job's first frame through the core's own picture stage, and when it does not,
     the sentence that says why (empty when the entry never declared the stage, so the refusal reads as it always did).
 
     Needs all of: the entry declares ``accepts.first_frame``; ``ZETHUS_FIRST_FRAME_CORE`` is not ``0``; the connected core advertises
-    ``ltx.first_frame``; and the state it advertises reaches ``minimum`` (the manifest's own when none is given) unless the owner asked for
-    the stage by name (``ZETHUS_FIRST_FRAME_CORE=1``)."""
+    ``ltx.picture_encode``; and the state it advertises reaches ``minimum`` (the manifest's own when none is given) unless the owner asked
+    for the stage by name (``ZETHUS_PICTURE_CORE=1``). ``ltx.first_frame`` alone does not take it: see :func:`_picture_stage`."""
     return _picture_stage(entry, core_capabilities, minimum, flag="first_frame", capability=FIRST_FRAME_CAPABILITY,
                           setting=first_frame_core_setting(), variable="ZETHUS_FIRST_FRAME_CORE", plural="first frames")
 
 
 def last_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum: str | None = None) -> tuple[bool, str]:
-    """``(taken, why not)``: whether this route takes a job's last frame through the core's staged-latent stage, on the terms of
-    :func:`first_frame_stage` with the entry's ``accepts.last_frame``, the core's ``ltx.last_frame`` and the owner's ``ZETHUS_LAST_FRAME_CORE``."""
+    """``(taken, why not)``: whether this route takes a job's last frame through the core's own picture stage, on the terms of
+    :func:`first_frame_stage` with the entry's ``accepts.last_frame`` and the owner's ``ZETHUS_LAST_FRAME_CORE``."""
     return _picture_stage(entry, core_capabilities, minimum, flag="last_frame", capability=LAST_FRAME_CAPABILITY,
                           setting=last_frame_core_setting(), variable="ZETHUS_LAST_FRAME_CORE", plural="last frames")
 
@@ -424,13 +416,13 @@ def last_frame_stage(entry: dict | None, core_capabilities: dict | None, minimum
 def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_frame: bool = False) -> tuple[str, str, str] | None:
     """(input, what it carries, what the core says) for the first input this route entry does not take, or None.
 
-    An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one runs on the worker.
-    ``first_frame`` is :func:`first_frame_stage`'s answer: the route takes ``image_start`` through the core's staged-latent stage, and (as the core
+    An entry with no ``accepts`` declaration takes none of the inputs: a job that carries one is not runnable.
+    ``first_frame`` is :func:`first_frame_stage`'s answer: the route takes ``image_start`` through the core's picture stage, and (as the core
     does) a partial ``denoising_strength`` is then the strength the picture is held at, not a start from an input clip. ``last_frame`` is
     :func:`last_frame_stage`'s, for ``image_end``, and the partial strength is then also the strength the guide is held at."""
     accepts = entry.get("accepts") or {}
     # Z-668 / Z-831: reference pictures (image_refs) are accepted by FastH3 Omni routes declaring accepts.image_refs.
-    # When not accepted by the route, refuse so the job runs on worker instead.
+    # When not accepted by the route, refuse so the job is not runnable instead.
     # dit2d takes them too: on the Krea families they are the conditioning pictures
     # (edit/style/pose) the core encodes itself and prepends as tokens.
     if inputs.get("image_refs") and not accepts.get("image_refs") and accepts.get("kind") != "dit2d":
@@ -461,7 +453,7 @@ def _refused_input(entry: dict, inputs: dict, first_frame: bool = False, last_fr
             continue
         if name == "loras" and adapters:
             if inputs.get("loras") and (held_first_frame or held_last_frame):
-                # each is proven alone: a LoRA with a held picture is not part of any receipt of this route, so it goes where it works (the worker)
+                # each is proven alone: a LoRA with a held picture is not part of any receipt of this route, so the job is not runnable
                 return name, INPUT_LABELS[name], "a LoRA together with a first or last picture is not defined by this route (each is qualified alone)"
             continue
         # M1-060: H3 families accept camera motion when folded into prompt text prior to text encoding
@@ -590,9 +582,9 @@ class RouteDecision:
     manifest_name: str = ""
     manifest_sha256: str = ""
     forced: bool = False          # ZETHUS_FORCE_ROUTE decided this, not the manifest
-    # a hybrid grant carries the route's own component split (Z-129/Cursor 17:50):
-    # the single source of truth for what stays on the Python worker, consumed by
-    # the dispatch's pre-stage and post-stage hooks
+    # a hybrid grant carries the route entry's own component split (Z-129/Cursor 17:50):
+    # the entry's declaration of which stages a hybrid row names; the dispatch is
+    # what decides, per job, which of them the connected core takes itself
     hybrid_components: tuple[str, ...] = ()
     # the core holds this family's first frame itself on this route (first_frame_stage): a request's start picture does not move the job to the worker. The
     # page reads it to say so; it is published only when true, so a route that does not take the stage reads exactly as it always did.
