@@ -171,6 +171,7 @@ add_library(zethus_ipc STATIC
     src/ipc_adapters.cpp
     src/ipc_engine.cpp
     src/ipc_trace.cpp
+    src/ipc/dit2d_receipt.cpp
     src/os_gpu_memory.cpp
     src/ipc_server.cpp)
 # The transport is the one platform-specific part: named pipes on Windows, unix-domain sockets on POSIX (Linux, macOS),

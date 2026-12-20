@@ -33,6 +33,7 @@
 #include "ipc_rig.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_vsa.hpp"
+#include "zethus/core/ipc/dit2d_receipt.hpp"
 #include "zethus/media/image.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zt_test.hpp"
@@ -4325,4 +4326,82 @@ ZT_TEST(ipc_engine, ltx25_core_text_receipt_selects_encoded_text_and_tolerates_n
   ZT_REQUIRE_OK(parsed_null);
   ZT_CHECK_EQ(zt::rig::string_at(*parsed_null, {"source"}), std::string("core_gemma4"));
   ZT_CHECK(zt::rig::at_path(*parsed_null, {"hidden_states"}) == nullptr);
+}
+
+// The dit2d result's provenance comes from the pipeline's own stage record: a stage that ran says where, a stage the job
+// did not need says "unused", and only a stage that ran in the core publishes kernels. The controls run both ways - text
+// states the gateway supplied are never stamped native, and a record with nothing that ran publishes no route at all,
+// so an audit that requires the provenance fails by name instead of passing on a stamp.
+ZT_TEST(ipc_engine, dit2d_receipt_names_each_stage_from_the_pipeline_record) {
+  using StageRoute = core::dit2d::PipelineOutcome::StageRoute;
+  const auto stage = [](const char* component, const char* phase, const char* route, std::vector<std::string> kernels) {
+    StageRoute entry;
+    entry.component = component;
+    entry.phase = phase;
+    entry.route = route;
+    entry.kernels = std::move(kernels);
+    entry.seconds = 0.25;
+    entry.uploads = 3;
+    entry.upload_bytes = 4096;
+    entry.downloads = 1;
+    entry.download_bytes = 64;
+    entry.gemms = 7;
+    entry.ops = 11;
+    return entry;
+  };
+  const auto write = [](const core::dit2d::PipelineOutcome& outcome) {
+    json::Writer w(false);
+    w.begin_object();
+    w.key("result").begin_object();
+    const std::string_view mode = write_dit2d_stage_receipt(w, outcome);
+    w.end_object();
+    w.end_object();
+    return std::pair<std::string, std::string_view>{w.str(), mode};
+  };
+
+  // Positive control: every kind of entry in one record.
+  core::dit2d::PipelineOutcome outcome;
+  outcome.duration_ms = 1500.0;
+  outcome.stages = {stage("vision_encoder", "vision_encode", "unused", {}),
+                    stage("text_encoder", "text_encode", "native", {"mock.op.row_norm", "mock.gemm"}),
+                    // an unused stage that was handed kernels anyway: they must not reach the receipt
+                    stage("vae_encoder", "vae_encode", "unused", {"must.not.publish"}),
+                    stage("transformer", "denoise", "native", {"mock.gemm", "mock.op.flash_attn"}),
+                    stage("vae_decoder", "vae_decode", "native", {"mock.op.conv"}),
+                    stage("export", "export", "host", {})};
+  const auto [text, mode] = write(outcome);
+  ZT_CHECK_EQ(mode, std::string_view("native"));
+  ZT_CHECK(text.find(R"("execution_mode":"native")") != std::string::npos);
+  ZT_CHECK(text.find(R"("component_routes":{"vision_encoder":"unused","text_encoder":"native","vae_encoder":"unused","transformer":"native","vae_decoder":"native","export":"host"})")
+           != std::string::npos);
+  ZT_CHECK(text.find(R"("kernel_ids":["mock.op.row_norm","mock.gemm","mock.op.flash_attn","mock.op.conv"])") != std::string::npos);
+  ZT_CHECK(text.find(R"("stage_kernels":{"vision_encoder":[],"text_encoder":["mock.op.row_norm","mock.gemm"],"vae_encoder":[],)" R"("transformer":["mock.gemm","mock.op.flash_attn"],"vae_decoder":["mock.op.conv"],"export":[]})")
+           != std::string::npos);
+  ZT_CHECK(text.find("must.not.publish") == std::string::npos);
+  ZT_CHECK(text.find(R"("phases":["text_encode","denoise","vae_decode","export"])") != std::string::npos);
+  ZT_CHECK(text.find(R"("phase_ms":{"text_encode":250,"denoise":250,"vae_decode":250,"export":250,"end_to_end":1500})") != std::string::npos);
+  ZT_CHECK(text.find(R"("stage_work":{"text_encoder":{"ms":250,"uploads":3,"upload_bytes":4096,"downloads":1,"download_bytes":64,"gemms":7,"ops":11},)") != std::string::npos);
+  ZT_CHECK(text.find(R"("vae_encoder":{"ms")") == std::string::npos);  // an unused stage has no work to report
+
+  // Negative control: text states the gateway supplied make the job "staged", and the text stage is never stamped native.
+  core::dit2d::PipelineOutcome staged;
+  staged.stages = {stage("text_encoder", "text_encode", "staged", {"must.not.publish"}),
+                   stage("transformer", "denoise", "native", {"mock.gemm"})};
+  const auto [staged_text, staged_mode] = write(staged);
+  ZT_CHECK_EQ(staged_mode, std::string_view("staged"));
+  ZT_CHECK(staged_text.find(R"("execution_mode":"staged")") != std::string::npos);
+  ZT_CHECK(staged_text.find(R"("text_encoder":"staged")") != std::string::npos);
+  ZT_CHECK(staged_text.find("must.not.publish") == std::string::npos);
+
+  // Negative controls: a record with nothing that ran is "unrecorded" and carries no route and no kernel id.
+  core::dit2d::PipelineOutcome empty;
+  const auto [empty_text, empty_mode] = write(empty);
+  ZT_CHECK_EQ(empty_mode, std::string_view("unrecorded"));
+  ZT_CHECK(empty_text.find(R"("execution_mode":"unrecorded")") != std::string::npos);
+  ZT_CHECK(empty_text.find("component_routes") == std::string::npos);
+  ZT_CHECK(empty_text.find("kernel_ids") == std::string::npos);
+  core::dit2d::PipelineOutcome only_unused;
+  only_unused.stages = {stage("vision_encoder", "vision_encode", "unused", {}), stage("vae_encoder", "vae_encode", "unused", {})};
+  ZT_CHECK_EQ(write(only_unused).second, std::string_view("unrecorded"));
+  ZT_CHECK(write(only_unused).first.find("component_routes") == std::string::npos);
 }

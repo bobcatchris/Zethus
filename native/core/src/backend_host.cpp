@@ -177,6 +177,64 @@ double profile_seconds_since(ProfileClock::time_point from) {
   return std::chrono::duration<double>(ProfileClock::now() - from).count();
 }
 
+// ---------------------------------------------------------------------------------------------- the op ledger (what ran)
+
+// One relaxed counter per kind of work, bumped where the submit succeeds and read only by op_use_take. The counters are
+// only touched by the thread that drives a job's context, so relaxed order is enough: a reader takes them between stages,
+// never while a stage is still submitting.
+struct OpLedger {
+  std::atomic<bool> armed{false};
+  std::atomic<std::uint64_t> gemm{0};
+  std::atomic<std::uint64_t> upload_calls{0}, upload_bytes{0};
+  std::atomic<std::uint64_t> upload_async_calls{0}, upload_async_bytes{0};
+  std::atomic<std::uint64_t> download_calls{0}, download_bytes{0};
+  std::atomic<std::uint64_t> weight_decode{0};
+  std::atomic<std::uint64_t> ops[64]{};
+};
+
+OpLedger& op_ledger() {
+  static OpLedger ledger;
+  return ledger;
+}
+
+void count(std::atomic<std::uint64_t>& slot, std::uint64_t n = 1) noexcept {
+  slot.fetch_add(n, std::memory_order_relaxed);
+}
+
+bool ledger_armed() noexcept {
+  return op_ledger().armed.load(std::memory_order_relaxed);
+}
+
+void note_gemm() noexcept {
+  if (ledger_armed()) count(op_ledger().gemm);
+}
+
+void note_op(unsigned kind) noexcept {
+  if (ledger_armed() && kind < 64) count(op_ledger().ops[kind]);
+}
+
+void note_upload(std::uint64_t bytes, bool asynchronous) noexcept {
+  if (!ledger_armed()) return;
+  OpLedger& ledger = op_ledger();
+  if (asynchronous) {
+    count(ledger.upload_async_calls);
+    count(ledger.upload_async_bytes, bytes);
+  } else {
+    count(ledger.upload_calls);
+    count(ledger.upload_bytes, bytes);
+  }
+}
+
+void note_download(std::uint64_t bytes) noexcept {
+  if (!ledger_armed()) return;
+  count(op_ledger().download_calls);
+  count(op_ledger().download_bytes, bytes);
+}
+
+void note_weight_decode() noexcept {
+  if (ledger_armed()) count(op_ledger().weight_decode);
+}
+
 // ---------------------------------------------------------------------------------------------- the step trace (a diagnostic)
 
 class StepTrace {
@@ -231,19 +289,24 @@ StepTrace& step_trace() {
   return trace;
 }
 
+// The operation kinds' names, in the ABI's order. One table for the op profile's labels and for the ledger's kernel ids
+// (op_kind_name), so a receipt spells a kind exactly as the diagnostic that timed it does.
+const char* const kOpKindNames[] = {"invalid",        "row_norm",         "bias_add",       "gelu_tanh",     "softmax_rows",
+                                    "heads_split",    "heads_merge",      "gated_residual", "add",           "depth_to_space",
+                                    "conv",           "conv_transpose",   "snake",          "clamp",         "mul",
+                                    "sqrt",           "log",              "flash_attn",     "veda_sparse",   "scatter_gated",
+                                    "gather_tiles",   "scatter_tiles",    "trip_pool",      "tile_scores",   "dequant_int8",
+                                    "rotate_quant",   "dequant_acc",      "head_rope",      "swiglu_acc",    "vsa_select",
+                                    "convert_rows",   "dequant_q6_k",     "dequant_nvfp4",  "quant_nvfp4",   "gemm_nvfp4",
+                                    "dequant_w4a8",   "div_rows",         "finite_rows",    "q4_k_gemv",     "q6_k_gemv",
+                                    "q4_k_gemm",      "q6_k_gemm",        "silu_mul",       "gdn_conv",      "gdn_heads",
+                                    "attn_prep",      "attn_core",        "f32_gemm",       "q4_gemv_sp",    "q6_gemv_sp"};
+constexpr std::size_t kOpKindCount = sizeof kOpKindNames / sizeof *kOpKindNames;
+
 std::string op_label(const zethus_op_desc& d) {
-  static const char* const names[] = {"invalid",        "row_norm",         "bias_add",       "gelu_tanh",     "softmax_rows",
-                                      "heads_split",    "heads_merge",      "gated_residual", "add",           "depth_to_space",
-                                      "conv",           "conv_transpose",   "snake",          "clamp",         "mul",
-                                      "sqrt",           "log",              "flash_attn",     "veda_sparse",   "scatter_gated",
-                                      "gather_tiles",   "scatter_tiles",    "trip_pool",      "tile_scores",   "dequant_int8",
-                                      "rotate_quant",   "dequant_acc",      "head_rope",      "swiglu_acc",    "vsa_select",
-                                      "convert_rows",    "dequant_q6_k",    "dequant_nvfp4",  "quant_nvfp4",   "gemm_nvfp4",
-                                      "dequant_w4a8",   "div_rows",        "finite_rows",    "q4_k_gemv",     "q6_k_gemv",
-                                      "q4_k_gemm",      "q6_k_gemm",       "silu_mul",       "gdn_conv",      "gdn_heads",
-                                      "attn_prep",      "attn_core",       "f32_gemm",      "q4_gemv_sp",   "q6_gemv_sp"};
+  static_assert(kOpKindCount <= 64, "OpUse::ops holds one counter per ABI operation kind");
   const std::size_t kind = static_cast<std::size_t>(d.kind);
-  const char* name = kind < sizeof names / sizeof *names ? names[kind] : "op?";
+  const char* name = kind < kOpKindCount ? kOpKindNames[kind] : "op?";
   std::string label = strf("op %s dtype=%d aux=%d rows=%lld cols=%lld heads=%lld hd=%lld", name, static_cast<int>(d.dtype),
                            static_cast<int>(d.aux_dtype), static_cast<long long>(d.rows), static_cast<long long>(d.cols),
                            static_cast<long long>(d.heads), static_cast<long long>(d.head_dim));
@@ -601,6 +664,7 @@ Status Context::upload(const Buffer& dst, std::uint64_t dst_offset_bytes, std::s
   Status status = call_abi("buffer_upload", [&](zethus_error* err) {
     return api().buffer_upload(raw(), dst.raw(), dst.base_offset() + dst_offset_bytes, data.data(), data.size(), err);
   });
+  if (status.ok()) note_upload(data.size(), false);
   if (profile.on() && status.ok()) {
     status = synchronize();
     profile.add("upload", profile_seconds_since(begun), data.size());
@@ -627,6 +691,7 @@ Status Context::upload_async(const Buffer& dst, std::uint64_t dst_offset_bytes, 
   Status status = call_abi("buffer_upload_async", [&](zethus_error* err) {
     return api().buffer_upload_async(raw(), dst.raw(), dst.base_offset() + dst_offset_bytes, data.data(), data.size(), after_mark, err);
   });
+  if (status.ok()) note_upload(data.size(), true);
   if (profile.on() && status.ok()) {
     status = synchronize();
     profile.add("upload", profile_seconds_since(begun), data.size());
@@ -665,6 +730,7 @@ Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std:
   Status status = call_abi("buffer_download", [&](zethus_error* err) {
     return api().buffer_download(raw(), src.raw(), src.base_offset() + src_offset_bytes, out.data(), out.size(), err);
   });
+  if (status.ok()) note_download(out.size());
   if (profile.on() && status.ok()) profile.add("download", profile_seconds_since(begun), out.size());
   return status;
 }
@@ -686,6 +752,7 @@ Result<GemmRunReport> Context::gemm(const zethus_gemm_desc& desc, const BufferRe
       !s.ok()) {
     return std::move(s).take_error();
   }
+  note_gemm();
   GemmRunReport out;
   out.implementation_index = report.implementation_index;
   out.implementation = field_text(report.implementation);
@@ -716,6 +783,7 @@ Status Context::op(const zethus_op_desc& desc, std::span<const BufferRef> buffer
   Status status = call_abi("op_run", [&](zethus_error* err) {
     return api().op_run(raw(), &desc, refs, static_cast<std::uint32_t>(buffers.size()), err);
   });
+  if (status.ok()) note_op(static_cast<unsigned>(desc.kind));
   if (profile.on() && status.ok()) {
     status = synchronize();
     profile.add(op_label(desc), profile_seconds_since(begun), 0);
@@ -742,6 +810,7 @@ Status Context::w4a8_decode(const BufferRef& packed, const BufferRef& scales, co
   Status status = call_abi("w4a8_decode", [&](zethus_error* err) {
     return state_->plugin->w4a8_decode(raw(), &r_packed, &r_scales, &r_book, &r_out, out_features, in_features, err);
   });
+  if (status.ok()) note_weight_decode();
   if (profile.on() && status.ok()) {
     status = synchronize();
     profile.add(strf("op dequant_w4a8 rows=%u cols=%u", static_cast<unsigned>(out_features), static_cast<unsigned>(in_features)),
@@ -768,8 +837,9 @@ Status Context::nvfp4_decode(const BufferRef& packed, const BufferRef& scales, f
   const ProfileClock::time_point begun = profile.on() ? ProfileClock::now() : ProfileClock::time_point{};
   Status status = call_abi("nvfp4_decode", [&](zethus_error* err) {
     return state_->plugin->nvfp4_decode(raw(), &r_packed, &r_scales, tensor_scale, &r_out, out_features, in_features,
-                                        static_cast<zethus_dtype>(output_dtype), err);
+                                                static_cast<zethus_dtype>(output_dtype), err);
   });
+  if (status.ok()) note_weight_decode();
   if (profile.on() && status.ok()) {
     status = synchronize();
     profile.add(strf("op dequant_nvfp4 rows=%u cols=%u", static_cast<unsigned>(out_features), static_cast<unsigned>(in_features)),
@@ -901,6 +971,59 @@ void op_profile_flush() {
 }
 void op_profile_add(const std::string& key, double seconds, std::uint64_t bytes) {
   if (op_profile().on()) op_profile().add(key, seconds, bytes);
+}
+
+void OpUse::add(const OpUse& other) noexcept {
+  gemm += other.gemm;
+  upload_calls += other.upload_calls;
+  upload_bytes += other.upload_bytes;
+  upload_async_calls += other.upload_async_calls;
+  upload_async_bytes += other.upload_async_bytes;
+  download_calls += other.download_calls;
+  download_bytes += other.download_bytes;
+  weight_decode_calls += other.weight_decode_calls;
+  for (std::size_t i = 0; i < ops.size(); ++i) ops[i] += other.ops[i];
+}
+
+const char* op_kind_name(unsigned kind) noexcept {
+  return kind < kOpKindCount ? kOpKindNames[kind] : "op?";
+}
+
+void op_use_arm(bool armed) noexcept {
+  if (!armed) {
+    op_ledger().armed.store(false, std::memory_order_relaxed);
+    return;
+  }
+  // What ran before this caller armed the ledger is not this caller's to report.
+  OpLedger& ledger = op_ledger();
+  constexpr auto relaxed = std::memory_order_relaxed;
+  (void)ledger.gemm.exchange(0, relaxed);
+  (void)ledger.upload_calls.exchange(0, relaxed);
+  (void)ledger.upload_bytes.exchange(0, relaxed);
+  (void)ledger.upload_async_calls.exchange(0, relaxed);
+  (void)ledger.upload_async_bytes.exchange(0, relaxed);
+  (void)ledger.download_calls.exchange(0, relaxed);
+  (void)ledger.download_bytes.exchange(0, relaxed);
+  (void)ledger.weight_decode.exchange(0, relaxed);
+  for (auto& slot : ledger.ops) (void)slot.exchange(0, relaxed);
+  ledger.armed.store(true, relaxed);
+}
+
+OpUse op_use_take() noexcept {
+  OpUse out;
+  OpLedger& ledger = op_ledger();
+  if (!ledger_armed()) return out;  // nobody is recording: nothing is read and nothing is zeroed
+  constexpr auto relaxed = std::memory_order_relaxed;
+  out.gemm = ledger.gemm.exchange(0, relaxed);
+  out.upload_calls = ledger.upload_calls.exchange(0, relaxed);
+  out.upload_bytes = ledger.upload_bytes.exchange(0, relaxed);
+  out.upload_async_calls = ledger.upload_async_calls.exchange(0, relaxed);
+  out.upload_async_bytes = ledger.upload_async_bytes.exchange(0, relaxed);
+  out.download_calls = ledger.download_calls.exchange(0, relaxed);
+  out.download_bytes = ledger.download_bytes.exchange(0, relaxed);
+  out.weight_decode_calls = ledger.weight_decode.exchange(0, relaxed);
+  for (std::size_t i = 0; i < out.ops.size(); ++i) out.ops[i] = ledger.ops[i].exchange(0, relaxed);
+  return out;
 }
 
 bool trace_enabled() noexcept { return step_trace().on(); }

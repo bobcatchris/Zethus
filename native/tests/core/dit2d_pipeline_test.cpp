@@ -495,3 +495,91 @@ ZT_TEST(dit2d_pipeline, the_model_cache_serves_the_next_job_of_the_same_model) {
   ZT_REQUIRE_OK(fifth);
   ZT_CHECK(!fifth->model_cache_hit);
 }
+
+// The outcome's stage record is what the receipt is written from: each stage says where it ran, from what the stage's own
+// calls submitted to the host layer. The text-to-image job had no VAE encode and no vision tower, so both say "unused" and
+// publish no kernel and no transfer; the img2img job's VAE encode ran, so the same entry says "native" and names the
+// kernels it used. Text states the caller supplied are "staged", never stamped native, while the stages the core ran
+// itself are "native" with their kernels. The export is host work: the card has been given back.
+ZT_TEST(dit2d_pipeline, the_stage_record_says_what_ran_and_what_the_job_did_not_need) {
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  using StageRoute = core::dit2d::PipelineOutcome::StageRoute;
+  const auto route_of = [](const core::dit2d::PipelineOutcome& outcome, const char* component) -> const StageRoute* {
+    for (const StageRoute& stage : outcome.stages) {
+      if (stage.component == component) return &stage;
+    }
+    return nullptr;
+  };
+  const auto has_kernel = [](const StageRoute& stage, const char* kernel) {
+    return std::find(stage.kernels.begin(), stage.kernels.end(), std::string(kernel)) != stage.kernels.end();
+  };
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+  job.output_file = zt::scratch_dir() / "dit2d_stage_record_t2i.png";
+
+  const Result<core::dit2d::PipelineOutcome> t2i = pipe.run(job);
+  ZT_REQUIRE_OK(t2i);
+  ZT_REQUIRE_EQ(t2i->stages.size(), std::size_t{6});
+  const StageRoute* vision = route_of(*t2i, "vision_encoder");
+  const StageRoute* text = route_of(*t2i, "text_encoder");
+  const StageRoute* vae_encode = route_of(*t2i, "vae_encoder");
+  const StageRoute* dit = route_of(*t2i, "transformer");
+  const StageRoute* vae_decode = route_of(*t2i, "vae_decoder");
+  const StageRoute* export_stage = route_of(*t2i, "export");
+  ZT_REQUIRE(vision && text && vae_encode && dit && vae_decode && export_stage);
+  ZT_CHECK_EQ(vision->route, std::string("unused"));
+  ZT_CHECK(vision->kernels.empty());
+  ZT_CHECK_EQ(vae_encode->route, std::string("unused"));
+  ZT_CHECK(vae_encode->kernels.empty());
+  ZT_CHECK_EQ(vae_encode->uploads, std::uint64_t{0});
+  ZT_CHECK_EQ(vae_encode->upload_bytes, std::uint64_t{0});
+  // negative control: the caller's text states are not the core's work
+  ZT_CHECK_EQ(text->route, std::string("staged"));
+  ZT_CHECK(text->kernels.empty());
+  ZT_CHECK_EQ(text->uploads, std::uint64_t{0});
+  ZT_CHECK_EQ(dit->route, std::string("native"));
+  ZT_CHECK(has_kernel(*dit, "mock.gemm"));
+  ZT_CHECK(dit->uploads > 0);  // the block's weights went to the device
+  ZT_CHECK(dit->gemms > 0);
+  ZT_CHECK(dit->seconds > 0.0);
+  ZT_CHECK_EQ(vae_decode->route, std::string("native"));
+  ZT_CHECK(!vae_decode->kernels.empty());
+  ZT_CHECK(vae_decode->uploads > 0);
+  ZT_CHECK_EQ(export_stage->route, std::string("host"));
+  ZT_CHECK(export_stage->kernels.empty());
+  ZT_CHECK_EQ(export_stage->uploads, std::uint64_t{0});
+
+  // Positive control: the same stages, a job that does need the VAE encode. The 64-channel Qwen21 encoder reads its own
+  // checkpoint (the 16-channel file above decodes this family but has no encoder in it).
+  core::dit2d::PipelineFiles encode_files = files;
+  encode_files.vae = root / "ckpts" / "qwen_2_1" / "qwen_image_21_vae.safetensors";
+  core::dit2d::Dit2dPipeline encode_pipe(encode_files, *spec);
+  job.start_rgb.assign(static_cast<std::size_t>(3) * 32 * 32, 0.5F);
+  job.denoise = 0.5F;
+  job.output_file = zt::scratch_dir() / "dit2d_stage_record_i2i.png";
+  const Result<core::dit2d::PipelineOutcome> i2i = encode_pipe.run(job);
+  ZT_REQUIRE_OK(i2i);
+  const StageRoute* i2i_encode = route_of(*i2i, "vae_encoder");
+  ZT_REQUIRE(i2i_encode != nullptr);
+  ZT_CHECK_EQ(i2i_encode->route, std::string("native"));
+  ZT_CHECK(!i2i_encode->kernels.empty());
+  ZT_CHECK(i2i_encode->uploads > 0);
+  ZT_CHECK(i2i_encode->ops > 0);
+}

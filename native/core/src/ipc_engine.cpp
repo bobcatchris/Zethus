@@ -17,6 +17,7 @@
 #include <system_error>
 
 #include "zethus/core/ipc/adapters.hpp"
+#include "zethus/core/ipc/dit2d_receipt.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pictures.hpp"
 #include "zethus/core/h3_torch_rng.hpp"
@@ -4823,6 +4824,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   w.key("format").value(res.value().format);
   w.key("duration_ms").raw(json_number(rounded(res.value().duration_ms, 10.0)));
   w.key("vram_dedicated_peak_mb").raw(json_number(static_cast<double>(res.value().peak_memory_bytes) / (1024.0 * 1024.0)));
+  write_dit2d_stage_receipt(w, res.value());  // the stages that ran, from the pipeline's own record
   write_family_adapters(w, spec.loras, res.value().adapters);
   w.key("features").begin_object();
   write_loras_applied(w, spec.loras, res.value().adapters);

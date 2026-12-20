@@ -156,6 +156,78 @@ CachedModel& cached_model() {
   return cache;
 }
 
+// The receipt's stage record (PipelineOutcome::stages). The host ledger is armed for the whole run; a stage begins by taking
+// the ledger (whatever ran before is dropped) and ends by taking it again, so its kernels and transfers are what the stage's
+// own calls submitted. A stage this job never had gets an entry too, saying so - written like the others, never stamped.
+class StageLog {
+ public:
+  explicit StageLog(std::string backend) : backend_(std::move(backend)) {}
+
+  void begin() {
+    (void)host::op_use_take();
+    begun_ = std::chrono::steady_clock::now();
+  }
+
+  PipelineOutcome::StageRoute end(const char* component, const char* phase) {
+    const host::OpUse use = host::op_use_take();
+    PipelineOutcome::StageRoute route;
+    route.component = component;
+    route.phase = phase;
+    route.route = "native";
+    route.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun_).count();
+    route.gemms = use.gemm;
+    route.uploads = use.upload_calls + use.upload_async_calls;
+    route.upload_bytes = use.upload_bytes + use.upload_async_bytes;
+    route.downloads = use.download_calls;
+    route.download_bytes = use.download_bytes;
+    std::uint64_t ops = use.weight_decode_calls;
+    for (std::size_t kind = 0; kind < use.ops.size(); ++kind) {
+      if (use.ops[kind] == 0) continue;
+      ops += use.ops[kind];
+      route.kernels.push_back(backend_ + ".op." + host::op_kind_name(static_cast<unsigned>(kind)));
+    }
+    route.ops = ops;
+    if (use.weight_decode_calls != 0) route.kernels.push_back(backend_ + ".weight_decode");
+    if (use.gemm != 0) route.kernels.push_back(backend_ + ".gemm");
+    return route;
+  }
+
+  static PipelineOutcome::StageRoute unused(const char* component, const char* phase) {
+    PipelineOutcome::StageRoute route;
+    route.component = component;
+    route.phase = phase;
+    route.route = "unused";
+    return route;
+  }
+
+  static PipelineOutcome::StageRoute staged(const char* component, const char* phase) {
+    PipelineOutcome::StageRoute route;
+    route.component = component;
+    route.phase = phase;
+    route.route = "staged";
+    return route;
+  }
+
+  // Folds a later part of a stage into its entry (the decoder's buffers are prepared before the denoise and read after it).
+  static void merge(PipelineOutcome::StageRoute& into, PipelineOutcome::StageRoute part) {
+    into.route = "native";
+    into.seconds += part.seconds;
+    into.uploads += part.uploads;
+    into.upload_bytes += part.upload_bytes;
+    into.downloads += part.downloads;
+    into.download_bytes += part.download_bytes;
+    into.gemms += part.gemms;
+    into.ops += part.ops;
+    for (std::string& kernel : part.kernels) {
+      if (std::find(into.kernels.begin(), into.kernels.end(), kernel) == into.kernels.end()) into.kernels.push_back(std::move(kernel));
+    }
+  }
+
+ private:
+  std::string backend_;
+  std::chrono::steady_clock::time_point begun_{std::chrono::steady_clock::now()};
+};
+
 }  // namespace
 
 std::vector<double> ladder_for(std::string_view family, std::uint32_t steps, std::uint64_t tokens) {
@@ -210,6 +282,25 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   Result<host::Context> ctx = plugin.value().create_context(0);
   if (!ctx) return std::move(ctx).take_error();
   host::trace_mark("dit2d_ctx");
+
+  // The stage record for the receipt: the ledger is armed for the run and disarmed on every way out, a refusal included.
+  std::string backend_name = files_.backend;
+  if (const Result<host::BackendDescription> described = plugin.value().describe(); described && !described.value().name.empty()) {
+    backend_name = described.value().name;
+  }
+  if (backend_name.empty()) backend_name = "core";
+  StageLog stage_log(backend_name);
+  host::op_use_arm(true);
+  struct LedgerDisarmer {
+    ~LedgerDisarmer() { host::op_use_arm(false); }
+  } disarmer;
+  PipelineOutcome::StageRoute vision_route = StageLog::unused("vision_encoder", "vision_encode");
+  PipelineOutcome::StageRoute text_route = job.text_hidden.empty() ? StageLog::unused("text_encoder", "text_encode")
+                                                                  : StageLog::staged("text_encoder", "text_encode");
+  PipelineOutcome::StageRoute vae_encode_route = StageLog::unused("vae_encoder", "vae_encode");
+  PipelineOutcome::StageRoute vae_decode_route = StageLog::unused("vae_decoder", "vae_decode");
+  PipelineOutcome::StageRoute dit_route = StageLog::unused("transformer", "denoise");
+  PipelineOutcome::StageRoute export_route = StageLog::unused("export", "export");
 
   // Stage unload (the fleet's one-stage-at-a-time rule, enforced): freeing a stage's buffers
   // is not enough on WDDM - the driver keeps the freed segments committed to this process, so
@@ -266,6 +357,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
           return make_error(Errc::Unsupported,
                             "dit2d: conditioning pictures need the Qwen3-VL vision checkpoint, none is configured");
         }
+        stage_log.begin();
         Result<SafetensorsFile> vision_file = SafetensorsFile::open(job.vision_checkpoint);
         if (!vision_file) return std::move(vision_file).take_error();
         const std::filesystem::path vision_config = job.vision_checkpoint.parent_path() / "config.json";
@@ -367,12 +459,14 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
           ++cursor;  // <|vision_end|>
           visuals.push_back(std::move(span));
         }
+        vision_route = stage_log.end("vision_encoder", "vision_encode");
         vision_file.value().close();
         // The tower's context goes before the text encoder allocates (stage unload): its
         // weights and scratch return to the driver instead of stacking under the LM.
         tower.reset();
         if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
       }
+      stage_log.begin();
       Result<h3::EncodedPrompt> encoded =
           h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel, {}, capture, visuals);
       if (!encoded) return std::move(encoded).take_error();
@@ -434,6 +528,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
           }
         }
       }
+      text_route = stage_log.end("text_encoder", "text_encode");
     } else {
       // Qwen21 consumes the Qwen3-VL 8B final states [tokens, 4096]: the last layer's output with NO
       // final norm (the reference disables the model's norm with a forward hook and reads
@@ -444,6 +539,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       static constexpr std::int32_t kQwen21System[14] = {151644, 8948, 198, 1092, 30782, 408, 323, 23643,
                                                         279, 3897, 9934, 13, 151645, 198};
       constexpr std::uint32_t kPrefix = 14, kHidden = 4096;
+      stage_log.begin();
       Result<h3::EncodedPrompt> encoded = h3::encode_text_from_ids(ctx.value(), files_.text_encoder, ids, cancel);
       if (!encoded) return std::move(encoded).take_error();
       const bool has_system_prefix = encoded.value().run.tokens >= kPrefix &&
@@ -459,6 +555,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       }
       text.assign(states.begin() + static_cast<std::ptrdiff_t>(drop) * kHidden, states.end());
       host::trace_mark("text_pos_done");
+      text_route = stage_log.end("text_encoder", "text_encode");
     }
   }
   host::trace_mark("text_done");
@@ -494,6 +591,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // this scope, before the transformer maps). The ladder is cut to the denoise fraction below and the initial
   // latent mixes the image's own latent with that much noise: x = sigma_k * noise + (1 - sigma_k) * latent
   // (the flow interpolation this route's Euler update assumes), exactly as the PH3 route does it.
+  stage_log.begin();
   std::vector<float> start_latent;
   std::uint32_t img2img_start_step = 0;
   if (!job.start_rgb.empty()) {
@@ -621,6 +719,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled during conditioning encode");
     }
   }
+  if (!job.start_rgb.empty() || !job.cond_pictures.empty()) vae_encode_route = stage_log.end("vae_encoder", "vae_encode");
   // The VAE encode stage is over: its encoder's context goes before the denoise stage
   // allocates (stage unload), so the DiT's resident bank never stacks on it.
   if (Result<void> unloaded = unload_stage(); !unloaded) return std::move(unloaded).take_error();
@@ -629,6 +728,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // ladder. The DiT streams one block at a time and reads the mapping and the adapters through raw pointers, so it
   // is the first to go.
   host::trace_mark("stage2_begin");
+  stage_log.begin();
   const std::uint32_t blocks = job.block_count ? job.block_count : (krea ? 28u : 32u);
   // Adapter factor bytes for the budget: the stack is opened once here and moved into the
   // model slot below when the model has to be built (a cache hit drops the probe).
@@ -814,6 +914,8 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
 
   emit_vram(ctx.value());
   host::trace_mark("dit_ready", resident_blocks, static_cast<std::uint32_t>(resident_weight_bytes >> 20));
+  dit_route = stage_log.end("transformer", "denoise");  // the model's load, or a cache hit's absence of one
+  stage_log.begin();                                     // the decoder's buffers, prepared below, are the decoder's
   if (krea && model.krea_dit) model.krea_dit->free_prompt_weights_after_encode(!cfg);
   Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
   if (!latent) return std::move(latent).take_error();
@@ -853,7 +955,9 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       return std::move(initialized).take_error();
     }
     host::trace_mark("vae_preinitialized");
+    StageLog::merge(vae_decode_route, stage_log.end("vae_decoder", "vae_decode"));
   }
+  stage_log.begin();
   emit_phase("denoise");
   host::trace_mark("denoise_begin", total_steps, cfg ? 1u : 0u);
   host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the table of this job's denoise loop alone
@@ -881,6 +985,9 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
   }
   host::trace_mark("denoise_done");
+  // The transformer's stage is its load and its ladder together; what follows (the decoder's buffers) is the decoder's.
+  StageLog::merge(dit_route, stage_log.end("transformer", "denoise"));
+  stage_log.begin();
   if (cancel && cancel()) return make_error(Errc::Cancelled, "dit2d: canceled before decode");
 
   // ---- stage 2 is over. A run that does not cache its model gives the DiT's device buffers, the
@@ -969,6 +1076,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   if (!rgb) return std::move(rgb).take_error();
   emit_vram(ctx.value());
   host::trace_mark("vae_done");
+  StageLog::merge(vae_decode_route, stage_log.end("vae_decoder", "vae_decode"));
   log_free("free_after_vae_decode");
 
   // The peak is the largest single stage's live footprint (each stage ran on its own context
@@ -986,6 +1094,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
 #endif
 
   // ---- export: host only, with the card given back.
+  stage_log.begin();
   emit_phase("export");
   Result<media::RgbaImage> img = to_image(rgb.value(), plan_res->width, plan_res->height);
   if (!img) return std::move(img).take_error();
@@ -1001,6 +1110,8 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (!out) return make_error(Errc::Io, "dit2d: writing '" + job.output_file.string() + "' failed");
   }
   host::trace_mark("export_done");
+  export_route = stage_log.end("export", "export");
+  export_route.route = "host";  // the PNG is encoded on the core's CPU: no model, and the card has been given back
   emit_phase("end_to_end");
   host::trace_flush();  // ZETHUS_STEP_TRACE: this job's phase marks, after the work so writing them costs nothing
 
@@ -1015,6 +1126,8 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.format = "png";
   outcome.adapters = std::move(adapter_outcomes);
   outcome.model_cache_hit = cache_hit;
+  outcome.stages = {std::move(vision_route), std::move(text_route), std::move(vae_encode_route), std::move(dit_route),
+                    std::move(vae_decode_route), std::move(export_route)};
   return outcome;
 }
 

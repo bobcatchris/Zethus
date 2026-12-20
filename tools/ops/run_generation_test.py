@@ -118,6 +118,28 @@ def steady_step_ms(raw_ms: list[float]) -> float | None:
     return round(statistics.median(tail), 1)
 
 
+STILL_SUFFIXES = (".png", ".webp", ".jpg", ".jpeg")
+
+
+def output_location_verdict(out_file: Path) -> tuple[str, bool, str]:
+    """Where the engine's output may live: ``(kind, ok, detail)``.
+
+    A still belongs under an ``outputs/images`` directory and a clip under ``outputs/videos``. The completed-job block
+    judged every output against ``outputs/videos`` before it read the suffix, so a still it had just validated as a
+    PNG also reported a failed clip check. The convention is the one Z-845 pinned for clips: the path holds an
+    ``outputs`` directory above its ``images`` (or ``videos``) directory, whichever tree's outputs root serves the
+    run. Neither check gives way to the other - a clip under ``images`` fails exactly as before.
+    """
+    resolved = out_file.resolve()
+    kind = "still" if out_file.suffix.lower() in STILL_SUFFIXES else "video"
+    folder = "images" if kind == "still" else "videos"
+    parts = resolved.parts[:-1]
+    under_root = (OUTPUTS / folder).resolve() in resolved.parents
+    if not under_root:
+        under_root = any(part == folder for part in parts) and "outputs" in parts
+    return kind, under_root, f"{out_file} ({kind}; must sit under an outputs{os.sep}{folder} directory)"
+
+
 def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None = None,
                               cancelled: bool = False, trigger: str | dict | None = None,
                               wrong_engine: str | bool = False) -> list[tuple[str, bool, str]]:
@@ -1647,13 +1669,13 @@ async def run(args) -> int:
             out_file = OUTPUTS / video_url[len("/outputs/"):]
         check("clip on disk", out_file.is_file() and out_file.stat().st_size > 0,
               f"{out_file} ({out_file.stat().st_size if out_file.is_file() else 0} bytes)")
-        in_videos = (OUTPUTS / "videos").resolve() in out_file.resolve().parents if out_file.exists() else False
-        # Z-845: a gateway run from a worktree serves that tree's outputs root; the check holds
-        # the CONVENTION (the clip lives under an outputs/videos directory), not one tree's path
-        if not in_videos and out_file.exists():
-            in_videos = any(part == "videos" for part in out_file.resolve().parts[:-1]) and "outputs" in out_file.resolve().parts
-        check("clip under outputs\\videos", in_videos, str(out_file))
-        still = out_file.suffix.lower() in (".png", ".webp", ".jpg", ".jpeg")
+        # A still is held to outputs/images and a clip to outputs/videos (Z-845: the convention, not one tree's root, because a
+        # gateway run from a worktree serves that tree's outputs root). Reading the suffix first is the fix: the old videos-first
+        # verdict failed every still the block below then validated as a good PNG.
+        kind, under_root, where = output_location_verdict(out_file)
+        check(f"{'still' if kind == 'still' else 'clip'} under outputs\\{'images' if kind == 'still' else 'videos'}",
+              under_root and out_file.is_file(), where)
+        still = kind == "still"
         if still and out_file.is_file():
             facts = probe_image(out_file)
             receipt["media"] = facts

@@ -16,6 +16,7 @@
 // Loading the same file again finds it mapped and reuses its state.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -332,6 +333,24 @@ void op_profile_flush();  // writes the table so far, slowest first, to the file
 // A caller's own span (host work between the layer's calls), added to the same table under `key`: the
 // profile above only sees the calls it wraps, so a step's host side is invisible without this.
 void op_profile_add(const std::string& key, double seconds, std::uint64_t bytes = 0);
+
+// What the layer has submitted since the last op_use_take(): the calls and the bytes of every kind of work, counted at the
+// submit. Unlike the profile this is no diagnostic - nothing is timed, nothing is synchronized, the queue is not touched - so a
+// caller can leave it armed for a whole job and read, per stage, what that stage's own calls ran (a receipt that names the
+// kernels a stage used instead of stamping it "native"). One ledger for the process: a caller that wants it arms it, takes it
+// between its stages and disarms it when it is done; while nobody is armed the submits cost one load and a branch.
+struct OpUse {
+  std::uint64_t gemm{0};
+  std::uint64_t upload_calls{0}, upload_bytes{0};
+  std::uint64_t upload_async_calls{0}, upload_async_bytes{0};
+  std::uint64_t download_calls{0}, download_bytes{0};
+  std::uint64_t weight_decode_calls{0};  // the plugin's packed-weight decoders (W4A8, NVFP4)
+  std::array<std::uint64_t, 64> ops{};   // by operation kind (zethus_op_desc::kind)
+  void add(const OpUse& other) noexcept;
+};
+void op_use_arm(bool armed) noexcept;  // arming also drops whatever was counted before; disarming leaves the counts alone
+OpUse op_use_take() noexcept;          // the counts so far, then zeroed; all zero while the ledger is not armed
+const char* op_kind_name(unsigned kind) noexcept;  // the operation kind's name, spelled as the op profile spells it
 
 // A second diagnostic, for the time the device spends with nothing queued (the profile above cannot show it: it synchronizes after every call): with
 // ZETHUS_STEP_TRACE=<file> in the environment, the host layers record when they pass the named points of a model step (a step's begin and end, each

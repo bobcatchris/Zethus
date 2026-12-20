@@ -52,6 +52,34 @@ def main() -> int:
         bites = True
     check("mutant (the old facts[\"std_luma\"] read) raises on the no-numpy facts, so the case bites", bites)
 
+    # Where an output may live: the runner judged every completed job against outputs/videos BEFORE it looked at the suffix,
+    # so a still it had just validated as a PNG read as a failed clip check. A still is held to outputs/images, a clip to
+    # outputs/videos, and neither check gives way to the other.
+    locate = getattr(R, "output_location_verdict", None)
+    still = R.OUTPUTS / "images" / "zethus_job_still.png"
+    clip = R.OUTPUTS / "videos" / "zethus_job_clip.mp4"
+    cases = [
+        ("a still under outputs/images is a still and passes", still, "still", True),
+        ("a still another tree's outputs root serves passes (Z-845's convention, as for clips)",
+         ROOT / "Temp" / "worktrees" / "x" / "outputs" / "images" / "still.webp", "still", True),
+        ("a clip under outputs/videos is a video and passes", clip, "video", True),
+        ("a still under outputs/videos fails", R.OUTPUTS / "videos" / "misfiled.png", "still", False),
+        ("a clip under outputs/images fails (the video check is not loosened)", R.OUTPUTS / "images" / "misfiled.mp4", "video", False),
+        ("a still outside any outputs root fails", ROOT / "Temp" / "loose.png", "still", False),
+    ]
+    if locate is None:
+        check("the runner has output_location_verdict (a still is judged against outputs/images)", False,
+              "run_generation_test has no output_location_verdict")
+    else:
+        for label, path, want_kind, want_ok in cases:
+            kind, ok, detail = locate(path)
+            check(f"{label}  [{path.name}]", (kind, ok) == (want_kind, want_ok) and str(path) in detail,
+                  f"got ({kind!r}, {ok!r}) {detail}")
+    # the mutant is the old block: the videos verdict taken before the suffix was read
+    old_in_videos = lambda path: (R.OUTPUTS / "videos").resolve() in path.resolve().parents          # noqa: E731
+    check("mutant (the old videos-first verdict) condemns the still under outputs/images, so the case bites",
+          old_in_videos(still) is False)
+
     try:
         from PIL import Image
     except ImportError:

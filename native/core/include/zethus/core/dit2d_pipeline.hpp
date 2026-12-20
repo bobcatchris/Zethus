@@ -99,6 +99,23 @@ struct PipelineOutcome {
   // True when the denoise stage reused the model the previous job left cached instead of
   // reading and uploading it again.
   bool model_cache_hit{false};
+  // What the job executed, stage by stage, written as each stage ends from what the stage's own calls submitted to the
+  // host layer - never stamped from the route. A receipt reads the routes (where each stage ran and which stages this
+  // job did not need), the kernels the stages that ran actually used, and their time and transfers.
+  struct StageRoute {
+    std::string component;
+    std::string phase;  // the progress phase the stage runs under
+    // native: ran on the core's own backend. staged: the gateway supplied this stage's output (a direct caller's
+    // text states; the IPC route never does). unused: a job of this shape has no such stage. host: ran on the core's
+    // CPU, with no model (the PNG export).
+    std::string route;
+    double seconds{0.0};
+    std::vector<std::string> kernels;  // one id per kind of work the stage used; empty unless native
+    std::uint64_t uploads{0}, upload_bytes{0};      // host-to-device transfers the stage submitted
+    std::uint64_t downloads{0}, download_bytes{0};  // device-to-host transfers
+    std::uint64_t gemms{0}, ops{0};                 // the GEMM and operation calls the stage submitted
+  };
+  std::vector<StageRoute> stages;
 };
 
 using CancelFn = std::function<bool()>;
