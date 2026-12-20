@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Decoding attention over a fixed-capacity BF16/FP16 cache (the MTP draft cache) whose length is read on the GPU, for CUDA graphs on
 GPUs without FlashAttention (Turing): each query row attends the keys up to its own position only, so the slots past the written ones
 are never read and no copy of the cache is made. The 16-bit values are decoded from their bits and every product, sum and exponential
@@ -60,7 +60,7 @@ def _static_decode(Q, K, V, SEQLENS, PM, PL, PACC, COUNT, SPLITS, scale, STRIDE_
 import torch
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_static_cache_attention", 1, "Static Cache Attention")
+_TUNER = LaunchTuner("zethus_static_cache_attention", 1, "Static Cache Attention")
 # (BLOCK_N, warps, stages); the first is the static configuration. FP32 tiles: q (16 rows), and one key and one value tile per stage
 _CONFIGS = [(16, 4, 1), (32, 4, 1), (16, 8, 1), (32, 8, 1), (16, 4, 2), (64, 8, 1)]
 _BLOCK_R = 16

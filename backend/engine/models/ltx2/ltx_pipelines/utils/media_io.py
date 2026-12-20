@@ -22,7 +22,7 @@ CONDITIONING_CHUNK_FRAMES = 16
 
 
 class UInt8Guide(NamedTuple):
-    """A control video WanGP passed in uint8 (model_def "uint8_guides"). It is loaded by chunks through the [-1, 1] float values WanGP gives
+    """A control video Zethus passed in uint8 (model_def "uint8_guides"). It is loaded by chunks through the [-1, 1] float values Zethus gives
     float control videos, so that the conditioning is identical without a float copy of the whole video."""
     video: torch.Tensor
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import os
 from dataclasses import dataclass, field
 from typing import Any
@@ -115,7 +115,7 @@ def record_generation(config: dict[str, Any], gen: dict[str, Any], paths: str | 
     if isinstance(run, NotificationRun):
         run.record(entry, replace_last)
         if notify and config.get(NOTIFY_GENERATION_KEY, False):
-            send_notification_async(config, "WanGP generation completed", _format_generation(entry))
+            send_notification_async(config, "Zethus generation completed", _format_generation(entry))
 
 
 def finish_queue(config: dict[str, Any], gen: dict[str, Any], run: NotificationRun, elapsed_seconds: float) -> None:
@@ -128,7 +128,7 @@ def finish_queue(config: dict[str, Any], gen: dict[str, Any], run: NotificationR
     if not config.get(NOTIFY_QUEUE_INTERRUPTED_KEY if interrupted else NOTIFY_QUEUE_COMPLETE_KEY, False):
         return
     generations = outcome["generations"]
-    title = "WanGP queue interrupted" if interrupted else "WanGP queue completed"
+    title = "Zethus queue interrupted" if interrupted else "Zethus queue completed"
     state = "Interrupted" if interrupted else "Completed"
     total_tasks = outcome["total_tasks"]
     lines = [f"{state}: {outcome['completed_tasks']}/{total_tasks} task{'s' if total_tasks != 1 else ''}", f"Total time: {_format_duration(elapsed_seconds)}", f"Generations produced: {len(generations)}"]

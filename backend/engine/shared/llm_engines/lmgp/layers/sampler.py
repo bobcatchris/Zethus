@@ -1,6 +1,6 @@
 # Adapted from nano-vllm (https://github.com/GeeeekExplorer/nano-vllm), Copyright (c) 2025 Xingkai Yu,
-# MIT License (see docs/third_party_licenses/MIT.txt). Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# MIT License (see docs/third_party_licenses/MIT.txt). Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 import torch
 from torch import nn
@@ -17,7 +17,7 @@ except ImportError:
     tl = None
 
 
-_SAMPLER_NUMERIC_GUARD = os.environ.get("WAN2GP_LMGP_SAMPLER_NUMERIC_GUARD", "0") == "1"
+_SAMPLER_NUMERIC_GUARD = os.environ.get("ZETHUS_LMGP_SAMPLER_NUMERIC_GUARD", "0") == "1"
 _REPETITION_INCREMENT_LIMIT = 6
 _REPETITION_RUNTIME_SCALARS = ("stored_count", "new_count", "virtual_count", "penalty", *(f"{kind}_{index}" for kind in ("new", "virtual") for index in range(_REPETITION_INCREMENT_LIMIT)))
 

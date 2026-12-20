@@ -1,5 +1,5 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
-# Modifications Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import functools
 import os
 import sys
@@ -451,7 +451,7 @@ def resolve_attention_mode(attention_mode=None, disable_sage_pre_ada=False):
         else:
             global _SAGE_ROCM_WARNED
             if not _SAGE_ROCM_WARNED:
-                print(f"[WAN2GP] SAGE_ROCM={_SAGE_ROCM} is not installed/supported on this ROCm build; staying with '{attn}'.")
+                print(f"[ZETHUS] SAGE_ROCM={_SAGE_ROCM} is not installed/supported on this ROCm build; staying with '{attn}'.")
                 _SAGE_ROCM_WARNED = True
     # Only enforce the NVIDIA SM < 89 downgrade when NOT on ROCm: RDNA3
     # reports capability (11, 0), which must not read as pre-Ada NVIDIA.
@@ -614,7 +614,7 @@ def pay_attention(
             force_attention = "sdpa"
             if requested_attn != "sdpa" and not _MASKED_ATTENTION_SDPA_WARNED:
                 detail = f" ({support_reason})" if support_reason else ""
-                tqdm.write(f"[WAN2GP] Attention mask is unsupported by selected attention '{requested_attn}'{detail}. Masked attention will use SDPA.")
+                tqdm.write(f"[ZETHUS] Attention mask is unsupported by selected attention '{requested_attn}'{detail}. Masked attention will use SDPA.")
                 _MASKED_ATTENTION_SDPA_WARNED = True
         if  attention_mask.dtype == torch.bfloat16 and not bfloat16_supported:
             attention_mask = attention_mask.to(torch.float16)
@@ -658,7 +658,7 @@ def pay_attention(
     # (hidden 1152 / 16 heads). Their *text* side is head_dim 128 and keeps Sage.
     if attn in ("sage", "sage2", "sage3") and q.shape[-1] not in (64, 128):
         if not _SAGE_HEAD_DIM_WARNED:
-            print(f"[WAN2GP] SageAttention does not support head_dim {q.shape[-1]}; using SDPA for this attention.")
+            print(f"[ZETHUS] SageAttention does not support head_dim {q.shape[-1]}; using SDPA for this attention.")
             _SAGE_HEAD_DIM_WARNED = True
         attn = "sdpa"
 
@@ -711,7 +711,7 @@ def pay_attention(
 
     if attn == "sage" and not sage_rows and q.shape[-1] not in (64, 128):  # sageattn_varlen runs 64 and 128 only (sage_rows pads the others)
         if not _HEAD_DIM_SDPA_WARNED:
-            tqdm.write(f"[WAN2GP] SageAttention does not support this attention (head_dim {q.shape[-1]}): it will use SDPA.")
+            tqdm.write(f"[ZETHUS] SageAttention does not support this attention (head_dim {q.shape[-1]}): it will use SDPA.")
             _HEAD_DIM_SDPA_WARNED = True
         attn = "sdpa"
     if attn=="sage" and not sage_rows or attn=="flash":

@@ -1,6 +1,6 @@
 # Wan2.1-Fun Control-Camera conditioning. SimpleAdapter and ResidualBlock are ported from VideoX-Fun
 # (https://github.com/aigc-apps/VideoX-Fun, videox_fun/models/wan_transformer3d.py), Copyright Alibaba PAI, Apache License 2.0.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn as nn
 

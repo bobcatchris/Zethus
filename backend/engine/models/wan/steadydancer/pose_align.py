@@ -78,7 +78,7 @@ def _resize_to_height(img: np.ndarray, target_h: int) -> np.ndarray:
 
 
 def _frames_to_tensor(frames: List[np.ndarray]) -> torch.Tensor:
-    """Stack RGB uint8 frames as a uint8 tensor shaped 3,F,H,W (model_def "uint8_guides": read as the [-1, 1] values of WanGP's guides)."""
+    """Stack RGB uint8 frames as a uint8 tensor shaped 3,F,H,W (model_def "uint8_guides": read as the [-1, 1] values of Zethus's guides)."""
     if not frames:
         return torch.empty(0)
     return torch.from_numpy(np.stack(frames)).permute(3, 0, 1, 2)

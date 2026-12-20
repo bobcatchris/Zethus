@@ -1,6 +1,6 @@
 # RRDBNet (ESRGAN, Wang et al. 2018) with the parameter names of BasicSR basicsr/archs/rrdbnet_arch.py, used by Real-ESRGAN x4plus
 # (https://github.com/xinntao/Real-ESRGAN), and the Real-ESRGAN RealESRGANer.enhance steps Hunyuan3D 2.1 runs on its texture views
-# (hy3dpaint/utils/image_super_utils.py: scale 4, no tiling, no padding, FP16). Reimplemented for WanGP: large convolutions by bands of
+# (hy3dpaint/utils/image_super_utils.py: scale 4, no tiling, no padding, FP16). Reimplemented for Zethus: large convolutions by bands of
 # rows (shared.utils.conv_bands, and conv_hr + conv_last together; values can differ from whole-image convolutions by rounding only),
 # dense blocks in one channels_last buffer (with Triton copies on CUDA GPUs, triton_kernels.py), output post-processing on the GPU.
 #
@@ -17,7 +17,7 @@
 # BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED
 # AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT
 # OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 import torch.nn.functional as F

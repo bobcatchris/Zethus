@@ -4,9 +4,9 @@
         "architecture": "scail2_14B",
         "description": "SCAIL-2: Wan 2.1 character animation with end-to-end reference, pose, and mask conditioning.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/main/scail2_14B_mbf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/main/scail2_14B_quanto_mbf16_int8.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/main/scail2_14B_quanto_mfp16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/scail2_14B_mbf16.safetensors",
+            "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/scail2_14B_quanto_mbf16_int8.safetensors",
+            "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/scail2_14B_quanto_mfp16_int8.safetensors"
         ]
     },
     "prompt": "The character is dancing naturally with expressive body movement.",

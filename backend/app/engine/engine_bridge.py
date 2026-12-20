@@ -187,7 +187,7 @@ def set_environment_defaults() -> None:
         return
     for key, value in rocm_environment_defaults().items():
         os.environ.setdefault(key, value)
-    os.environ.setdefault("WAN2GP_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
+    os.environ.setdefault("ZETHUS_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
     root = str(config.REFERENCE_ENGINE_ROOT)
     if root not in sys.path:
         sys.path.insert(0, root)

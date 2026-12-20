@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Identify writes to lost asyncio transports without filtering their warnings."""
 import asyncio
 import logging
@@ -26,7 +26,7 @@ class LostSocketDiagnostics(logging.Handler):
                     protocol = transport.get_protocol()
                     cycle = getattr(protocol, "cycle", None)
                     scope = getattr(protocol, "scope", None) or getattr(cycle, "scope", None) or {}
-                    logging.getLogger("wangp.network").error(
+                    logging.getLogger("zethus.network").error(
                         "Write after connection loss: transport=%s protocol=%s method=%s path=%s peer=%s closing=%s lost_writes=%s\n%s",
                         type(transport).__name__, type(protocol).__name__, scope.get("method"), scope.get("path"),
                         transport.get_extra_info("peername"), transport.is_closing(), getattr(transport, "_conn_lost", None),

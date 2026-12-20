@@ -1,6 +1,6 @@
-"""Repack the pinned inclusionAI Design checkpoint into WanGP components.
+"""Repack the pinned inclusionAI Design checkpoint into Zethus components.
 
-Usage: python -m models.ming_image.prepare_checkpoints D:/ml/wangp/ckpts
+Usage: python -m models.ming_image.prepare_checkpoints D:/ml/zethus/ckpts
 The upstream snapshot must be in <root>/.ming_image_source.  Files are
 verified tensor by tensor before the source shards are removed.
 """

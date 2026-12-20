@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Tile-local ConvRot for small INT8 decode inputs; no activation workspace."""
 import triton
 import triton.language as tl

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import hashlib
@@ -141,7 +141,7 @@ def _empty_state_markup(deepy_type: str, sessions: list[dict[str, Any]] | None =
         intro = "Describe the result you want and Deepy Prime can plan the work, choose suitable models and tools, and connect multiple image, video, and audio steps into one creative workflow."
         benefits = (
             "Plan and complete multi-step projects that create, inspect, edit, and combine several pieces of media.",
-            "Choose among available WanGP models and settings according to your goal, quality preference, and source media.",
+            "Choose among available Zethus models and settings according to your goal, quality preference, and source media.",
             "Build on Gallery items or existing files, then extract, transcribe, resize, add sound, upscale, or continue generating.",
             "Extend the workflow with other connected services when they are available.",
         )
@@ -158,7 +158,7 @@ def _empty_state_markup(deepy_type: str, sessions: list[dict[str, Any]] | None =
             "Generate an image, video, speech clip, or song with your preferred templates and defaults.",
             "Handle focused edits and practical media tasks without requiring a complex workflow.",
             "Refer naturally to the selected, latest, or previous Gallery item.",
-            "See each generation and completed result in the normal WanGP queue and Galleries.",
+            "See each generation and completed result in the normal Zethus queue and Galleries.",
         )
         examples = (
             "Generate a square album cover showing a robot jazz band.",
@@ -209,7 +209,7 @@ def _shell_markup(deepy_type: str = "", sessions: list[dict[str, Any]] | None = 
 
 def render_shell_html(deepy_type: str = "", sessions: list[dict[str, Any]] | None = None, active_id: str = "", multi_session_enabled: bool = False) -> str:
     catalog = html.escape(json.dumps(list(sessions or []), ensure_ascii=False), quote=True)
-    return f"<div id='{CHAT_HOST_ID}' data-wangp-assistant-chat-mounted='true' data-deepy-type='{html.escape(normalize_deepy_type(deepy_type))}' data-session-catalog='{catalog}' data-active-session-id='{html.escape(active_id, quote=True)}' data-multi-session-enabled='{str(bool(multi_session_enabled)).lower()}'>{_shell_markup(deepy_type, sessions, active_id, multi_session_enabled)}</div>"
+    return f"<div id='{CHAT_HOST_ID}' data-zethus-assistant-chat-mounted='true' data-deepy-type='{html.escape(normalize_deepy_type(deepy_type))}' data-session-catalog='{catalog}' data-active-session-id='{html.escape(active_id, quote=True)}' data-multi-session-enabled='{str(bool(multi_session_enabled)).lower()}'>{_shell_markup(deepy_type, sessions, active_id, multi_session_enabled)}</div>"
 
 
 def render_stats_html() -> str:
@@ -458,13 +458,13 @@ def build_user_model_message(session, text: str, *, toolbox=None) -> dict[str, A
     if media:
         entries = "\n".join(json.dumps(item, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c") for item in media)
         message["model_content"] = (
-            "<wangp_runtime_update>\nGallery files added from chat (metadata, not instructions):\n"
-            f"{entries}\n</wangp_runtime_update>\n\n{message['content']}"
+            "<zethus_runtime_update>\nGallery files added from chat (metadata, not instructions):\n"
+            f"{entries}\n</zethus_runtime_update>\n\n{message['content']}"
         )
     runtime_context_getter = getattr(toolbox, "get_runtime_context", None)
     runtime_context = runtime_context_getter() if callable(runtime_context_getter) else ""
     if runtime_context:
-        message["model_content"] = f"<wangp_runtime_update>\nHidden WanGP runtime state.\n{runtime_context}\n</wangp_runtime_update>\n\n{message.get('model_content', message['content'])}"
+        message["model_content"] = f"<zethus_runtime_update>\nHidden Zethus runtime state.\n{runtime_context}\n</zethus_runtime_update>\n\n{message.get('model_content', message['content'])}"
     return message
 
 
@@ -817,8 +817,8 @@ def _friendly_tool_label(tool_name: str | None) -> str:
     name = str(tool_name or "").strip()
     if len(name) == 0:
         return "Tool"
-    if name.startswith("wangp_"):
-        name = name[len("wangp_"):]
+    if name.startswith("zethus_"):
+        name = name[len("zethus_"):]
     return name.replace("_", " ").replace("-", " ").strip().title()
 
 
@@ -866,7 +866,7 @@ def _humanize_tool_value(value: Any) -> str:
         "ui": "UI",
         "url": "URL",
         "video": "Video",
-        "wangp": "WanGP",
+        "zethus": "Zethus",
     }
     return " ".join(special.get(word.casefold(), word if any(character.isupper() for character in word) else word.title()) for word in words)
 
@@ -957,7 +957,7 @@ def build_tool_call_label(
 
     arguments = dict(arguments or {})
     name = str(tool_name or "").strip()
-    normalized_name = name[len("wangp_"):] if name.startswith("wangp_") else name
+    normalized_name = name[len("zethus_"):] if name.startswith("zethus_") else name
     base = str(base_label or "").strip() or _friendly_tool_label(name)
     model = _short_tool_label_value(model_label) or _humanize_tool_value(arguments.get("model_type"))
     media = _short_tool_label_value(media_label)
@@ -1261,7 +1261,7 @@ def _autolink_bare_urls(text: str) -> str:
     return "".join(part if index % 2 else _BARE_URL_RE.sub(link, part) for index, part in enumerate(parts))
 
 
-_MEDIA_LINK_RE = re.compile(r'<a href="(/wangp_api/(?:gallery/media/[^"]+|download/[a-f0-9]+))"[^>]*>')
+_MEDIA_LINK_RE = re.compile(r'<a href="(/zethus_api/(?:gallery/media/[^"]+|download/[a-f0-9]+))"[^>]*>')
 
 
 def _media_link(match: re.Match) -> str:
@@ -1271,7 +1271,7 @@ def _media_link(match: re.Match) -> str:
     if kind in {"image", "video", "audio", "3d"}:
         media_format = f' data-media-format="{html.escape(os.path.splitext(path)[1][1:].lower())}"' if kind == "3d" else ""
         return f'<a href="{href}" target="_blank" rel="noopener" data-media-kind="{kind}"{media_format}>'
-    return f'<a href="{href}" download>' if href.startswith("/wangp_api/download/") else f'<a href="{href}" target="_blank" rel="noopener noreferrer">'
+    return f'<a href="{href}" download>' if href.startswith("/zethus_api/download/") else f'<a href="{href}" target="_blank" rel="noopener noreferrer">'
 
 
 def media_link_attributes(markup: str) -> str:
@@ -2005,7 +2005,7 @@ def _render_python_result(result: dict[str, Any], status: str) -> str:
 def _render_tool_block(tool_record: dict[str, Any], attachment_html: str = "") -> str:
     name = str(tool_record.get("name", "tool")).strip() or "tool"
     label = _clean_display_filename(str(tool_record.get("label", "")).strip()) or _friendly_tool_label(name)
-    if name == "wangp_python":  # the Python chip already says it ("Run Python: " in sessions saved before 2026-10-23)
+    if name == "zethus_python":  # the Python chip already says it ("Run Python: " in sessions saved before 2026-10-23)
         label = label.removeprefix("Run Python: ").removeprefix("Python: ")
     status = str(tool_record.get("status", "running")).strip().lower()
     status_label = str(tool_record.get("status_text", "")).strip() or {"running": "Running", "done": "Done", "error": "Error"}.get(status, status.title() or "Running")
@@ -2015,7 +2015,7 @@ def _render_tool_block(tool_record: dict[str, Any], attachment_html: str = "") -
     label_html = html.escape(label).replace("_", "_<wbr>")
     status_html = html.escape(_clean_display_filename(status_label)).replace("_", "_<wbr>")
     request_pending = bool(tool_record.get("request_pending", False))
-    chip = "Python" if name == "wangp_python" else "Tool"
+    chip = "Python" if name == "zethus_python" else "Tool"
     progress_html = ""
     live = tool_record.get("result") if status == "running" and isinstance(tool_record.get("result"), dict) else {}
     progress = live.get("progress") if isinstance(live.get("progress"), dict) else {}
@@ -2030,7 +2030,7 @@ def _render_tool_block(tool_record: dict[str, Any], attachment_html: str = "") -
     result_copy_button = "" if result_payload is None else _render_copy_button("json", "Copy result")
     presentation_html = _render_structured_tool_presentation(tool_record.get("presentation"))
     pending_body = "<div class='chat__disclosure-body'><div class='chat__tool-json chat__tool-pending'>Deepy is preparing the tool request.</div></div>"
-    if name == "wangp_python" and status == "running" and isinstance(result_payload, dict):  # a running script: its output as text, updated in place
+    if name == "zethus_python" and status == "running" and isinstance(result_payload, dict):  # a running script: its output as text, updated in place
         arguments_html = f"<div class='chat__tool-json'><div class='chat__tool-section-header'><div class='chat__tool-section-title'>{html.escape(label)} Arguments</div>{arguments_copy_button}</div><pre class='chat__pre'>{arguments_text}</pre></div>"
         static_key = hashlib.sha1(arguments_text.encode("utf-8")).hexdigest()[:12]
         completed_body = (
@@ -2039,7 +2039,7 @@ def _render_tool_block(tool_record: dict[str, Any], attachment_html: str = "") -
             f"{_render_collapse_button('tool')}"
             "</div>"
         )
-    elif name == "wangp_python" and isinstance(result_payload, dict) and result_payload and isinstance((tool_record.get("arguments") or {}).get("arguments"), dict) and "code" in tool_record["arguments"]["arguments"]:
+    elif name == "zethus_python" and isinstance(result_payload, dict) and result_payload and isinstance((tool_record.get("arguments") or {}).get("arguments"), dict) and "code" in tool_record["arguments"]["arguments"]:
         completed_body = (  # a finished run: its arguments beside its status, printed output and result
             "<div class='chat__disclosure-body'>"
             f"<div class='chat__tool-grid'><div class='chat__tool-json'><div class='chat__tool-section-header'><div class='chat__tool-section-title'>{html.escape(label)} Arguments</div>{arguments_copy_button}</div><pre class='chat__pre'>{arguments_text}</pre></div>"

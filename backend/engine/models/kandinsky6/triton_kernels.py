@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused Kandinsky 6 denoiser elementwise passes: FP32 arithmetic in registers, BF16 hidden states in memory. Each kernel follows
 the operation order of the PyTorch path; the row reductions of the norms (mean, variance, mean of squares) are summed in another order:
 rounding-level differences.
@@ -15,7 +15,7 @@ import triton.language as tl
 
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_kandinsky6_kernels", 1, "Kandinsky 6")
+_TUNER = LaunchTuner("zethus_kandinsky6_kernels", 1, "Kandinsky 6")
 _TUNE_ROWS = 8192  # rows of a call timed per candidate (at least 2048 rows to tune: smaller calls use the static configuration)
 
 

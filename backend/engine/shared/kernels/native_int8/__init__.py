@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """Experimental native W8A16 kernels. Load an explicitly built library before use."""
 import ctypes
 import os
@@ -13,22 +13,22 @@ _SCRATCH_BYTES = 16 * 1024 * 1024
 
 
 def library_path():
-    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "WanGP" / "kernels" / "native_int8_v3"
-    return root / ("wangp_int8.dll" if os.name == "nt" else "libwangp_int8.so")
+    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "Zethus" / "kernels" / "native_int8_v3"
+    return root / ("zethus_int8.dll" if os.name == "nt" else "libzethus_int8.so")
 
 
 def load_library(path=None):
     """Load outside CUDA graph capture; compilation is never triggered by inference."""
     global _library
     lib = ctypes.CDLL(str(Path(path or library_path()).resolve()))
-    lib.wangp_int8_abi.restype = ctypes.c_int
-    if lib.wangp_int8_abi() != 3:
+    lib.zethus_int8_abi.restype = ctypes.c_int
+    if lib.zethus_int8_abi() != 3:
         raise RuntimeError("Native INT8 library ABI mismatch; rebuild the library")
     ptr, integer, stride = ctypes.c_void_p, ctypes.c_int, ctypes.c_int64
-    lib.wangp_int8_linear.argtypes = [ptr] * 5 + [integer] * 3 + [stride, integer, integer, ptr]
-    lib.wangp_int8_linear.restype = integer
-    lib.wangp_int8_rotate.argtypes = [ptr, ptr, integer, integer, stride, integer, integer, ptr]
-    lib.wangp_int8_rotate.restype = integer
+    lib.zethus_int8_linear.argtypes = [ptr] * 5 + [integer] * 3 + [stride, integer, integer, ptr]
+    lib.zethus_int8_linear.restype = integer
+    lib.zethus_int8_rotate.argtypes = [ptr, ptr, integer, integer, stride, integer, integer, ptr]
+    lib.zethus_int8_rotate.restype = integer
     _library = lib
     for index in range(torch.cuda.device_count()):
         major, minor = torch.cuda.get_device_capability(index)
@@ -40,7 +40,7 @@ def _check_error(code):
         raise RuntimeError(f"Native INT8 CUDA launch failed with error {code}")
 
 
-@torch.library.custom_op("wangp_native_int8::linear", mutates_args=())
+@torch.library.custom_op("zethus_native_int8::linear", mutates_args=())
 def linear(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor | None = None, group: int = 0) -> torch.Tensor:
     """Compute X @ (INT8 weights * FP32 channel scales).T, optionally rotating X.
 
@@ -75,9 +75,9 @@ def linear(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor, bias: tor
                 tile = tile.contiguous()
             if group:
                 rotated = torch.empty_like(tile, memory_format=torch.contiguous_format)
-                _check_error(_library.wangp_int8_rotate(tile.data_ptr(), rotated.data_ptr(), len(tile), k, tile.stride(0), dtype, group, stream))
+                _check_error(_library.zethus_int8_rotate(tile.data_ptr(), rotated.data_ptr(), len(tile), k, tile.stride(0), dtype, group, stream))
                 tile = rotated
-            _check_error(_library.wangp_int8_linear(tile.data_ptr(), weight.data_ptr(), scale.data_ptr(), bias.data_ptr() if bias is not None else None, output[start:].data_ptr(), len(tile), n, k, tile.stride(0), dtype, _capabilities[x.device.index], stream))
+            _check_error(_library.zethus_int8_linear(tile.data_ptr(), weight.data_ptr(), scale.data_ptr(), bias.data_ptr() if bias is not None else None, output[start:].data_ptr(), len(tile), n, k, tile.stride(0), dtype, _capabilities[x.device.index], stream))
             del tile
             if group:
                 del rotated

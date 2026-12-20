@@ -4,8 +4,8 @@
         "architecture": "ti2v_2_2",
         "description": "Wan 2.2 Text 2 Video model 5B",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/wan2.2_text2video_5B_mbf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/wan2.2_text2video_5B_quanto_mbf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_text2video_5B_mbf16.safetensors",
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_text2video_5B_quanto_mbf16_int8.safetensors"
         ],
 		"settings_dir": [ "wan2_2_5B" ],		
         "group": "wan2_2"

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import MAGI_HELP
 from typing import Any, Dict, Tuple
@@ -9,7 +9,7 @@ from shared.utils.hf import build_hf_url
 from .prompt_enhancers import MAGI_HUMAN_ENHANCED_PROMPT
 
 
-MAGI_HUMAN_REPO = "DeepBeepMeep/MagiHuman"
+MAGI_HUMAN_REPO = "the mmgp author/MagiHuman"
 TEXT_ENCODER_FOLDER = "t5gemma-9b-9b-ul2"
 TEXT_ENCODER_BF16 = "t5gemma-9b-9b-ul2_bf16.safetensors"
 TEXT_ENCODER_QUANTO = "t5gemma-9b-9b-ul2_quanto_bf16_int8.safetensors"
@@ -128,7 +128,7 @@ class family_handler:
                 ],
             },
             {
-                "repoId": "DeepBeepMeep/Wan2.2",
+                "repoId": "the mmgp author/Wan2.2",
                 "sourceFolderList": [""],
                 "fileList": [["Wan2.2_VAE.safetensors"]],
             },

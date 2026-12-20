@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import ast
 import json
 import math
@@ -191,12 +191,12 @@ def _find_layer_config(layers, base):
 
 
 def convrot_group_size(in_features):
-    """Rotation group of a weight in WanGP's ConvRot checkpoints (shared/convert/convrot.py): 0 leaves the weight unquantized."""
+    """Rotation group of a weight in Zethus's ConvRot checkpoints (shared/convert/convrot.py): 0 leaves the weight unquantized."""
     return next((size for size in (256, 64, 16) if in_features % size == 0), 0)
 
 
-def _wangp_checkpoint(metadata):
-    # written by WanGP's ConvRot converters: every layer config follows convrot_group_size, so none needs reading from the file
+def _zethus_checkpoint(metadata):
+    # written by Zethus's ConvRot converters: every layer config follows convrot_group_size, so none needs reading from the file
     return isinstance(metadata, dict) and metadata.get("quantization_format") == "int8_convrot" and metadata.get("convrot_format") == "comfy_quant_v1"
 
 
@@ -243,7 +243,7 @@ def _rotate_activation(input, group_size):
 
 
 def _dtype_debug_enabled():
-    return os.environ.get("WAN2GP_INT8_CONVROT_DTYPE_DEBUG", "").lower() in ("1", "true", "yes", "on")
+    return os.environ.get("ZETHUS_INT8_CONVROT_DTYPE_DEBUG", "").lower() in ("1", "true", "yes", "on")
 
 
 def _debug_forward_dtype(module, input, rotated, qweight):
@@ -256,7 +256,7 @@ def _debug_forward_dtype(module, input, rotated, qweight):
     data = getattr(qweight, "_data", None)
     bias = getattr(module, "bias", None)
     print(
-        "[WAN2GP][INT8][dtype] "
+        "[ZETHUS][INT8][dtype] "
         f"{name}: input={getattr(input, 'dtype', None)} rotated={getattr(rotated, 'dtype', None)} "
         f"qweight={getattr(qweight, 'dtype', None)} data={getattr(data, 'dtype', None)} "
         f"scale={getattr(scale, 'dtype', None)} bias={getattr(bias, 'dtype', None)} "
@@ -266,7 +266,7 @@ def _debug_forward_dtype(module, input, rotated, qweight):
 
 def _collect_specs(state_dict, metadata=None):
     layers = _decode_metadata(metadata)
-    wangp = _wangp_checkpoint(metadata)
+    zethus = _zethus_checkpoint(metadata)
     specs = []
     for key, tensor in state_dict.items():
         if not key.endswith(".weight") or getattr(tensor, "dtype", None) != torch.int8:
@@ -277,7 +277,7 @@ def _collect_specs(state_dict, metadata=None):
         if scale is None or getattr(scale, "dtype", None) is None:
             continue
         config = _find_layer_config(layers, base)
-        if not config and wangp and (group_size := convrot_group_size(tensor.shape[1])):
+        if not config and zethus and (group_size := convrot_group_size(tensor.shape[1])):
             config = {"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": group_size}
         if not config and getattr(quant_config, "dtype", None) == torch.uint8:
             config = _decode_json_tensor(quant_config)
@@ -466,10 +466,10 @@ class QLinearInt8ConvRot(QModuleMixin, torch.nn.Linear):
             if self.weight_qtype == _QINT8_CONVROT_QTYPE:
                 input = _rotate_activation(input, self._convrot_group_size)
             return cpu_linear.linear(qweight, input, self.bias, input.dtype)
-        prepared = getattr(self, '_wangp_prequantized_input', None)
+        prepared = getattr(self, '_zethus_prequantized_input', None)
         if prepared is not None:
             return int8_backend.linear_prequantized(qweight, self.bias, *prepared)
-        fusion = getattr(self, '_wangp_linear_fusion', None)
+        fusion = getattr(self, '_zethus_linear_fusion', None)
         if fusion is not None:
             return int8_backend.linear_fused(input, qweight, self.bias, self._convrot_group_size, *fusion)
         if not torch.compiler.is_compiling() and _is_fake_tensor(input):

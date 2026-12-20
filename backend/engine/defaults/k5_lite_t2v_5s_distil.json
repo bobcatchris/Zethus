@@ -5,7 +5,7 @@
         "description": "Kandinsky 5.0 Video Lite is a line-up of 2B models that generates high-quality HD videos from English and Russian prompts with controllable camera motion.",
         "group": "kandinsky5",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Kandinsky5/resolve/main/kandinsky5lite_t2v_distilled16steps_5s_bf16.safetensors"
+            "https://huggingface.co/the mmgp author/Kandinsky5/resolve/main/kandinsky5lite_t2v_distilled16steps_5s_bf16.safetensors"
         ],
         "k5_config_overrides": {
             "metrics": {

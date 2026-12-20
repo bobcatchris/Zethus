@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """Shared SwiGLU expert execution. Architecture code supplies routing, not residency, and quantization handlers supply the storage
 formats and their kernels (ExpertFormat)."""
 import ctypes

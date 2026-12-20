@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Torch default device policy for a model's generate() call.
 
 mmgp installs torch.set_default_device("cuda") when it loads a pipeline, so tensors created without an explicit device
@@ -6,7 +6,7 @@ land on the GPU. That default is a TorchFunctionMode: every torch call made by t
 which costs a measurable share of host time in host-bound phases. Models whose model definition declares
 "device_explicit": True create every tensor with an explicit device and run their generate() without any default device.
 
-WANGP_AUDIT_DEFAULT_DEVICE=<log path> keeps the current default and appends, for each generate() call, every
+ZETHUS_AUDIT_DEFAULT_DEVICE=<log path> keeps the current default and appends, for each generate() call, every
 factory call that relied on it (file:line, calling function, torch function, count).
 """
 import collections
@@ -63,7 +63,7 @@ def keep_default_device():
 
 @contextlib.contextmanager
 def generation_default_device(model_def, label=""):
-    audit_path = os.environ.get("WANGP_AUDIT_DEFAULT_DEVICE", "")
+    audit_path = os.environ.get("ZETHUS_AUDIT_DEFAULT_DEVICE", "")
     if audit_path:
         mode = _DefaultDeviceAudit()
         try:

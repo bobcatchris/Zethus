@@ -38,7 +38,7 @@ Speaker 1:
 [whispering] Parce que tu as garde la cle.
 ```
 
-WanGP generates every turn as a separate H3 segment, dynamically compiles the full six-section Ref2VA prompt, removes unexpected speech before and after the requested line with Whisper, then joins the turns. Audio References 1 to 3 belong to Speakers 1 to 3. A speaker without an uploaded reference uses their first generated turn as the voice reference for later turns.
+Zethus generates every turn as a separate H3 segment, dynamically compiles the full six-section Ref2VA prompt, removes unexpected speech before and after the requested line with Whisper, then joins the turns. Audio References 1 to 3 belong to Speakers 1 to 3. A speaker without an uploaded reference uses their first generated turn as the voice reference for later turns.
 """
 
 _SPEAKER_HEADER = re.compile(r"^\s*Speaker\s*(\d+)\s*(?:\{([^{}\n]*)\})?\s*:\s*", re.IGNORECASE | re.MULTILINE)

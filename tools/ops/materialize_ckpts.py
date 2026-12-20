@@ -1,9 +1,9 @@
 """Materialize the active checkpoint families into real files on S: (Z-096).
 
 The workspace store `S:\\Zethus\\ckpts` advertises the production families through symlinks whose
-targets live on `G:\\1ai\\Wan2GP\\ckpts`. This tool replaces the ACTIVE families' links with real
+targets live on `G:\\1ai\\ZETHUS_REFERENCE\\ckpts`. This tool replaces the ACTIVE families' links with real
 copies on S:, hardlinks the duplicate root `qwen_vae.safetensors` to its category copy, and removes
-ONLY the unreferenced symlink reparse points - **no file under `G:\\1ai\\Wan2GP\\ckpts` is ever
+ONLY the unreferenced symlink reparse points - **no file under `G:\\1ai\\ZETHUS_REFERENCE\\ckpts` is ever
 touched, opened for writing, renamed or deleted; the tool asserts `os.path.islink` before every
 unlink.**
 
@@ -31,7 +31,7 @@ BACKEND = ROOT / "backend"
 sys.path.insert(0, str(BACKEND))
 
 CKPTS = Path(r"S:\Zethus\ckpts")
-G_ROOT = Path(r"G:\1ai\Wan2GP\ckpts")
+G_ROOT = Path(r"G:\1ai\Zethus\ckpts")
 
 # The production families whose checkpoints must become real local files (owner's Z-096 list).
 # The owner's Z-096 list. sulphur is deliberately ABSENT: the same message names it unreferenced.
@@ -114,7 +114,7 @@ def g_symlinks() -> list[Path]:
                     target = Path(os.readlink(p))
                 except OSError:
                     continue
-                if str(target).lower().startswith(str(G_ROOT).lower()) or "\\Wan2GP\\" in str(target):
+                if str(target).lower().startswith(str(G_ROOT).lower()) or "\\ZETHUS_REFERENCE\\" in str(target):
                     found.append(p)
     return sorted(found)
 

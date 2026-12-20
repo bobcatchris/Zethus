@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +46,7 @@ class ClaudeAuthenticationRequired(ClaudeSetupRequired):
     preserve_backend = True
 
     def __init__(self) -> None:
-        super().__init__(f"Claude Code needs sign-in. Run `claude auth login --claudeai` using the configured Claude executable, then retry. [Authentication help]({CLAUDE_AUTH_DOCS_URL})\n\nWanGP does not receive or store your password or tokens.")
+        super().__init__(f"Claude Code needs sign-in. Run `claude auth login --claudeai` using the configured Claude executable, then retry. [Authentication help]({CLAUDE_AUTH_DOCS_URL})\n\nZethus does not receive or store your password or tokens.")
 
 
 def _resolve_claude_executable(configured: str) -> str:
@@ -82,7 +82,7 @@ class ClaudeBackend:
         self._cancelled = False
         self._client = None
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._temp_dir = tempfile.TemporaryDirectory(prefix="wangp-claude-")
+        self._temp_dir = tempfile.TemporaryDirectory(prefix="zethus-claude-")
 
     @staticmethod
     def _run_async(awaitable):
@@ -104,10 +104,10 @@ class ClaudeBackend:
             import claude_agent_sdk as sdk
         except ImportError as exc:
             detected = _resolve_claude_executable(str(self.profile.get("executable", "claude") or "claude"))
-            detected_note = " WanGP found your Claude Code executable and will reuse it once the SDK bridge is installed." if detected else ""
-            raise ClaudeSetupRequired(f"Claude Agent SDK is not installed.{detected_note} Run `pip install {CLAUDE_SDK_INSTALL_SPEC}` in WanGP's Python environment, then authenticate once with Claude Code. Do not install the unpinned latest SDK because it replaces WanGP's MCP/Pydantic stack. [Authentication help]({CLAUDE_AUTH_DOCS_URL})") from exc
+            detected_note = " Zethus found your Claude Code executable and will reuse it once the SDK bridge is installed." if detected else ""
+            raise ClaudeSetupRequired(f"Claude Agent SDK is not installed.{detected_note} Run `pip install {CLAUDE_SDK_INSTALL_SPEC}` in Zethus's Python environment, then authenticate once with Claude Code. Do not install the unpinned latest SDK because it replaces Zethus's MCP/Pydantic stack. [Authentication help]({CLAUDE_AUTH_DOCS_URL})") from exc
         if str(getattr(sdk, "__version__", "") or "") != CLAUDE_SDK_INSTALL_SPEC.rsplit("==", 1)[-1]:
-            raise ClaudeSetupRequired(f"WanGP requires {CLAUDE_SDK_INSTALL_SPEC} for compatible thought summaries and MCP tools. Run `pip install --upgrade {CLAUDE_SDK_INSTALL_SPEC}` in WanGP's Python environment.")
+            raise ClaudeSetupRequired(f"Zethus requires {CLAUDE_SDK_INSTALL_SPEC} for compatible thought summaries and MCP tools. Run `pip install --upgrade {CLAUDE_SDK_INSTALL_SPEC}` in Zethus's Python environment.")
         return sdk
 
     def _options(self, sdk, system_prompt: str, mcp_servers: dict[str, Any], allowed_tools: list[str]) -> Any:
@@ -136,9 +136,9 @@ class ClaudeBackend:
         if self._session_id:
             options_kwargs["resume"] = self._session_id
         if option_fields and "thinking" not in option_fields:
-            raise ClaudeSetupRequired(f"Claude thought summaries require a compatible Claude Agent SDK. Run `pip install {CLAUDE_SDK_INSTALL_SPEC}` in WanGP's Python environment.")
+            raise ClaudeSetupRequired(f"Claude thought summaries require a compatible Claude Agent SDK. Run `pip install {CLAUDE_SDK_INSTALL_SPEC}` in Zethus's Python environment.")
         if options_kwargs.get("effort") and option_fields and "effort" not in option_fields:
-            raise ClaudeSetupRequired(f"Claude reasoning effort requires a compatible Claude Agent SDK. Run `pip install {CLAUDE_SDK_INSTALL_SPEC}` in WanGP's Python environment.")
+            raise ClaudeSetupRequired(f"Claude reasoning effort requires a compatible Claude Agent SDK. Run `pip install {CLAUDE_SDK_INSTALL_SPEC}` in Zethus's Python environment.")
         return sdk.ClaudeAgentOptions(**options_kwargs)
 
     async def _run(self, text: str, system_prompt: str, tools: Sequence[dict[str, Any]], images: Sequence[str], on_event: EventCallback, call_tool: ToolCallback, should_stop: StopCallback) -> str:
@@ -158,10 +158,10 @@ class ClaudeBackend:
                 return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
 
             sdk_tools.append(sdk.tool(name, str(function.get("description", "") or ""), dict(function.get("parameters", {}) or {}))(handler))
-            allowed_tools.append(f"mcp__wangp__{name}")
-        mcp_servers = {"wangp": sdk.create_sdk_mcp_server(name="wangp", version="1", tools=sdk_tools)} if sdk_tools else {}
+            allowed_tools.append(f"mcp__zethus__{name}")
+        mcp_servers = {"zethus": sdk.create_sdk_mcp_server(name="zethus", version="1", tools=sdk_tools)} if sdk_tools else {}
         if mcp_servers:
-            _restore_mcp_content_contract(mcp_servers["wangp"], sdk_tools)
+            _restore_mcp_content_contract(mcp_servers["zethus"], sdk_tools)
         prompt: Any = str(text or "")
         if images:
             async def multimodal_prompt():

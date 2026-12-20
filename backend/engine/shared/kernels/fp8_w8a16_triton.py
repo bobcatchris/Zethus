@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Weight-only FP8 matmul (W8A16) for Quanto qfloat8 and scaled FP8 weights: each tile of FP8 weights is decoded in registers,
 multiplied by its scale and rounded to the compute dtype exactly as the dequantization does, then multiplied with the 16-bit
 activations on the tensor cores (fp32 accumulation). The weight matrix is never materialized: same values as dequantization + matmul
@@ -13,7 +13,7 @@ compilation, on representative rows of a real call (the call's own input and out
 waits for a call of at least 4096 tokens and uses 4096 of them), keeping a candidate only when it is at least 2% faster; the results go
 to a cache file shared by the sessions. A new resolution reuses its slots: no tuning, and no compilation (the kernel is not
 specialized on the number of tokens).
-WAN2GP_FP8_TRITON_AUTOTUNE=0 keeps the static configurations; WAN2GP_FP8_TRITON_AUTOTUNE_MAX_SLOTS bounds the slots tuned per process."""
+ZETHUS_FP8_TRITON_AUTOTUNE=0 keeps the static configurations; ZETHUS_FP8_TRITON_AUTOTUNE_MAX_SLOTS bounds the slots tuned per process."""
 import json
 import os
 import threading
@@ -27,7 +27,7 @@ import triton.language as tl
 from shared.kernels import dispatch
 
 _CACHE_VERSION = 6  # bump when the kernel, the slots or the benchmark change: tuned configurations of other versions are ignored
-_CACHE_PATH = Path(os.environ.get("WAN2GP_FP8_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "wan2gp_fp8_w8a16_cache.json")).expanduser()
+_CACHE_PATH = Path(os.environ.get("ZETHUS_FP8_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "zethus_fp8_w8a16_cache.json")).expanduser()
 _DECODE = {"native": 0, torch.float8_e4m3fn: 1, torch.float8_e5m2: 2}
 # (BLOCK_M, BLOCK_N, BLOCK_K, warps, stages); the first one of each slot is its static configuration (the most frequent winner on
 # an RTX 5090 for LTX-2, Z-Image and synthetic shapes)
@@ -38,8 +38,8 @@ _CANDIDATES = {
               (256, 128, 64, 8, 3), (128, 256, 64, 8, 3)],
 }
 _LARGE_MIN_TOKENS = _LARGE_TUNE_TOKENS = 4096  # shorter calls tie between configurations: they would not pick the one of long calls
-_TUNING = os.environ.get("WAN2GP_FP8_TRITON_AUTOTUNE", "1") != "0"
-_MAX_SLOTS = int(os.environ.get("WAN2GP_FP8_TRITON_AUTOTUNE_MAX_SLOTS", "32"))
+_TUNING = os.environ.get("ZETHUS_FP8_TRITON_AUTOTUNE", "1") != "0"
+_MAX_SLOTS = int(os.environ.get("ZETHUS_FP8_TRITON_AUTOTUNE_MAX_SLOTS", "32"))
 _MIN_SPEEDUP = 1.02
 _lock = threading.Lock()
 _tuned = None
@@ -158,7 +158,7 @@ def _ieee_dot(device):
 def _decode_mode(weight):
     # Native float8 conversion needs sm89 or later; a HIP device has no such conversion in Triton, so its weights are read as bytes.
     found = dispatch.capability(weight.device.index)
-    native = os.environ.get("WAN2GP_FP8_TRITON_DECODE", "") != "bits" and found is not None and found >= (8, 9)
+    native = os.environ.get("ZETHUS_FP8_TRITON_DECODE", "") != "bits" and found is not None and found >= (8, 9)
     return _DECODE["native"] if native else _DECODE[weight.dtype]
 
 

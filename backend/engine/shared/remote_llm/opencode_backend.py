@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import os
@@ -158,16 +158,16 @@ class OpenCodeBackend:
         self._ensure_server()
         if self._session_id:
             return
-        result = self._request("POST", "/session", json={"title": "WanGP Deepy"})
+        result = self._request("POST", "/session", json={"title": "Zethus Deepy"})
         self._session_id = str(result.get("id", "") or "")
         if not self._session_id:
             raise RuntimeError("OpenCode did not return a session id.")
         if self.toolbox is not None:
-            proxy = build_tool_proxy(tools, lambda name, arguments: self._call_tool(name, arguments) if self._call_tool is not None else {"status": "error", "tool": name, "error": "WanGP tool bridge is not active."})
+            proxy = build_tool_proxy(tools, lambda name, arguments: self._call_tool(name, arguments) if self._call_tool is not None else {"status": "error", "tool": name, "error": "Zethus tool bridge is not active."})
             self._bridge = MCPHttpBridge(proxy)
             url = self._bridge.start()
             try:
-                self._request("POST", "/mcp", json={"name": "wangp", "config": {"type": "remote", "url": url, "oauth": False, "codemode": False}}, timeout=15)
+                self._request("POST", "/mcp", json={"name": "zethus", "config": {"type": "remote", "url": url, "oauth": False, "codemode": False}}, timeout=15)
             except Exception:
                 self._bridge.close()
                 self._bridge = None
@@ -265,10 +265,10 @@ class OpenCodeBackend:
             except BaseException as exc:
                 error_box.append(exc)
 
-        event_worker = threading.Thread(target=read_events, name="wangp-opencode-events", daemon=True)
+        event_worker = threading.Thread(target=read_events, name="zethus-opencode-events", daemon=True)
         event_worker.start()
         stream_ready.wait(timeout=3)
-        worker = threading.Thread(target=request_turn, name="wangp-opencode-turn", daemon=True)
+        worker = threading.Thread(target=request_turn, name="zethus-opencode-turn", daemon=True)
         worker.start()
         message_roles: dict[str, str] = {}
         part_messages: dict[str, str] = {}

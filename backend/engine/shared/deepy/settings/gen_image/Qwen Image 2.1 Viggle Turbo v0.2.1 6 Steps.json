@@ -12,7 +12,7 @@
     "batch_size": 1,
     "video_prompt_type": "",
     "prompt_enhancer": "",
-    "activated_loras": ["https://huggingface.co/DeepBeepMeep/Qwen_image_2/resolve/main/loras/Qwen-Image-2.1-viggle-turbo-v0.2.1-6step-lora-r256.safetensors"],
+    "activated_loras": ["https://huggingface.co/the mmgp author/Qwen_image_2/resolve/main/loras/Qwen-Image-2.1-viggle-turbo-v0.2.1-6step-lora-r256.safetensors"],
     "loras_multipliers": "1",
     "remove_background_images_ref": 0,
     "custom_settings": {

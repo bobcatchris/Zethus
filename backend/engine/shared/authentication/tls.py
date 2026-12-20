@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """TLS settings and HTTP-to-HTTPS redirects for every network interface."""
 import os
 
@@ -7,11 +7,11 @@ from starlette.responses import RedirectResponse
 
 
 def tls_options(args, port):
-    cert = args.ssl_certfile or os.getenv("WANGP_SSL_CERT")
-    key = args.ssl_keyfile or os.getenv("WANGP_SSL_KEY")
+    cert = args.ssl_certfile or os.getenv("ZETHUS_SSL_CERT")
+    key = args.ssl_keyfile or os.getenv("ZETHUS_SSL_KEY")
     https_port = args.https_port
     if bool(cert) != bool(key) or (https_port is not None and not cert):
-        raise ValueError("HTTPS requires both --ssl-certfile and --ssl-keyfile (or WANGP_SSL_CERT and WANGP_SSL_KEY).")
+        raise ValueError("HTTPS requires both --ssl-certfile and --ssl-keyfile (or ZETHUS_SSL_CERT and ZETHUS_SSL_KEY).")
     if https_port is not None and (not 1 <= https_port <= 65535 or https_port == port):
         raise ValueError("--https-port must be between 1 and 65535 and differ from the main port.")
     if cert:
@@ -47,7 +47,7 @@ def run_http_and_https(http_config, https_config):
         finally:
             https.should_exit = True
 
-    worker = threading.Thread(target=serve_http, name="WanGP HTTP Redirect")
+    worker = threading.Thread(target=serve_http, name="Zethus HTTP Redirect")
     worker.start()
     try:
         https.run()

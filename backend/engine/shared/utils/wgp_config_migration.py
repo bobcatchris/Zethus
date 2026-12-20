@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.config_store import write_config
 from decimal import Decimal, InvalidOperation
 
@@ -31,22 +31,22 @@ PROMPT_ENHANCER_QWEN_MIN_VRAM_GB = 10
 DEEPY_DEFAULT_ENABLED = 1
 MEDIAFLOW_PLUGIN_ID = "media_flow"
 PLUGIN_ID_MIGRATIONS = {
-    "wan2gp-about": "about",
-    "wan2gp-configuration": "configuration",
-    "wan2gp-downloads": "downloads",
-    "wan2gp-guides": "guides",
-    "wan2gp-media-flow": MEDIAFLOW_PLUGIN_ID,
-    "wan2gp-mediaflow": MEDIAFLOW_PLUGIN_ID,
+    "zethus-about": "about",
+    "zethus-configuration": "configuration",
+    "zethus-downloads": "downloads",
+    "zethus-guides": "guides",
+    "zethus-media-flow": MEDIAFLOW_PLUGIN_ID,
+    "zethus-mediaflow": MEDIAFLOW_PLUGIN_ID,
     "media-flow": MEDIAFLOW_PLUGIN_ID,
-    "wan2gp-models-manager": "models_manager",
+    "zethus-models-manager": "models_manager",
     "models-manager": "models_manager",
-    "wan2gp-motion-designer": "motion_designer",
+    "zethus-motion-designer": "motion_designer",
     "motion-designer": "motion_designer",
-    "wan2gp-plugin-manager": "plugin_manager",
+    "zethus-plugin-manager": "plugin_manager",
     "plugin-manager": "plugin_manager",
-    "wan2gp-process-full-video": MEDIAFLOW_PLUGIN_ID,
-    "wan2gp-sample": "sample",
-    "wan2gp-video-mask-creator": "video_mask_creator",
+    "zethus-process-full-video": MEDIAFLOW_PLUGIN_ID,
+    "zethus-sample": "sample",
+    "zethus-video-mask-creator": "video_mask_creator",
     "video-mask-creator": "video_mask_creator",
 }
 PROTECTED_PLUGIN_IDS = {

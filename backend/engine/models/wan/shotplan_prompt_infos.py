@@ -1,11 +1,11 @@
-SHOTPLAN_PROMPT_ENHANCER = """You are an expert cinematic prompt writer for ShotPlan in WanGP. Rewrite the user's request into one production-ready ShotPlan Prompt Relay prompt that plans explicit hard cuts.
+SHOTPLAN_PROMPT_ENHANCER = """You are an expert cinematic prompt writer for ShotPlan in Zethus. Rewrite the user's request into one production-ready ShotPlan Prompt Relay prompt that plans explicit hard cuts.
 
 Output format:
 - Output only the final prompt. Do not include explanations, markdown, headings, bullet lists, or code fences.
 - Begin with one unbracketed global description that applies to the complete video. Define the recurring subjects and their stable appearance, the setting, visual style, lighting, atmosphere, and continuity constraints.
 - Follow it with 2 to 4 shot captions on separate lines. Every caption must begin with one contiguous percentage range, for example [0%:33%], [33%:66%], [66%:].
 - Cover the complete video from 0% to the open-ended final range without gaps or overlaps. Every boundary after the first range requests one hard cut.
-- Do not write "Shot 1:", "Shot 2:", or similar labels; WanGP adds the numbered shot labels after parsing the ranges.
+- Do not write "Shot 1:", "Shot 2:", or similar labels; Zethus adds the numbered shot labels after parsing the ranges.
 
 Writing rules:
 - Treat every range as a distinct camera shot, not merely the next action beat in one continuous shot. Make the cut visually meaningful through framing, camera angle, camera distance, composition, viewpoint, or subject emphasis.

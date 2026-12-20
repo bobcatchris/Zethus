@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Use bundled CUDA/HIP helpers for the validated Windows Triton stacks only."""
 import sys
 
@@ -42,7 +42,7 @@ def install_prebuilt_helper():
     if triton.__version__ != release.split(".post")[0]:
         return False
     original = driver.compile_module_from_src
-    if getattr(original, "_wangp_prebuilt", False):
+    if getattr(original, "_zethus_prebuilt", False):
         return True
     # An embedding application may already have initialized Triton. Do not mix
     # extension types with kernel arguments created by its existing helper.
@@ -61,7 +61,7 @@ def install_prebuilt_helper():
         with lock:
             source = Path(driver.__file__).with_name("driver.c").read_text(encoding="utf-8") if hip else src
             if hashlib.sha256(source.encode("utf-8")).hexdigest() != build["driver_source_sha256"]:
-                raise RuntimeError(f"WanGP's prebuilt {label} helper does not match Triton's driver.c. Reinstall the official triton-windows wheel.")
+                raise RuntimeError(f"Zethus's prebuilt {label} helper does not match Triton's driver.c. Reinstall the official triton-windows wheel.")
             if hip:
                 runtime_path = driver._get_path_to_hip_runtime_dylib().replace("\\", "\\\\")
                 if src != source.replace("/*py_libhip_search_path*/", runtime_path, 1):
@@ -70,20 +70,20 @@ def install_prebuilt_helper():
                 driver_text = Path(driver.__file__).read_text(encoding="utf-8")
                 python_hash = build["driver_python_sha256"] if hip else manifest["driver_python_sha256"]
                 if hashlib.sha256(driver_text.encode("utf-8")).hexdigest() != python_hash:
-                    raise RuntimeError(f"WanGP's prebuilt {label} helper does not match Triton's driver.py. Reinstall the official triton-windows wheel.")
+                    raise RuntimeError(f"Zethus's prebuilt {label} helper does not match Triton's driver.py. Reinstall the official triton-windows wheel.")
                 try:
                     data = binary.read_bytes()
                 except OSError as error:
-                    raise RuntimeError(f"WanGP's prebuilt {label} helper is unavailable: {binary}. Restore this file from the WanGP repository and check antivirus history.") from error
+                    raise RuntimeError(f"Zethus's prebuilt {label} helper is unavailable: {binary}. Restore this file from the Zethus repository and check antivirus history.") from error
                 if hashlib.sha256(data).hexdigest() != manifest["binary_sha256"]:
-                    raise RuntimeError(f"WanGP's prebuilt {label} helper checksum differs. Restore the helper from the WanGP repository.")
+                    raise RuntimeError(f"Zethus's prebuilt {label} helper checksum differs. Restore the helper from the Zethus repository.")
                 spec = importlib.util.spec_from_file_location(helper_name, binary)
                 module = importlib.util.module_from_spec(spec)
                 spec.loader.exec_module(module)
                 loaded = module
-                print(f"[Triton] Using WanGP's Prebuilt {label} Helper ({release})")
+                print(f"[Triton] Using Zethus's Prebuilt {label} Helper ({release})")
             return loaded
 
-    compile_or_load._wangp_prebuilt = True
+    compile_or_load._zethus_prebuilt = True
     driver.compile_module_from_src = compile_or_load
     return True

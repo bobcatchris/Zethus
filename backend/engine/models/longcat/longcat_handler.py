@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import longcat_help
 import torch
@@ -53,8 +53,8 @@ class family_handler:
         }
         text_encoder_folder = "umt5-xxl"
         extra_model_def["text_encoder_URLs"] = [
-            build_hf_url("DeepBeepMeep/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
-            build_hf_url("DeepBeepMeep/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
+            build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
+            build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
         ]
         extra_model_def["text_encoder_folder"] = text_encoder_folder
 
@@ -107,7 +107,7 @@ class family_handler:
                         "transformer_config": "models/longcat/configs/longcat_avatar_v1_5.json",
                         "audio_encoder_type": "whisper-large-v3",
                         "audio_encoder_folder": "whisper-large-v3",
-                        "distill_lora_URL": build_hf_url("DeepBeepMeep/LongCat", "longcat_avatar_v1_5", "dmd_lora.safetensors"),
+                        "distill_lora_URL": build_hf_url("the mmgp author/LongCat", "longcat_avatar_v1_5", "dmd_lora.safetensors"),
                     }
                 )
 
@@ -129,7 +129,7 @@ class family_handler:
     def query_model_files(computeList, base_model_type, model_def=None):
         download_def = [
             {
-                "repoId": "DeepBeepMeep/Wan2.1",
+                "repoId": "the mmgp author/Wan2.1",
                 "sourceFolderList": ["umt5-xxl"],
                 "fileList": [["special_tokens_map.json", "spiece.model", "tokenizer.json", "tokenizer_config.json"]],
             }
@@ -137,7 +137,7 @@ class family_handler:
         if base_model_type == "longcat_avatar_v1_5":
             download_def.append(
                 {
-                    "repoId": "DeepBeepMeep/LongCat",
+                    "repoId": "the mmgp author/LongCat",
                     "sourceFolderList": ["whisper-large-v3"],
                     "fileList": [["config.json", "generation_config.json", "model.safetensors", "preprocessor_config.json"]],
                 }
@@ -147,7 +147,7 @@ class family_handler:
             download_def.append(query_download_def(include_readme=True))
         download_def += [
             {
-                "repoId": "DeepBeepMeep/Wan2.1",
+                "repoId": "the mmgp author/Wan2.1",
                 "sourceFolderList": [""],
                 "fileList": [["Wan2.1_VAE_bf16.safetensors"]],
             }

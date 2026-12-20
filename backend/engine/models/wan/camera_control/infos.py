@@ -85,7 +85,7 @@ UNI3C_INFOS = f"""
 # Uni3C Camera Control 14B
 
 Uni3C adds a ControlNet to the Wan2.1 Image2Video 14B 720p model to move the camera precisely around the scene of a start image.
-WanGP estimates the depth of the start image (Depth Anything 3 Metric), lifts it to a 3D point cloud, renders that cloud along the
+Zethus estimates the depth of the start image (Depth Anything 3 Metric), lifts it to a 3D point cloud, renders that cloud along the
 chosen camera path and gives the renders, the areas they do not cover and the camera rays to the ControlNet. The video keeps the
 geometry of the scene while the model fills in what the start image does not show.
 
@@ -122,6 +122,6 @@ keep camera words consistent with it or leave them out. Upstream's default promp
 blue sky, realistic photography, high detail.`
 """
 
-UNI3C_DEEPY_INFOS = """Uni3C 14B (Wan2.1 I2V 720p + ControlNet): moves the camera around the scene of a required start image (`image_prompt_type` `S`, `image_start`). WanGP estimates depth, lifts a point cloud and renders it along the path to guide the video. `model_mode` = camera preset (push_in, pull_back, truck_left/right, pedestal_up/down, pan_left_45/right_45, tilt_up_45/down_45, arc_left_45/right_45, crane_*, bird_view, zoom_in/out, dolly_zoom, left/right_front_zoom, close_crane_above/below); `custom_settings.camera_strength` scales it (100 default). `custom_guide` = optional custom path (.npz cam_c2w + intrinsics in meters of the scene, or CameraCtrl .txt). 832x480, 81 frames, 16 fps, 50 steps, guidance 5, shift 5; no sliding windows. Hidden areas are invented; no SMPL human-motion control."""
+UNI3C_DEEPY_INFOS = """Uni3C 14B (Wan2.1 I2V 720p + ControlNet): moves the camera around the scene of a required start image (`image_prompt_type` `S`, `image_start`). Zethus estimates depth, lifts a point cloud and renders it along the path to guide the video. `model_mode` = camera preset (push_in, pull_back, truck_left/right, pedestal_up/down, pan_left_45/right_45, tilt_up_45/down_45, arc_left_45/right_45, crane_*, bird_view, zoom_in/out, dolly_zoom, left/right_front_zoom, close_crane_above/below); `custom_settings.camera_strength` scales it (100 default). `custom_guide` = optional custom path (.npz cam_c2w + intrinsics in meters of the scene, or CameraCtrl .txt). 832x480, 81 frames, 16 fps, 50 steps, guidance 5, shift 5; no sliding windows. Hidden areas are invented; no SMPL human-motion control."""
 
 UNI3C_DEEPY_PROMPT_INFOS = """Describe the start image and its motion (subjects, actions, light, style); keep camera words consistent with the path or omit them. Neutral prompt: `This video describes a slow and stable camera movement with high quality and high definition.`"""

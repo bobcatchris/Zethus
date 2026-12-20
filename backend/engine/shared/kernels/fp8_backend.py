@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """FP8 math kernels of FP8 checkpoints (Quanto qfloat8 weights and shared.qtypes.scaled_fp8 weights), chosen in the configuration
 (fp8_kernels):
 - pytorch: each weight is dequantized whole (copies of its size in 16 bits) before a 16-bit matmul;
@@ -6,7 +6,7 @@
   pytorch up to the order of the sums;
 - cuda: FP8 tensor cores (torch._scaled_mm, cuBLASLt, RTX 40xx and later): the activations are also quantized to FP8 (one scale per
   call), fastest, lower precision;
-- auto: the fastest available (cuda, then triton, then pytorch), as WanGP's FP8 checkpoints used FP8 tensor cores before.
+- auto: the fastest available (cuda, then triton, then pytorch), as Zethus's FP8 checkpoints used FP8 tensor cores before.
 Block-scaled FP8 weights (shared.qtypes.block_scaled: one scale per 128 x 128 block, or per output channel and 128-element block of K)
 run on WGPKernels' FP8 GEMMs with E4M3 activations (quantized per row and 128 columns, approximate) under the cuda choice, else with
 16-bit activations (exact, the weights decoded in registers): WGPKernels' W8A16 kernels when its library has them, else the Triton block
@@ -150,7 +150,7 @@ def _register_ops():
     if _ops_registered:
         return
 
-    @torch.library.custom_op("wan2gp_fp8::linear", mutates_args=())
+    @torch.library.custom_op("zethus_fp8::linear", mutates_args=())
     def linear_op(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor | None, cuda: bool) -> torch.Tensor:
         return _linear_impl(x, weight, scale, bias, cuda)
 
@@ -165,7 +165,7 @@ def matmul(x, weight, scale, bias, cuda):
     """x (M, K) @ (weight (N, K) float8 * scale (1 or N values, in x's dtype))^T + bias with the selected kernels (FP8 tensor cores
     when cuda, else the Triton weight-only kernel), in x's dtype."""
     if torch.compiler.is_compiling() or is_fake(x):  # tracing (Dynamo also runs tensor methods on fake tensors): the opaque op
-        return torch.ops.wan2gp_fp8.linear(x, weight, scale, bias, cuda)
+        return torch.ops.zethus_fp8.linear(x, weight, scale, bias, cuda)
     return _linear_impl(x, weight, scale, bias, cuda)
 
 

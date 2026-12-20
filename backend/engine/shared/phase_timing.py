@@ -1,9 +1,9 @@
 """Opt-in phase timing for headless benchmarks.
 
-Enable with ``WANGP_PHASE_TIMING=1``. Each call emits one machine-parsable line::
+Enable with ``ZETHUS_PHASE_TIMING=1``. Each call emits one machine-parsable line::
 
-    [WANGP-PHASE] <name> <seconds>
-    [WANGP-NOTE] <free text>
+    [ZETHUS-PHASE] <name> <seconds>
+    [ZETHUS-NOTE] <free text>
 
 so a harness running ``wgp.py --process`` can attribute wall-clock across the
 pipeline stages (T5 encode, denoise, VAE decode, file write) instead of
@@ -14,10 +14,10 @@ nothing and pays only a ``perf_counter()`` call per instrumented site.
 import os
 import time
 
-ENABLED = os.environ.get("WANGP_PHASE_TIMING", "") == "1"
+ENABLED = os.environ.get("ZETHUS_PHASE_TIMING", "") == "1"
 
-PREFIX = "[WANGP-PHASE]"
-NOTE_PREFIX = "[WANGP-NOTE]"
+PREFIX = "[ZETHUS-PHASE]"
+NOTE_PREFIX = "[ZETHUS-NOTE]"
 
 
 def now():

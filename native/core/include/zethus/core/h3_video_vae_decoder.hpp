@@ -97,7 +97,7 @@ class VideoVaeDecoder {
   std::unique_ptr<Impl> impl_;
 };
 
-// How a decoded value becomes an 8-bit one. The H3 pipeline asks for Truncate for a video (the way WanGP converts float videos: the value goes to
+// How a decoded value becomes an 8-bit one. The H3 pipeline asks for Truncate for a video (the way Zethus converts float videos: the value goes to
 // float16, then (v + 1) * 127.5 is computed in float16 and cut), Round for the second phase of a tiled run (rounded to nearest, ties to even).
 enum class Rounding : std::uint8_t { Round, Truncate };
 

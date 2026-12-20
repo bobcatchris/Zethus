@@ -1,7 +1,7 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""WanGP integration for inclusionAI Ming-Image-0.1-Design.
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Zethus integration for inclusionAI Ming-Image-0.1-Design.
 
-The checkpoint URLs describe the prepared DeepBeepMeep layout.  The
+The checkpoint URLs describe the prepared the mmgp author layout.  The
 upstream code and checkpoint provenance are recorded in README.md.
 """
 
@@ -15,7 +15,7 @@ from shared.utils.hf import build_hf_url
 from .prompt_enhancers import CLASSIC_IMAGE, CLASSIC_TEXT, JSON_IMAGE, JSON_TEXT, LAYER_PLAN
 
 
-REPO = "DeepBeepMeep/MingImage"
+REPO = "the mmgp author/MingImage"
 PROJECT = "ming_image"
 ENCODER = "BailingMM2-Ming-Image"
 ENCODER_CORE = "BailingMM2-Ming-Image-Core"
@@ -152,7 +152,7 @@ class family_handler:
                     "you want to separate in Text Prompt, starting with the frontmost. For example, put the words "
                     "on one layer, the panel behind them on another, the illustration on a third, and the "
                     "background last. Describe only elements that are visible in the image.\n\n"
-                    "WanGP adds every layer to the gallery and saves them together in a ZIP. You can hide or "
+                    "Zethus adds every layer to the gallery and saves them together in a ZIP. You can hide or "
                     "rearrange the layers in an image editor; text remains part of the image rather than editable "
                     "type. Start with 12 steps, guidance 2, and 1024x1024 for a detailed square result. "
                     "Choose 512x512 when speed matters more than detail."
@@ -257,7 +257,7 @@ class family_handler:
                 "(an array of hex colors). Write `coordinates` as one normalized string: "
                 "`cx: 0.500, cy: 0.500, w: 1.000, h: 1.000`. Keep each box inside the canvas, describe one complete "
                 "visible group per layer, and quote every exact rendered string once in its owning layer's description. "
-                "Match the JSON aspect ratio to the selected WanGP resolution. Use Prompt Helper to draw or edit layer boxes; "
+                "Match the JSON aspect ratio to the selected Zethus resolution. Use Prompt Helper to draw or edit layer boxes; "
                 "it updates the size field from the selected resolution.\n\n"
                 "**Example:**\n```json\n" + STRUCTURED_PROMPT_EXAMPLE + "\n```\n\n"
                 "Plain-language prompts also work. For image editing, describe the change and what to preserve, for "
@@ -280,7 +280,7 @@ class family_handler:
                 "`cx: 0.500, cy: 0.500, w: 1.000, h: 1.000`; boxes stay inside the canvas. Keep people and objects "
                 "intact, use the fewest groups that preserve the layout, and put each exact visible string once, quoted "
                 "verbatim, in its owning description. Use relationships for alignment, containment, stacking and "
-                "occlusion, with no duplicate text or invisible layers. Match `aspect_ratio` to the chosen WanGP output "
+                "occlusion, with no duplicate text or invisible layers. Match `aspect_ratio` to the chosen Zethus output "
                 "size. For simple requests, a concrete plain-language prompt is valid. For reference editing, use a "
                 "specific plain-language change plus what must remain unchanged. Do not request layer decomposition."
             ),

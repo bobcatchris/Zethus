@@ -14,7 +14,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-ROOTS = (Path(r"S:\Zethus\ckpts"), Path(r"G:\1ai\Wan2GP\ckpts"))
+ROOTS = (Path(r"S:\Zethus\ckpts"), Path(r"G:\1ai\Zethus\ckpts"))
 
 
 def find(spec: str) -> Path | None:

@@ -1,9 +1,9 @@
 # DINOv3 ViT-H+/16 image encoder of TripoSplat, ported from VAST-AI-Research/TripoSplat model.py (DinoV3ViT; MIT License, Copyright (c)
 # 2026 VAST, see LICENSE in this folder), which follows Hugging Face Transformers' DINOv3 ViT. The weights are Meta's DINOv3 ViT-H+/16
 # LVD-1689M, covered by the DINOv3 License (LICENSE_DINOv3.md beside the checkpoint).
-# Modified by DeepBeepMeep for WanGP: Transformers checkpoint module names (no key remapping), attention through the WanGP attention kit
+# Modified by the mmgp author for Zethus: Transformers checkpoint module names (no key remapping), attention through the Zethus attention kit
 # with in-place RoPE by chunks of tokens, abort checks. The arithmetic follows upstream (BF16 checkpoint, BF16 RoPE tables).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

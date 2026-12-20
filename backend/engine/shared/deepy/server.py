@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """HTTP API and standalone UI for a persistent DeepyService."""
 from __future__ import annotations
 
@@ -305,7 +305,7 @@ def server_options(args):
     port = int(args.server_port) or int(os.getenv("SERVER_PORT", "7860"))
     cert, key, https_port = tls_options(args, port)
     if args.public_url is not None and https_port is not None:
-        raise ValueError('Use --public-url for proxy-managed HTTPS or --https-port for WanGP redirects, not both.')
+        raise ValueError('Use --public-url for proxy-managed HTTPS or --https-port for Zethus redirects, not both.')
     return host, port, cert, key, https_port, WebAuthentication(password(args), public_url=args.public_url)
 
 
@@ -317,7 +317,7 @@ def run_server(deps, args):
     print(f"Deepy server: {'https' if cert and https_port is None else 'http'}://{host}:{port}")
     if https_port is not None:
         print(f"Deepy HTTPS: https://{host}:{https_port}")
-    print("WanGP web authentication disabled." if auth.gate is None else "WanGP web authentication enabled.")
+    print("Zethus web authentication disabled." if auth.gate is None else "Zethus web authentication enabled.")
     service = DeepyService(deps)
     service.configure_workspaces(args.workspaces_dir or service._deps.get_server_config().get('workspaces_dir') or str(WEB.parents[2] / 'workspaces'))
     app = create_app(service, auth=auth, voice_language=args.deepy_voice_language, https_port=https_port)

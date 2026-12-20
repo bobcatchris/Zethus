@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deepy Zero's tool catalog: the only built-in tools and parameters that Deepy Zero's own model sees.
 
 Every built-in assistant tool also serves the MCP toolbox of Deepy Prime and external agents, which see all of them. Deepy Zero is
@@ -106,7 +106,7 @@ ZERO_DIRECT_TEXT: dict[str, tuple[str, dict[str, str]]] = {
         "extra_settings": "Other template settings by their exact names from toolbox get_default_settings.",
         "loras": "Only when the user asks for LoRAs: [{\"name\": a file name returned by toolbox get_loras, \"multiplier\": 1.0}].",
         "custom_file": "Extra input file, only when get_default_settings reports custom_file."}),
-    "search_doc": ("Search WanGP's documentation, only to answer a question about how WanGP works (never to carry out a request). The LoRAs installed for a tool are listed by toolbox get_loras, not by the docs.", {
+    "search_doc": ("Search Zethus's documentation, only to answer a question about how Zethus works (never to carry out a request). The LoRAs installed for a tool are listed by toolbox get_loras, not by the docs.", {
         "query": "Words to search for.",
         "doc_id": "Optional: getting_started, overview, processing, prompts, loras or finetunes."}),
 }
@@ -140,7 +140,7 @@ ZERO_TOOLBOX_SUMMARIES = {
     "rg": "Search file names or text in authorized folders.",
     "edit": "Replace text in a text file.",
     "append_text": "Append text to a text file (created if missing).",
-    "load_doc_section": "Load one section of WanGP's documentation.",
+    "load_doc_section": "Load one section of Zethus's documentation.",
 }
 
 # Guidance shown with one toolbox action's description (moved out of Zero's system prompt).

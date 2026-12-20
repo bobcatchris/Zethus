@@ -5,7 +5,7 @@
         "description": "Ovi will generate an Audio soundtrack with the Video. It is specialized in speaking characters. Use the tags &lt;S&gt; and &lt;E&gt; to delimit the speaker words and use Audio: as a prefix to set the background noise. This version is accelerated by Fastwan.",
         "URLs": "ovi_1_1_10s",
         "URLs2": "ovi_1_1_10s",
-		"loras": ["https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/loras_accelerators/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors"],
+		"loras": ["https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2_2_5B_FastWanFullAttn_lora_rank_128_bf16.safetensors"],
 		"loras_multipliers": [1],
 		"frames_minimum": 241,
 		"frames_steps": 240		

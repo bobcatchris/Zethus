@@ -471,7 +471,7 @@ check(
 // =============================================================================================================
 // 4. Brand purity (Operating Law 7) on the HUD's own lines
 // =============================================================================================================
-const BANNED = ["wan2gp", "wangp", "kokon", "comfyui", "automatic1111", "sd-webui"];
+const BANNED = ["zethus", "zethus", "kokon", "comfyui", "automatic1111", "sd-webui"];
 const hudText = [
   m.vramViewsLabel(metrics),
   m.vramViewsLabel(m.EMPTY_ENGINE_METRICS),

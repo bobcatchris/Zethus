@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# WanGP boundary adapter around the official MiniMax-H3 video VAE.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Zethus boundary adapter around the official MiniMax-H3 video VAE.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import torch
 import torch.nn.functional as F
@@ -83,7 +83,7 @@ class MiniMaxH3VideoVAE(AutoencoderKLMiniMaxH3):
 
     def _pixels(self, video, device):
         """``video`` in [-1, 1], possibly in RAM and FP32, is rounded to the model dtype on ``device`` before normalization. A uint8 control
-        video (model_def "uint8_guides") gets WanGP's float values first, in RAM, a part of the video at a time."""
+        video (model_def "uint8_guides") gets Zethus's float values first, in RAM, a part of the video at a time."""
         video = guide_to_float(video).to(device=device, dtype=self._model_dtype).float().add(1.0).mul_(0.5)
         video.sub_(self.pixel_mean.to(video)).div_(self.pixel_std.to(video))
         return video.to(self._model_dtype)

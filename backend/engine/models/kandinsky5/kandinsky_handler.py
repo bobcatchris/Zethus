@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import kandinsky_help
 import os
@@ -151,8 +151,8 @@ class family_handler:
         }
         text_encoder_folder = "Qwen2.5-VL-7B-Instruct"
         extra_model_def["text_encoder_URLs"] = [
-            build_hf_url("DeepBeepMeep/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
-            build_hf_url("DeepBeepMeep/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
+            build_hf_url("the mmgp author/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
+            build_hf_url("the mmgp author/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
         ]
         extra_model_def["text_encoder_folder"] = text_encoder_folder
 
@@ -184,7 +184,7 @@ class family_handler:
     def query_model_files(computeList, base_model_type, model_def=None):
         return [
             {
-                "repoId": "DeepBeepMeep/Qwen_image",
+                "repoId": "the mmgp author/Qwen_image",
                 "sourceFolderList": ["", "Qwen2.5-VL-7B-Instruct"],
                 "fileList": [
                     ["qwen_vae.safetensors", "qwen_vae_config.json"],
@@ -200,7 +200,7 @@ class family_handler:
                 ],
             },
             {
-                "repoId": "DeepBeepMeep/HunyuanVideo",
+                "repoId": "the mmgp author/HunyuanVideo",
                 "sourceFolderList": ["clip_vit_large_patch14", ""],
                 "fileList": [
                     [

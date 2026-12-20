@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -18,7 +18,7 @@ from typing import Any, Callable
 import anyio
 from anyio.from_thread import start_blocking_portal
 
-from shared.api import WanGPSession
+from shared.api import ZethusSession
 from shared.deepy import media_registry
 from shared.deepy.config import DEEPY_CONTEXT_TOKENS_DEFAULT, DEEPY_CONTEXT_TOKENS_KEY, DEEPY_MCP_AUTO_DISCOVER_PATHS_DEFAULT, DEEPY_MCP_AUTO_DISCOVER_PATHS_KEY, DEEPY_PRIME_MCP_SERVERS_KEY, get_deepy_config_value, get_deepy_runtime_config, normalize_deepy_context_tokens, normalize_deepy_mcp_auto_discover_paths, normalize_deepy_prime_mcp_servers
 from shared.gradio import assistant_chat
@@ -89,7 +89,7 @@ class DeepyPrimeTools:
         from shared.deepy import session_store
 
         base_policy = build_file_access_policy(zero_tools._server_config() if zero_tools is not None else get_deepy_runtime_config())
-        self._api_session = WanGPSession(webui_state=state, console_output=False, console_isatty=False)
+        self._api_session = ZethusSession(webui_state=state, console_output=False, console_isatty=False)
         from shared.utils.workspace_storage import host_for_gen
         host = host_for_gen(state['gen'])
         if host is not None:
@@ -109,15 +109,15 @@ class DeepyPrimeTools:
         self._plugin_tools_by_name = {definition.name: definition for definition in get_deepy_prime_plugin_tools() if not definition.requires_file_system or base_policy.read_enabled}
         self._tool_progress_callback: Callable[..., None] | None = None
         self._server = build_inprocess_server(self._api_session, toolbox=zero_tools, default_job_event_limit=0, file_access_policy=self.file_access_policy, api_version="2.1", allow_async=PRIME_ASYNC_ENABLED)
-        if self._server._wangp_python_sandbox is not None:
-            sandbox = self._server._wangp_python_sandbox
+        if self._server._zethus_python_sandbox is not None:
+            sandbox = self._server._zethus_python_sandbox
             sandbox.interrupted = self._is_interrupted  # the chat Stop button kills a running script
-            sandbox.call_tool = lambda name, arguments: self.call(name, arguments, inline=True)  # scripts call WanGP's tools with Prime's own bookkeeping
+            sandbox.call_tool = lambda name, arguments: self.call(name, arguments, inline=True)  # scripts call Zethus's tools with Prime's own bookkeeping
             sandbox.progress = self._report_script_progress
-        if getattr(self._server, "_wangp_web_search", None) is not None:
-            self._server._wangp_web_search.progress = self._report_script_progress  # downloads and LoRA installs show a progress bar like scripts
-        plugins = getattr(self._server, "_wangp_plugins", None)
-        if plugins is not None:  # plugin actions stop with the chat Stop button, report on their card, call WanGP's tools re-entrantly and start the browser queue
+        if getattr(self._server, "_zethus_web_search", None) is not None:
+            self._server._zethus_web_search.progress = self._report_script_progress  # downloads and LoRA installs show a progress bar like scripts
+        plugins = getattr(self._server, "_zethus_plugins", None)
+        if plugins is not None:  # plugin actions stop with the chat Stop button, report on their card, call Zethus's tools re-entrantly and start the browser queue
             plugins.interrupted = self._is_interrupted
             plugins.progress = self._report_plugin_progress
             plugins.call_tool = lambda name, arguments: self.call(name, arguments, inline=True, cascade=True)
@@ -152,7 +152,7 @@ class DeepyPrimeTools:
 
     def bind_turn(self, state: dict[str, Any], send_cmd: Callable[..., None]) -> None:
         if self.state is not state:
-            raise RuntimeError("Deepy Prime cannot move between WanGP browser sessions.")
+            raise RuntimeError("Deepy Prime cannot move between Zethus browser sessions.")
         self.send_cmd = send_cmd
         if self._zero_tools is not None:
             self._zero_tools.send_cmd = send_cmd
@@ -163,16 +163,16 @@ class DeepyPrimeTools:
                 if self._active_session_job is not None:
                     self._active_session_job.cancel()
                 else:
-                    self._server._wangp_jobs.get(self._active_job_id).job.cancel()
+                    self._server._zethus_jobs.get(self._active_job_id).job.cancel()
             except Exception:
                 pass
             self._active_job_id = ""
             self._active_session_job = None
         for job in list(self._background_jobs.values()):
             job.cancel()
-        if self._server._wangp_python_sandbox is not None:
-            self._server._wangp_python_sandbox.close()
-        self._server._wangp_pages.close()
+        if self._server._zethus_python_sandbox is not None:
+            self._server._zethus_python_sandbox.close()
+        self._server._zethus_pages.close()
         self._request_queue.put(None)
         self._worker_future.result(timeout=30)
         self._portal_context.__exit__(None, None, None)
@@ -187,7 +187,7 @@ class DeepyPrimeTools:
             if self._active_session_job is not None:
                 self._active_session_job.cancel()
             else:
-                self._server._wangp_jobs.get(job_id).job.cancel()
+                self._server._zethus_jobs.get(job_id).job.cancel()
         except Exception:
             self._active_job_cancel_requested = False
             raise
@@ -217,7 +217,7 @@ class DeepyPrimeTools:
         logger.setLevel(logging.WARNING)
         try:
             async with AsyncExitStack() as stack:
-                clients = {"wangp": await stack.enter_async_context(create_connected_server_and_client_session(self._server._mcp_server))}
+                clients = {"zethus": await stack.enter_async_context(create_connected_server_and_client_session(self._server._mcp_server))}
                 for server_name, config in self._external_servers.items():
                     server_stack = AsyncExitStack()
                     await server_stack.__aenter__()
@@ -255,9 +255,9 @@ class DeepyPrimeTools:
                 self._tool_routes = {}
                 self._resource_defs = []
                 self._server_instructions = ""
-                prompts = await clients["wangp"].list_prompts()
-                if any(str(prompt.name) == "wangp_agent" for prompt in prompts.prompts):
-                    prompt_result = await clients["wangp"].get_prompt("wangp_agent")
+                prompts = await clients["zethus"].list_prompts()
+                if any(str(prompt.name) == "zethus_agent" for prompt in prompts.prompts):
+                    prompt_result = await clients["zethus"].get_prompt("zethus_agent")
                     self._server_instructions = "\n\n".join(str(getattr(message.content, "text", "") or "").strip() for message in prompt_result.messages if getattr(message.content, "type", "") == "text").strip()
                 for server_name, client in clients.items():
                     cursor = None
@@ -274,21 +274,21 @@ class DeepyPrimeTools:
                     try:
                         listed_tools = await client.list_tools()
                     except Exception as error:
-                        if server_name == "wangp":
+                        if server_name == "zethus":
                             raise
                         message = _mcp_connection_error_message(error)
                         self._external_server_errors[server_name] = message
                         print(f"[DeepyPrimeTools] Ignoring tools from unavailable external MCP server '{server_name}': {message}")
                         continue
                     for tool in listed_tools.tools:
-                        if server_name == "wangp" and tool.name == "mcp_resource":
+                        if server_name == "zethus" and tool.name == "mcp_resource":
                             continue  # Prime federates the same resource browser across all connected servers.
-                        exposed_name = str(tool.name) if server_name == "wangp" else f"mcp_{self._safe_tool_name(server_name)}_{self._safe_tool_name(tool.name)}"
+                        exposed_name = str(tool.name) if server_name == "zethus" else f"mcp_{self._safe_tool_name(server_name)}_{self._safe_tool_name(tool.name)}"
                         if exposed_name in self._tool_routes:
                             raise RuntimeError(f"Duplicate Deepy Prime MCP tool name: {exposed_name}")
                         self._tool_routes[exposed_name] = (server_name, str(tool.name))
                         description = str(tool.description or "")
-                        if server_name != "wangp":
+                        if server_name != "zethus":
                             description = f"External MCP server '{server_name}'. {description}".strip()
                         self._tool_defs.append({"type": "function", "function": {"name": exposed_name, "description": description, "parameters": dict(tool.inputSchema or {"type": "object", "properties": {}})}})
                 self._tool_defs.append({"type": "function", "function": {"name": "mcp_resource", "description": RESOURCE_DESCRIPTION, "parameters": {"type": "object", "properties": {"server": {"type": "string"}, "uri": {"type": "string"}, "query": {"type": "string"}, "section": {"type": "string"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "cursor": {"type": "string"}}, "additionalProperties": False}}})
@@ -301,14 +301,14 @@ class DeepyPrimeTools:
                     tool_name, arguments, future = request
                     try:
                         if tool_name == "mcp_resource":
-                            local_resources = (await clients["wangp"].list_resources()).resources
-                            self._resource_defs = [item for item in self._resource_defs if item["server"] != "wangp"] + [resource_record(item) for item in local_resources]
+                            local_resources = (await clients["zethus"].list_resources()).resources
+                            self._resource_defs = [item for item in self._resource_defs if item["server"] != "zethus"] + [resource_record(item) for item in local_resources]
                             async def read_resource(server_name, uri):
                                 response = await clients[server_name].read_resource(uri)
                                 return [{"uri": str(item.uri), "mime_type": str(item.mimeType or ""), **({"text": item.text} if hasattr(item, "text") else {"blob": item.blob})} for item in response.contents]
 
                             budget = min(16000, normalize_deepy_context_tokens(get_deepy_config_value(DEEPY_CONTEXT_TOKENS_KEY, DEEPY_CONTEXT_TOKENS_DEFAULT)) // 2)
-                            future.set_result(await query_resources(self._server._wangp_pages, self._resource_defs, read_resource, arguments, servers=clients, unavailable_servers=self._external_server_errors, read_page_chars=budget))
+                            future.set_result(await query_resources(self._server._zethus_pages, self._resource_defs, read_resource, arguments, servers=clients, unavailable_servers=self._external_server_errors, read_page_chars=budget))
                             continue
                         server_name, original_name = self._tool_routes[tool_name]
                         future.set_result(await clients[server_name].call_tool(original_name, arguments))
@@ -350,7 +350,7 @@ class DeepyPrimeTools:
 
     def _remember_gallery_input_references(self, tool_name: str, arguments: Any) -> None:
         route = self._tool_routes.get(tool_name)
-        if route is None or route[0] != "wangp":
+        if route is None or route[0] != "zethus":
             return
         media_ids = []
 
@@ -371,7 +371,7 @@ class DeepyPrimeTools:
             except (FileNotFoundError, KeyError, OSError, ValueError):
                 continue
             self.assistant_session.gallery_download_registry[media_id] = path
-            media_registry.record_media_access(self.assistant_session, path, source="wangp", access="read")
+            media_registry.record_media_access(self.assistant_session, path, source="zethus", access="read")
 
     def _remember_generated_media(self, result: Any) -> None:
         output_paths = []
@@ -398,7 +398,7 @@ class DeepyPrimeTools:
 
     def _remember_gallery_download_references(self, tool_name: str, result: Any) -> None:
         route = self._tool_routes.get(tool_name)
-        if route is None or route[0] != "wangp":
+        if route is None or route[0] != "zethus":
             return
         media_ids = []
 
@@ -425,7 +425,7 @@ class DeepyPrimeTools:
         max_chars = max(8000, min(normalize_deepy_context_tokens(get_deepy_config_value(DEEPY_CONTEXT_TOKENS_KEY, DEEPY_CONTEXT_TOKENS_DEFAULT)), 100000))
         if len(serialized) <= max_chars:
             return result
-        if tool_name == "wangp_io" and isinstance(result.get("entries"), list) and result["entries"]:
+        if tool_name == "zethus_io" and isinstance(result.get("entries"), list) and result["entries"]:
             page = dict(result)
             entries = page["entries"] = []
             offset = int(page["offset"])
@@ -500,7 +500,7 @@ class DeepyPrimeTools:
         snapshot = initial
         deadline = None if timeout_s is None else time.monotonic() + timeout_s
         from shared.deepy.media_pause import MediaToolPause
-        job = self._server._wangp_jobs.get(job_id).job
+        job = self._server._zethus_jobs.get(job_id).job
         reported = 0.0
         try:
             with MediaToolPause(self.assistant_session, self.state["gen"], job.webui_client_ids, self.send_cmd) as media_pause:
@@ -520,7 +520,7 @@ class DeepyPrimeTools:
                         return self._finalize_generation_snapshot(snapshot)
                     if self._is_interrupted() and not cancel_requested:
                         if not self._active_job_cancel_requested:
-                            self._server._wangp_jobs.get(job_id).job.cancel()
+                            self._server._zethus_jobs.get(job_id).job.cancel()
                             self._active_job_cancel_requested = True
                         cancel_requested = True
                         self._update_tool_progress("running", "Stopping generation", {"status": "running", "job_id": job_id})
@@ -529,7 +529,7 @@ class DeepyPrimeTools:
                         self._watch_background_job(job_id, trigger_queue=not queue_triggered)
                         return _compact_job_snapshot({**snapshot, "status": "timeout", "waiting_timed_out": True})
                     time.sleep(self._POLL_INTERVAL_SECONDS)
-                    snapshot = self._server._wangp_jobs.get(job_id).snapshot(event_limit=event_limit)
+                    snapshot = self._server._zethus_jobs.get(job_id).snapshot(event_limit=event_limit)
         finally:
             self._active_job_id = ""
             self._active_job_cancel_requested = False
@@ -543,7 +543,7 @@ class DeepyPrimeTools:
     def get_remote_execution_instructions(self) -> str:
         if PRIME_ASYNC_ENABLED:
             return ""
-        return "WanGP waits for generation and post-processing internally and returns their results; do not poll jobs."
+        return "Zethus waits for generation and post-processing internally and returns their results; do not poll jobs."
 
     def get_runtime_context(self) -> str:
         from shared.deepy.ui_settings import normalize_assistant_tool_ui_settings
@@ -582,24 +582,24 @@ class DeepyPrimeTools:
         plugin_tool = self._plugin_tools_by_name.get(normalized_name)
         if plugin_tool is not None:
             return plugin_tool.display_name
-        if normalized_name == "wangp_notify":
+        if normalized_name == "zethus_notify":
             return "Send Notification"
-        if normalized_name.startswith("wangp_"):
-            normalized_name = normalized_name[len("wangp_"):]
+        if normalized_name.startswith("zethus_"):
+            normalized_name = normalized_name[len("zethus_"):]
         return normalized_name.replace("_", " ").strip().title()
 
     @staticmethod
     def get_tool_stream_label_fields(tool_name: str) -> tuple[str, ...]:
         return {
-            "wangp_generate": ("model_type",),
-            "wangp_postprocess": ("media",),
-            "wangp_model": ("model_type",),
-            "wangp_models": ("action",),
-            "wangp_deepy_templates": ("tool_id",),
-            "wangp_templates": ("task", "template"),
-            "wangp_session": ("action",),
-            "wangp_toolbox": ("action",),
-            "wangp_io": ("action",),
+            "zethus_generate": ("model_type",),
+            "zethus_postprocess": ("media",),
+            "zethus_model": ("model_type",),
+            "zethus_models": ("action",),
+            "zethus_deepy_templates": ("tool_id",),
+            "zethus_templates": ("task", "template"),
+            "zethus_session": ("action",),
+            "zethus_toolbox": ("action",),
+            "zethus_io": ("action",),
         }.get(str(tool_name or "").strip(), ())
 
     @staticmethod
@@ -677,7 +677,7 @@ class DeepyPrimeTools:
         finish = assistant_chat._finish_tool_call_label
         short = assistant_chat._short_tool_label_value
         humanize = assistant_chat._humanize_tool_value
-        if tool_name == "wangp_python":
+        if tool_name == "zethus_python":
             action = str(arguments.get("action", "") or "").strip()
             action_arguments = arguments.get("arguments")
             if not action and isinstance(action_arguments, dict) and isinstance(action_arguments.get("code"), str):
@@ -694,11 +694,11 @@ class DeepyPrimeTools:
                 if first.startswith("#") and title:
                     return finish(f"Python: {title if len(title) <= 72 else title[:71].rstrip() + '…'}")
             return label
-        if tool_name == "wangp_plugins":
+        if tool_name == "zethus_plugins":
             from shared.mcp.plugin_toolbox import transcript_label
 
             return transcript_label(arguments, humanize)
-        if tool_name == "wangp_web_search":
+        if tool_name == "zethus_web_search":
             action = str(arguments.get("action", "") or "").strip()
             action_arguments = arguments.get("arguments")
             if not action:
@@ -714,10 +714,10 @@ class DeepyPrimeTools:
                 if isinstance(action_arguments.get("query"), str):
                     return finish(f"{label}: {short(action_arguments['query'], 72)}")
             return label
-        if tool_name in {"wangp_toolbox", "wangp_io"}:
+        if tool_name in {"zethus_toolbox", "zethus_io"}:
             action = str(arguments.get("action", "") or "").strip()
             action_arguments = arguments.get("arguments")
-            if tool_name == "wangp_io":
+            if tool_name == "zethus_io":
                 if action == "info" and isinstance(action_arguments, dict):
                     if isinstance(action_arguments.get("paths"), list):
                         return f"Get File Information for {len(action_arguments['paths'])} Files"
@@ -735,7 +735,7 @@ class DeepyPrimeTools:
             if not action:
                 return "List Toolbox Content"
             if action == "media_settings":
-                return "Get Media Settings Schema" if action_arguments is None else assistant_chat.build_tool_call_label("wangp_get_media_settings", action_arguments)
+                return "Get Media Settings Schema" if action_arguments is None else assistant_chat.build_tool_call_label("zethus_get_media_settings", action_arguments)
             if action_arguments is None:
                 action_label = self._zero_tools.get_tool_transcript_label(action, {}) if self._zero_tools is not None else action.replace("_", " ").title()
                 return f"Get {action_label} Schema"
@@ -743,7 +743,7 @@ class DeepyPrimeTools:
                 return self._zero_tools.get_tool_transcript_label(action, action_arguments)
         model_label = ""
         media_label = ""
-        if tool_name == "wangp_generate":
+        if tool_name == "zethus_generate":
             settings = arguments.get("settings")
             if settings is None and isinstance(arguments.get("arguments"), dict):
                 settings = arguments["arguments"].get("source")
@@ -752,46 +752,46 @@ class DeepyPrimeTools:
             if settings is None:
                 return self.get_tool_display_name(tool_name)
             media_label, model_label = self._generation_label_context(settings)
-        elif tool_name == "wangp_templates":
+        elif tool_name == "zethus_templates":
             task = arguments.get("task")
             template = arguments.get("template")
             if template is not None:
                 return finish(f"Read {short(template)} Template for {humanize(task or '')}")
             return finish(f"Browse Templates for {humanize(task)}" if task else "Browse Template Tasks")
-        elif tool_name in {"wangp_deepy_templates", "wangp_list_gallery"} and "action" not in arguments:
-            if tool_name == "wangp_deepy_templates":
-                tool_name = "wangp_list_deepy_templates" if arguments.get("cursor") else "wangp_get_deepy_template_settings"
+        elif tool_name in {"zethus_deepy_templates", "zethus_list_gallery"} and "action" not in arguments:
+            if tool_name == "zethus_deepy_templates":
+                tool_name = "zethus_list_deepy_templates" if arguments.get("cursor") else "zethus_get_deepy_template_settings"
                 arguments = {"template": "default", **arguments}
-        elif tool_name in {"wangp_model", "wangp_models", "wangp_deepy_templates", "wangp_list_gallery", "wangp_postprocess", "wangp_session"}:
-            if tool_name == "wangp_models" and arguments.get("query") is not None:
+        elif tool_name in {"zethus_model", "zethus_models", "zethus_deepy_templates", "zethus_list_gallery", "zethus_postprocess", "zethus_session"}:
+            if tool_name == "zethus_models" and arguments.get("query") is not None:
                 return finish(f"Find Models for {short(arguments['query'])}")
             action = arguments.get("action")
             nested = arguments.get("arguments")
-            describing = nested is None and tool_name not in {"wangp_model", "wangp_models"}
+            describing = nested is None and tool_name not in {"zethus_model", "zethus_models"}
             nested = dict(nested or {})
             target = ""
-            if tool_name == "wangp_model":
+            if tool_name == "zethus_model":
                 model_label, _metadata = self._model_label_metadata(arguments.get("model_type", ""))
                 target = short(model_label)
-            elif tool_name == "wangp_postprocess":
+            elif tool_name == "zethus_postprocess":
                 target = short(arguments.get("media"))
             if not action:
                 return finish(f"Explore {self.get_tool_display_name(tool_name)}{f' for {target}' if target else ''}")
             if describing:
                 return finish(f"Get {humanize(action)} Schema{f' for {target}' if target else ''}")
-            if tool_name == "wangp_model":
+            if tool_name == "zethus_model":
                 if action in {"capabilities", "definition", "defaults"}:
                     subject = short(nested.get("property")) if action == "definition" else ""
                     return finish(f"Read {subject or humanize(action)} for {target}")
                 if action == "profiles" and "setting_id" not in nested:
                     return finish(f"Read Accelerator Profiles for {target}")
-                tool_name = {"saved_settings": "wangp_model_settings", "user_settings": "wangp_model_settings", "presets": "wangp_model_settings", "profiles": "wangp_model_settings", "loras": "wangp_list_loras"}.get(action, tool_name)
+                tool_name = {"saved_settings": "zethus_model_settings", "user_settings": "zethus_model_settings", "presets": "zethus_model_settings", "profiles": "zethus_model_settings", "loras": "zethus_list_loras"}.get(action, tool_name)
                 nested["model_type"] = arguments["model_type"]
-            elif tool_name == "wangp_deepy_templates":
-                tool_name = {"deepy_templates": "wangp_list_deepy_templates", "deepy_template_settings": "wangp_get_deepy_template_settings"}.get(action, tool_name)
-            elif tool_name == "wangp_session":
-                tool_name = f"wangp_{action}"
-            elif tool_name == "wangp_postprocess":
+            elif tool_name == "zethus_deepy_templates":
+                tool_name = {"deepy_templates": "zethus_list_deepy_templates", "deepy_template_settings": "zethus_get_deepy_template_settings"}.get(action, tool_name)
+            elif tool_name == "zethus_session":
+                tool_name = f"zethus_{action}"
+            elif tool_name == "zethus_postprocess":
                 return finish(f"Run {humanize(action)} on {target}")
             arguments = nested
         elif tool_name == "mcp_resource" and not arguments.get("uri") and arguments.get("query"):
@@ -811,15 +811,15 @@ class DeepyPrimeTools:
         plugin_tool = self._plugin_tools_by_name.get(tool_name)
         if plugin_tool is not None:
             return {"pause_runtime": plugin_tool.pause_runtime, "pause_reason": plugin_tool.pause_reason}
-        if tool_name == "wangp_plugins":
+        if tool_name == "zethus_plugins":
             from shared.mcp.plugin_toolbox import call_policy
 
             return call_policy(call_arguments)
-        if tool_name == "wangp_generate":
+        if tool_name == "zethus_generate":
             return {"pause_runtime": isinstance(call_arguments.get("settings"), (dict, list, str)), "pause_reason": "tool"}
-        if tool_name == "wangp_postprocess":
+        if tool_name == "zethus_postprocess":
             return {"pause_runtime": bool(call_arguments.get("action")) and isinstance(call_arguments.get("arguments"), dict), "pause_reason": "tool"}
-        if tool_name == "wangp_toolbox":
+        if tool_name == "zethus_toolbox":
             action = str(call_arguments.get("action", "") or "").strip()
             if not action or call_arguments.get("arguments") is None:
                 return {"pause_runtime": False, "pause_reason": "tool"}
@@ -837,14 +837,14 @@ class DeepyPrimeTools:
         if toolbox and arguments.get("action") is None and isinstance(inner, dict) and isinstance(inner.get("action"), str) and set(inner) <= {"action", "arguments"}:
             arguments.update(action=inner["action"], arguments=inner.get("arguments", {}))  # the whole call nested in arguments: unwrap it
         unknown = set(arguments) - set(properties)
-        if not PRIME_ASYNC_ENABLED and tool_name in {"wangp_generate", "wangp_postprocess"}:
+        if not PRIME_ASYNC_ENABLED and tool_name in {"zethus_generate", "zethus_postprocess"}:
             unknown -= {"wait", "timeout_s", "event_limit"}
         unknown = sorted(unknown)
         if unknown and (toolbox or parameters.get("additionalProperties") is False):
             hint = ' Put action at the top level and action parameters inside arguments: {"action":"<action>","arguments":{...}}.' if toolbox else " Pass the declared parameters directly, without action or arguments." if {"action", "arguments"} & set(unknown) else " Use only the declared parameters."
-            if tool_name == "wangp_generate" and "settings" not in unknown:
+            if tool_name == "zethus_generate" and "settings" not in unknown:
                 hint = ' Put every generation setting inside settings: {"settings": {"model_type": "...", "prompt": "...", ...}}.'
-            if tool_name == "wangp_toolbox" and arguments.get("action") == "inspect_media" and "media" in unknown:
+            if tool_name == "zethus_toolbox" and arguments.get("action") == "inspect_media" and "media" in unknown:
                 hint = ' Put media_id (one visual) or media_ids (a list) inside arguments alongside question. Read the contract with {"action":"inspect_media","arguments":null}.'
             return f"Unexpected top-level parameters: {', '.join(unknown)}. Nothing was executed." + hint
         for name, parameter in parameters.get("properties", {}).items():
@@ -860,9 +860,9 @@ class DeepyPrimeTools:
                 continue
             if isinstance(decoded, dict) and "object" in kinds or isinstance(decoded, list) and "array" in kinds:
                 arguments[name] = decoded
-        if tool_name == "wangp_python" and not arguments.get("action") and isinstance(arguments.get("arguments"), dict) and isinstance(arguments["arguments"].get("code"), str):
+        if tool_name == "zethus_python" and not arguments.get("action") and isinstance(arguments.get("arguments"), dict) and isinstance(arguments["arguments"].get("code"), str):
             arguments["action"] = "run"  # code alone can only mean a run
-        if tool_name == "wangp_web_search" and not arguments.get("action") and isinstance(arguments.get("arguments"), dict):
+        if tool_name == "zethus_web_search" and not arguments.get("action") and isinstance(arguments.get("arguments"), dict):
             if isinstance(arguments["arguments"].get("url"), str):
                 arguments["action"] = "open"
             elif isinstance(arguments["arguments"].get("query"), str):
@@ -870,7 +870,7 @@ class DeepyPrimeTools:
         if toolbox and arguments.get("arguments") is not None:
             nested = arguments["arguments"]
             if not isinstance(nested, dict):
-                hint = ' For rg, use {"action":"rg","arguments":{"command":"-n pattern -- @documents/file.txt"}}.' if tool_name == "wangp_io" and arguments.get("action") == "rg" else ""
+                hint = ' For rg, use {"action":"rg","arguments":{"command":"-n pattern -- @documents/file.txt"}}.' if tool_name == "zethus_io" and arguments.get("action") == "rg" else ""
                 return 'arguments must be an object: {"action":"<action>","arguments":{...}}.' + hint
             if not arguments.get("action") and nested:
                 return 'action belongs at the top level, beside arguments: {"action":"<action>","arguments":{...}}. Nothing was executed.'
@@ -893,7 +893,7 @@ class DeepyPrimeTools:
     def _watch_background_job(self, job_id, *, trigger_queue=True):
         if job_id in self._background_jobs:
             return
-        record = self._server._wangp_jobs.get(job_id)
+        record = self._server._zethus_jobs.get(job_id)
         self._background_jobs[job_id] = record.job
 
         def finish():
@@ -908,26 +908,26 @@ class DeepyPrimeTools:
         threading.Thread(target=finish, name=f"deepy-job-{job_id}", daemon=True).start()
 
     def call(self, tool_name: str, arguments: dict[str, Any], *, inline: bool = False, cascade: bool = False) -> dict[str, Any]:
-        """Execute a tool as the model would. inline=True serves a sandbox script: the call is validated here and the WanGP tool runs on this thread,
+        """Execute a tool as the model would. inline=True serves a sandbox script: the call is validated here and the Zethus tool runs on this thread,
         because the MCP request loop is busy running the script that asks; it gets its own transcript card below the script's (run_script_tool,
         set by the engine), its progress also feeds the script's live summary, and everything after execution (generation waits, media bookkeeping) is shared."""
         if not inline:
-            if tool_name == "wangp_plugins":
+            if tool_name == "zethus_plugins":
                 self._plugin_progress = None  # a new action starts its card's progress afresh
             result = self._call(tool_name, arguments)
             self._hint_script_loop(tool_name, arguments, result)
             return result
         arguments = dict(arguments)
-        if tool_name == "wangp_web_search" and tool_name not in self._tool_defs_by_name:  # say why, or the model searches the docs for another way online
+        if tool_name == "zethus_web_search" and tool_name not in self._tool_defs_by_name:  # say why, or the model searches the docs for another way online
             return {"status": "error", "tool": tool_name, "error": "Web search is turned off, so scripts cannot reach the web: tell the user it can be enabled in Configuration > Deepy (Enable Web Search). There is no other way online."}
         problem = self.validate_tool_call(tool_name, arguments)
         route = self._tool_routes.get(tool_name)
-        if problem or route is None or route[0] != "wangp":
-            return {"status": "error", "tool": tool_name, "error": problem or f"{tool_name} is not one of WanGP's own tools."}
+        if problem or route is None or route[0] != "zethus":
+            return {"status": "error", "tool": tool_name, "error": problem or f"{tool_name} is not one of Zethus's own tools."}
         policy = self.get_tool_policy(tool_name, arguments)
         if policy["pause_runtime"] and self.pause_runtime is not None:  # Deepy still holds the GPU while its script runs: a generation would wait for it forever
             self.pause_runtime(pause_reason=policy["pause_reason"])  # saves Deepy's state and unloads it; "vision" keeps the text model when it fits
-        sandbox = self._server._wangp_python_sandbox
+        sandbox = self._server._zethus_python_sandbox
 
         def run(progress: Callable[..., None]) -> dict[str, Any]:
             def inner(status=None, status_text=None, result=None):
@@ -939,7 +939,7 @@ class DeepyPrimeTools:
             saved = self._tool_progress_callback, getattr(self._zero_tools, "_tool_progress_callback", None)
             self._script_progress_target, self._tool_progress_callback = saved[0], inner
             self._inline_calls += 1
-            web = getattr(self._server, "_wangp_web_search", None)
+            web = getattr(self._server, "_zethus_web_search", None)
             if web is not None:  # a download's progress goes to its own card, not to the script's
                 web.progress = lambda status_text, summary: inner("running", status_text, self.file_access_policy.virtualize_result(summary))
             if self._zero_tools is not None:
@@ -960,7 +960,7 @@ class DeepyPrimeTools:
 
     def _call(self, tool_name: str, arguments: dict[str, Any], route: tuple[str, str] | None = None) -> dict[str, Any]:
         ignored = []
-        if not PRIME_ASYNC_ENABLED and tool_name in {"wangp_generate", "wangp_postprocess"}:
+        if not PRIME_ASYNC_ENABLED and tool_name in {"zethus_generate", "zethus_postprocess"}:
             arguments = dict(arguments)
             if isinstance(arguments.get("arguments"), dict):
                 arguments["arguments"] = dict(arguments["arguments"])
@@ -971,7 +971,7 @@ class DeepyPrimeTools:
                             values.pop(name)
                             if name not in ignored:
                                 ignored.append(name)
-        if route is not None:  # inline: run the WanGP tool on this thread
+        if route is not None:  # inline: run the Zethus tool on this thread
             from shared.mcp.server import call_tool_inline
 
             self._remember_gallery_input_references(tool_name, arguments)
@@ -979,19 +979,19 @@ class DeepyPrimeTools:
             self._remember_gallery_download_references(tool_name, result)
         else:
             result = self._call_mcp_tool(tool_name, arguments)
-        if tool_name in {"wangp_generate", "wangp_postprocess"} and result.get("job_id") and not result.get("recovered"):
+        if tool_name in {"zethus_generate", "zethus_postprocess"} and result.get("job_id") and not result.get("recovered"):
             from shared.mcp.v2 import JOB_CONTROLS
 
             # job controls sit at the top level; post-processing calls may still carry them inside arguments
-            action_arguments = arguments if tool_name == "wangp_generate" else {**{key: value for key, value in arguments["arguments"].items() if key in JOB_CONTROLS}, **{key: arguments[key] for key in JOB_CONTROLS if key in arguments}}
+            action_arguments = arguments if tool_name == "zethus_generate" else {**{key: value for key, value in arguments["arguments"].items() if key in JOB_CONTROLS}, **{key: arguments[key] for key in JOB_CONTROLS if key in arguments}}
             if action_arguments.get("wait", True):
                 result = self._wait_for_generation(result, action_arguments.get("timeout_s"), action_arguments.get("event_limit", 0))
             else:
                 self._watch_background_job(result["job_id"])
         if ignored:
-            result["info"] = f"Ignored {', '.join(ignored)}: WanGP manages waiting for generation and post-processing."
+            result["info"] = f"Ignored {', '.join(ignored)}: Zethus manages waiting for generation and post-processing."
         self._remember_generated_media(result)
-        if tool_name in {"wangp_generate", "wangp_postprocess"}:
+        if tool_name in {"zethus_generate", "zethus_postprocess"}:
             from shared.mcp.v2 import public_media_result
             result = public_media_result(result)
         return self.file_access_policy.virtualize_result(result)
@@ -1002,9 +1002,9 @@ class DeepyPrimeTools:
         key = (tool_name, action)
         count = self._action_streak[1] + 1 if getattr(self, "_action_streak", (None, 0))[0] == key else 1
         self._action_streak = (key, count)
-        if count == 4 and action and tool_name in {"wangp_toolbox", "wangp_io"} and "wangp_python" in self._tool_defs_by_name and isinstance(result, dict):
-            helper = "wangp.io" if tool_name == "wangp_io" else "wangp.toolbox"
-            result["hint"] = (str(result.get("hint") or "") + f" Fourth {action} call in a row: for the remaining items, one wangp_python script can loop over them ({helper}({action!r}, ...) per item, wangp.progress) and return only the summary, instead of one call each.").strip()
+        if count == 4 and action and tool_name in {"zethus_toolbox", "zethus_io"} and "zethus_python" in self._tool_defs_by_name and isinstance(result, dict):
+            helper = "zethus.io" if tool_name == "zethus_io" else "zethus.toolbox"
+            result["hint"] = (str(result.get("hint") or "") + f" Fourth {action} call in a row: for the remaining items, one zethus_python script can loop over them ({helper}({action!r}, ...) per item, zethus.progress) and return only the summary, instead of one call each.").strip()
 
     def _get_selected_media_record_from_source(self, source: str, requested_media_type: str = "all"):
         return None, None

@@ -5,13 +5,13 @@
         "description": "Prism Alpha image-to-video with jointly generated audio, based on MOVA's two video experts and audio transformer.",
         "group": "wan2_2",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/Prism_Alpha_high_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Prism_Alpha_high_int8_convrot.safetensors"
         ],
         "URLs2": [
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/Prism_Alpha_low_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Prism_Alpha_low_int8_convrot.safetensors"
         ],
         "modules": [[
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/Prism_Alpha_audio_module_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Prism_Alpha_audio_module_int8_convrot.safetensors"
         ]]
     },
     "prompt": "A close-up of the woman in the starting image. She looks toward the camera, smiles naturally and says in a calm voice <speech>It is wonderful to see you again.</speech> The camera remains steady. <sfx>Quiet room ambience.</sfx> No background music.",

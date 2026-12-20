@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """RAM debug mode: where the RAM of the process goes, including the memory that no Python object holds any more (Windows and Linux).
 
     from mmgp.allocator import ram_debug
@@ -1712,8 +1712,8 @@ def report(path=None, label=None, snapshot_label="report"):
 
 
 # ---------------------------------------------------------------------------------------------------------------------------- external scan
-def wangp_processes():
-    """The running WanGP processes (wgp.py among their arguments), the largest private memory first: [(pid, private bytes, command line)]."""
+def zethus_processes():
+    """The running Zethus processes (wgp.py among their arguments), the largest private memory first: [(pid, private bytes, command line)]."""
     import psutil
     found = []
     for process in psutil.process_iter(["pid", "cmdline"]):
@@ -1998,19 +1998,19 @@ def _main(argv):
     elif argv and argv[0] == "scan" and len(argv) <= 3:
         rest = argv[1:]
         pid = int(rest.pop(0)) if rest and rest[0].isdigit() else None
-        if pid is None:  # the running WanGP with the most memory
-            processes = wangp_processes()
+        if pid is None:  # the running Zethus with the most memory
+            processes = zethus_processes()
             if not processes:
-                print("No running WanGP (wgp.py) was found: give its process id, python -m mmgp.allocator.ram_debug scan PID")
+                print("No running Zethus (wgp.py) was found: give its process id, python -m mmgp.allocator.ram_debug scan PID")
                 return
             pid = processes[0][0]
             for other, private, command in processes[1:]:
-                print(f"Also running: WanGP process {other} ({private / GB:.1f} GiB), not scanned: {command[:120]}")
+                print(f"Also running: Zethus process {other} ({private / GB:.1f} GiB), not scanned: {command[:120]}")
         path = rest[0] if rest else f"ram_scan_{pid}_{time.strftime('%Y%m%d-%H%M%S')}.json"
         try:
             result = scan(pid)
         except OSError as error:
-            print(f"Process {pid} cannot be read ({error}): run this command as the same user as WanGP.")
+            print(f"Process {pid} cannot be read ({error}): run this command as the same user as Zethus.")
             return
         with open(path, "w", encoding="utf-8") as writer:
             json.dump(result, writer, indent=1)
@@ -2018,7 +2018,7 @@ def _main(argv):
         print(f"Saved to {os.path.abspath(path)}")
     else:
         print("usage: python -m mmgp.allocator.ram_debug summary report.json | diff before.json after.json | scan [PID] [out.json]\n"
-              "scan without PID: the running WanGP with the most memory; the result is saved to ram_scan_<pid>_<time>.json unless out.json is given")
+              "scan without PID: the running Zethus with the most memory; the result is saved to ram_scan_<pid>_<time>.json unless out.json is given")
 
 
 if __name__ == "__main__":

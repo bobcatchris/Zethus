@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Password-only login, process-wide throttling and shared browser sessions."""
 import hashlib
 import html
@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-COOKIE = "wangp_session"
+COOKIE = "zethus_session"
 SESSION_SECONDS = 24 * 60 * 60
 PAGE_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
 
@@ -131,7 +131,7 @@ class WebAuthentication:
                 return response
             status = 429 if retry else 401
             error = f"Try again in {retry} seconds." if retry else "Incorrect passphrase."
-        return login_page("Sign In to WanGP", "One login gives access to Gradio and Deepy.", action, {"csrf": self.csrf_secret}, error=error, status=status, retry=retry)
+        return login_page("Sign In to Zethus", "One login gives access to Gradio and Deepy.", action, {"csrf": self.csrf_secret}, error=error, status=status, retry=retry)
 
 
 class WebAuthMiddleware:
@@ -155,7 +155,7 @@ class WebAuthMiddleware:
                 target = path + ("?" + scope["query_string"].decode("latin1") if scope["query_string"] else "")
                 response = RedirectResponse("/auth/login?" + urlencode({"next": target}), status_code=303)
             else:
-                response = JSONResponse({"detail": "Sign in to WanGP."}, status_code=401)
+                response = JSONResponse({"detail": "Sign in to Zethus."}, status_code=401)
             return await response(scope, receive, send)
         if path == "/auth/logout" and scope["type"] == "http" and scope["method"] == "POST":
             with self.auth.lock:

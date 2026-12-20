@@ -1,7 +1,7 @@
 # MoGe-2 monocular geometry estimation (Wang et al., microsoft/MoGe, MIT License, see LICENSE_MoGe): inference port of moge/model/v2.py,
-# moge/model/modules (DINOv2Encoder, ConvStack, MLP) and moge/utils/geometry_torch.py for WanGP (modified: the DINOv2 backbone of
+# moge/model/modules (DINOv2Encoder, ConvStack, MLP) and moge/utils/geometry_torch.py for Zethus (modified: the DINOv2 backbone of
 # dinov2.py, the configured layer types only, the forward reports its progress per block).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import contextlib
 import json
 import os

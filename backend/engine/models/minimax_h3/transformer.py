@@ -1,4 +1,4 @@
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.media_control import inference_checkpoint
 # Copyright 2025 The MiniMax Team and The HuggingFace Team. All rights reserved.
 #
@@ -14,7 +14,7 @@ from shared.utils.media_control import inference_checkpoint
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Modified for WanGP: raw-checkpoint names, MMGP QKV splitting/offload, pruned
+# Modified for Zethus: raw-checkpoint names, MMGP QKV splitting/offload, pruned
 # AdaLN curves, shared attention backends, chunked FFNs, and early tensor release.
 
 import math
@@ -546,14 +546,14 @@ class MiniMaxH3Model(nn.Module):
                                       fused_split_map=split_map, split_linear_modules_map=split_map)
         state_dict = {key.removeprefix("diffusion_model."): value for key, value in state_dict.items()}
         # ComfyUI bundles per-layer backend preferences as uint8 JSON tensors.
-        # Keep WanGP's attention selection and leave other unknown keys for MMGP to reject.
+        # Keep Zethus's attention selection and leave other unknown keys for MMGP to reject.
         config_suffix = ".comfy_attention.config"
         ignored_configs = [key for key in state_dict if key.endswith(config_suffix)
                            and isinstance(modules.get(key[:-len(config_suffix)]), Attention)]
         for key in ignored_configs:
             state_dict.pop(key)
         if ignored_configs:
-            tqdm.write(f"MiniMax H3 LoRA: ignored {len(ignored_configs)} ComfyUI attention configurations; using WanGP's selected attention backend.")
+            tqdm.write(f"MiniMax H3 LoRA: ignored {len(ignored_configs)} ComfyUI attention configurations; using Zethus's selected attention backend.")
         diffusers_format = any(key.startswith(("transformer_blocks.", "token_refiner.refiner_blocks.",
                                                "time_embedder.linear_", "audio_proj_in.", "proj_in.",
                                                "context_embedder.", "norm_out.", "audio_proj_out.", "proj_out."))

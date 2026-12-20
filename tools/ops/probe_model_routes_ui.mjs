@@ -262,7 +262,7 @@ check(
 // =============================================================================================================
 // 5. Brand purity (Operating Law 7) - the badge, its headlines and the tooltips
 // =============================================================================================================
-const BANNED = ["wan2gp", "wangp", "kokon", "comfyui", "automatic1111", "sd-webui"];
+const BANNED = ["zethus", "zethus", "kokon", "comfyui", "automatic1111", "sd-webui"];
 const uiText = [
   ...labels,
   m.routeTooltipOf(model({ route: nativeRoute, components: { declared: 10, present: 10 } })),

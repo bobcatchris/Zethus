@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Read ahead of mapped weights that a drive must read, before copies that split them across threads (Windows): cold_ranges finds them,
 prefetch_ranges reads them with large requests."""
 import ctypes

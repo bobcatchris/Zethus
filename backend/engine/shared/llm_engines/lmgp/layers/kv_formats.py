@@ -1,11 +1,11 @@
-# Part of WanGP - WanGP Community License 2.0 (see LICENSE.txt), Copyright (c) 2026 DeepBeepMeep
+# Part of Zethus - Zethus Community License 2.0 (see LICENSE.txt), Copyright (c) 2026 the mmgp author
 """Storage formats of the paged KV cache and the layout of a mixed-precision cache.
 
 Keys and values are quantized per token, head and group of 32 head dimensions. The body of the cache holds every token in the
 format chosen for keys and for values; a layout below Q8 keeps two exact Q8 overlays beside it: the sink (the first pages of each
 sequence) and the ring of the most recent tokens, both indexed by position. Formats:
 
-- q8: int8, FP16 scale = max|x| / 127 (the cache WanGP has always used).
+- q8: int8, FP16 scale = max|x| / 127 (the cache Zethus has always used).
 - q6_0 / q4_0: symmetric, llama.cpp style: d = x_extreme / -2^(bits-1) stored as FP16, q = round(x / d) + 2^(bits-1) unsigned.
 - q4_1: asymmetric, d = (max - min) / 15 and the FP16 min stored, q = round((x - min) / d).
 

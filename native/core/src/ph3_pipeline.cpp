@@ -237,7 +237,7 @@ Result<Ph3ImageResult> generate_image(host::Context& context, const Ph3ImageFile
     for (std::size_t i = 0; i < n_steps && start_step + i < dims.pdd_steps; ++i) plans[i][start_step + i] = 1.0;
     pjob.native_pdd_plans = std::move(plans);
   }
-  // The WanGP head's velocity and the Euler update already match ComfyUI's sampler: ComfyUI negates the head
+  // The Zethus head's velocity and the Euler update already match ComfyUI's sampler: ComfyUI negates the head
   // output and steps x += (sigma_next - sigma) * v, which equals this route's x += (sigma - sigma_next) * v_ours
   // (measured against ComfyUI's own model calls: cos -0.99992, the negation). The default +1 sign is correct.
   pjob.steps = static_cast<std::uint32_t>(sigmas.size() - start_step) - 1u;

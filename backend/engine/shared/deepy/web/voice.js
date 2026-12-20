@@ -1,6 +1,6 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
-  const WAC = window.__wangpAssistantChatNS;
+  const WAC = window.__zethusAssistantChatNS;
   const smartphone = navigator.userAgentData?.mobile || /iPhone|iPod|Android.*Mobile/i.test(navigator.userAgent);
   if (document.body.hasAttribute('data-deepy-app') && smartphone) return;
   if (WAC.voiceInstalled) return;
@@ -67,10 +67,10 @@
     else recording.dialog.querySelector('[role=status]').textContent = text;
   }
   function promptDialog(recording) {
-    let dialog = document.getElementById('wangp-voice-dialog');
+    let dialog = document.getElementById('zethus-voice-dialog');
     if (!dialog) {
-      dialog = document.createElement('dialog'); dialog.id = 'wangp-voice-dialog'; dialog.setAttribute('aria-labelledby', 'wangp-voice-heading');
-      dialog.innerHTML = '<h3 id="wangp-voice-heading">Dictate prompt</h3><p role="status">Starting microphone…</p><div><button type="button" data-voice-cancel>Cancel</button><button type="button" data-voice-stop>Stop</button></div>';
+      dialog = document.createElement('dialog'); dialog.id = 'zethus-voice-dialog'; dialog.setAttribute('aria-labelledby', 'zethus-voice-heading');
+      dialog.innerHTML = '<h3 id="zethus-voice-heading">Dictate prompt</h3><p role="status">Starting microphone…</p><div><button type="button" data-voice-cancel>Cancel</button><button type="button" data-voice-stop>Stop</button></div>';
       document.body.append(dialog);
     }
     recording.dialog = dialog;
@@ -187,19 +187,19 @@
       const button = document.createElement('button'); button.type = 'button'; button.id = 'assistant_chat_microphone'; button.innerHTML = icon;
       status(button, 'Record a voice message'); button.onclick = () => toggle(button, WAC.requestInput(), true); ask.before(button);
     }
-    document.querySelectorAll('.wangp-voice-prompt').forEach(host => {
+    document.querySelectorAll('.zethus-voice-prompt').forEach(host => {
       const input = host.querySelector('textarea'); if (!input) return;
       const label = host.querySelector('[data-testid="block-info"]'); if (!label) return;
-      let button = host.querySelector('.wangp-prompt-microphone');
+      let button = host.querySelector('.zethus-prompt-microphone');
       if (!button) {
-        button = document.createElement('button'); button.type = 'button'; button.className = 'wangp-prompt-microphone'; button.innerHTML = icon;
+        button = document.createElement('button'); button.type = 'button'; button.className = 'zethus-prompt-microphone'; button.innerHTML = icon;
         status(button, 'Dictate prompt'); button.onclick = () => toggle(button, input, false);
       }
-      const help = label.querySelector('.wangp-context-tool-info, .wangp-field-help-inline');
+      const help = label.querySelector('.zethus-context-tool-info, .zethus-field-help-inline');
       if (help) { if (help.nextElementSibling !== button) help.after(button); }
       else if (button.parentElement !== label) label.append(button);
     });
-    document.querySelectorAll('#assistant_chat_microphone, .wangp-prompt-microphone').forEach(button => {button.hidden = mode === 'disabled';});
+    document.querySelectorAll('#assistant_chat_microphone, .zethus-prompt-microphone').forEach(button => {button.hidden = mode === 'disabled';});
   }
   WAC.refreshVoiceConfig = async () => {
     const response = await fetch('deepy_api/voice');
@@ -207,7 +207,7 @@
     const config = await response.json(); mode = config.mode; mount(); return config;
   };
   WAC.setVoiceMode = value => { mode = value; if (mode === 'disabled' && active) cancel(active); mount(); };
-  const mountSelector = '.wangp-voice-prompt, #assistant_chat_ask_button';
+  const mountSelector = '.zethus-voice-prompt, #assistant_chat_ask_button';
   new MutationObserver(mutations => {
     if (mountPending || !mutations.some(mutation => mutation.target.closest?.(mountSelector) ||
         Array.from(mutation.addedNodes).some(node => node.nodeType === 1 && (node.matches(mountSelector) || node.querySelector(mountSelector))))) return;

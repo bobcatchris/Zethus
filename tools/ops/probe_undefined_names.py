@@ -33,7 +33,7 @@ ROOT = Path(__file__).resolve().parents[2]
 (ROOT / "Temp").mkdir(parents=True, exist_ok=True)   # rule 2: scratch never goes to the system drive
 RUFF_SELECT = "E9,F63,F7,F82"
 
-# The first-party roots. `backend/engine` is the vendored engine (Wan2GP's), and the two directories below carry
+# The first-party roots. `backend/engine` is the vendored engine (Zethus's), and the two directories below carry
 # upstream's optional-import code whose names are only bound when the optional package is installed:
 #   * prompt_enhancer/florence2: BartTokenizer/T5Tokenizer are imported inside paths that need transformers' optional tiers
 #   * radial_attention: `flashinfer` is an optional CUDA attention kernel, imported under its own guard in upstream

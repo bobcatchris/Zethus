@@ -2,7 +2,7 @@
 //
 // These are the kernels one WanAttentionBlock composes, written as plain float32 host code so the
 // math can be tested exactly and so the device pipeline (wan22_pipeline.cpp) has a reference to be
-// qualified against. They mirror the vendored WanGP module (backend/engine/models/wan/modules):
+// qualified against. They mirror the vendored Zethus module (backend/engine/models/wan/modules):
 //
 //   rms_norm    WanRMSNorm (model.py:189): x * rsqrt(mean(x^2) + eps) * weight, float32 statistics,
 //               over the FULL last axis (norm_q/norm_k normalize all heads together, before the view).

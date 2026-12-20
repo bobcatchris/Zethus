@@ -159,7 +159,7 @@ def _apply_ltx2_mask_blend(video_tensor: torch.Tensor, source: torch.Tensor | No
     frames = min(int(output_frame_num), int(video_tensor.shape[1]), int(source.shape[1]), int(mask.shape[1]))
     if frames <= 0:
         return video_tensor
-    # uint8 control videos and masks (model_def "uint8_guides") are blended from WanGP's float values, converted to contiguous tensors directly
+    # uint8 control videos and masks (model_def "uint8_guides") are blended from Zethus's float values, converted to contiguous tensors directly
     source = guide_to_float(source.detach().cpu()[:, :frames, :height, :width], torch.contiguous_format).contiguous()
     mask = guide_mask_to_float(mask.detach().cpu()[:1, :frames, :height, :width], torch.contiguous_format).contiguous()
     generated = video_tensor[:, :frames, :height, :width]

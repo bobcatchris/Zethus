@@ -11,8 +11,8 @@ https://github.com/nv-tlabs/PixelUMM (code Apache-2.0; file-specific notices ret
 https://huggingface.co/nvidia/PixelUMM (weights)
 THE PIXELUMM WEIGHTS AND THEIR DERIVATIVES ARE LICENSED UNDER THE NVIDIA ONE-WAY NONCOMMERCIAL LICENSE (LICENSE_PixelUMM in this folder):
 they may be used for non-commercial research or evaluation purposes only. Hy-Nomas worlds are decoded with them, so generating or
-exploring a Hy-Nomas world is subject to this restriction; users are responsible for meeting it. The WanGP file
+exploring a Hy-Nomas world is subject to this restriction; users are responsible for meeting it. The Zethus file
 (hy_nomas/pixelumm_decoder_fp8.safetensors) holds the decoder tensors of the release's FP8 file (VAE/PixelUMM_FT_FP8) unchanged, without
 its encoder.
 
-The Qwen2.5-VL-7B-Instruct text encoder is WanGP's existing Qwen-Image component (Apache-2.0).
+The Qwen2.5-VL-7B-Instruct text encoder is Zethus's existing Qwen-Image component (Apache-2.0).

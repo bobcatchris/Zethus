@@ -4,8 +4,8 @@
         "architecture": "hidream_o1_dev",
         "description": "HiDream O1 Image Dev is the distilled 8B HiDream O1 variant tuned for fewer inference steps.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/HiDream/resolve/main/HiDreamO1ImageDev_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/HiDream/resolve/main/HiDreamO1ImageDev_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/HiDream/resolve/main/HiDreamO1ImageDev_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/HiDream/resolve/main/HiDreamO1ImageDev_quanto_bf16_int8.safetensors"
         ]
     },
     "prompt": "A tiny porcelain robot arranging wildflowers on a sunlit kitchen table, crisp details, natural colors",

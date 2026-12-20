@@ -1,7 +1,7 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """3D gallery files and their preview render `<stem>.png`:
-- meshes: GLB with the generation settings in the glTF `asset.extras["wangp"]`;
-- Gaussian splats: INRIA 3DGS PLY with the settings in a `comment wangp <json>` header line. Every PLY in the 3D gallery is
+- meshes: GLB with the generation settings in the glTF `asset.extras["zethus"]`;
+- Gaussian splats: INRIA 3DGS PLY with the settings in a `comment zethus <json>` header line. Every PLY in the 3D gallery is
   a splat file: mesh PLYs are converted to GLB on import.
 
 The preview is the 3D gallery thumbnail and the image shown where a 3D asset cannot be viewed interactively (Deepy, workspaces).
@@ -12,7 +12,7 @@ from pathlib import Path
 
 from shared.utils.media_imports import persist_gallery_import
 
-SETTINGS_KEY = "wangp"
+SETTINGS_KEY = "zethus"
 
 
 def preview_path(path):

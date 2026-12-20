@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import qwen_help
 import torch
@@ -26,8 +26,8 @@ class family_handler():
         }
         text_encoder_folder = "Qwen2.5-VL-7B-Instruct"
         extra_model_def["text_encoder_URLs"] = [
-            build_hf_url("DeepBeepMeep/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
-            build_hf_url("DeepBeepMeep/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
+            build_hf_url("the mmgp author/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
+            build_hf_url("the mmgp author/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
         ]
         extra_model_def["text_encoder_folder"] = text_encoder_folder
         if base_model_type != "qwen_image_layered_20B":
@@ -153,12 +153,12 @@ class family_handler():
             return qwen21.query_model_files(computeList, base_model_type, model_def)
         layered = base_model_type == "qwen_image_layered_20B"
         download_def = [{  
-            "repoId" : "DeepBeepMeep/Qwen_image", 
+            "repoId" : "the mmgp author/Qwen_image", 
             "sourceFolderList" :  ["Qwen2.5-VL-7B-Instruct"],
             "fileList" : [["merges.txt", "tokenizer_config.json", "config.json", "vocab.json", "video_preprocessor_config.json", "preprocessor_config.json", "chat_template.json"]]
             }]
         if layered:
-            download_def.append({"repoId": "DeepBeepMeep/Qwen_image", "sourceFolderList": [""], "fileList": [["qwen_image_layered_vae_bf16.safetensors"]]})
+            download_def.append({"repoId": "the mmgp author/Qwen_image", "sourceFolderList": [""], "fileList": [["qwen_image_layered_vae_bf16.safetensors"]]})
         else:
             download_def += query_vae_files(model_def)
         return download_def

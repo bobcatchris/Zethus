@@ -1,8 +1,8 @@
-"""Notification sounds for Wan2GP video generation application.
+"""Notification sounds for Zethus video generation application.
 
 Pure Python audio notification system with multiple backend support.
-Set WAN2GP_DISABLE_AUDIO=1 on headless servers to skip pygame/sounddevice initialization.
-Set WAN2GP_FORCE_AUDIO=1 to bypass the automatic device detection when audio hardware is available.
+Set ZETHUS_DISABLE_AUDIO=1 on headless servers to skip pygame/sounddevice initialization.
+Set ZETHUS_FORCE_AUDIO=1 to bypass the automatic device detection when audio hardware is available.
 """
 
 import os
@@ -26,8 +26,8 @@ def _env_flag(name):
     return value.strip().lower() in _TRUE_VALUES
 
 
-_FORCE_AUDIO_BACKENDS = _env_flag("WAN2GP_FORCE_AUDIO")
-_DISABLE_AUDIO_BACKENDS = _env_flag("WAN2GP_DISABLE_AUDIO")
+_FORCE_AUDIO_BACKENDS = _env_flag("ZETHUS_FORCE_AUDIO")
+_DISABLE_AUDIO_BACKENDS = _env_flag("ZETHUS_DISABLE_AUDIO")
 _audio_support_cache = None
 _audio_support_reason = None
 _audio_backends_failed = False
@@ -68,7 +68,7 @@ def _detect_audio_support():
     if _FORCE_AUDIO_BACKENDS:
         return True, None
     if _DISABLE_AUDIO_BACKENDS:
-        return False, "disabled via WAN2GP_DISABLE_AUDIO"
+        return False, "disabled via ZETHUS_DISABLE_AUDIO"
     if sys.platform.startswith("linux"):
         return _linux_audio_available()
     return True, None

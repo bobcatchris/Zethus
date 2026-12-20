@@ -1,8 +1,8 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""wangp_plugins: the toolboxes that enabled plugins declare (register_deepy_toolbox / register_deepy_action) for every agent, MCP clients,
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""zethus_plugins: the toolboxes that enabled plugins declare (register_deepy_toolbox / register_deepy_action) for every agent, MCP clients,
 Deepy Prime and Deepy Python scripts alike. Discovery is progressive: one summary line per plugin in the tool description, the actions of one
 plugin with their call signatures, an action's contract, then execution. Routing sentences declared on actions join the agents' instructions
-and the discovery of the WanGP tool an action competes with; a plugin's toolbox skills are named by its discovery."""
+and the discovery of the Zethus tool an action competes with; a plugin's toolbox skills are named by its discovery."""
 from __future__ import annotations
 
 import copy
@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-TOOL_NAME = "wangp_plugins"
+TOOL_NAME = "zethus_plugins"
 _WILDCARDS = re.compile(r"[*?\[]")
 
 
@@ -44,7 +44,7 @@ def instructions(toolboxes=None, skills=None) -> str:
 
 def tool_description(toolboxes) -> str:
     plugins = "; ".join(f"{box.toolbox_id}: {box.summary}" for box in toolboxes.values())
-    return ("Workflows added by enabled WanGP plugins, one toolbox per plugin. Omit plugin to list them; plugin alone lists its actions with their call "
+    return ("Workflows added by enabled Zethus plugins, one toolbox per plugin. Omit plugin to list them; plugin alone lists its actions with their call "
             f"signatures; action with arguments=null reads its contract; action with arguments={{...}} runs it. Plugins: {plugins}")
 
 
@@ -65,7 +65,7 @@ def action_definition(action) -> dict[str, Any]:
 
 
 def call_policy(arguments: dict[str, Any] | None) -> dict[str, Any]:
-    """Deepy's runtime policy for a wangp_plugins call: discovery and contracts never pause it; executions follow the action's uses_gpu."""
+    """Deepy's runtime policy for a zethus_plugins call: discovery and contracts never pause it; executions follow the action's uses_gpu."""
     arguments = dict(arguments or {})
     box = active_toolboxes().get(str(arguments.get("plugin") or ""))
     action = box.actions.get(str(arguments.get("action") or "")) if box is not None else None
@@ -96,7 +96,7 @@ def transcript_label(arguments: dict[str, Any] | None, humanize: Callable[[Any],
 
 
 class PluginHost:
-    """Hooks of the server's wangp_plugins tool. Deepy Prime replaces them with its own (its Stop button, its tool card, its re-entrant tool calls and
+    """Hooks of the server's zethus_plugins tool. Deepy Prime replaces them with its own (its Stop button, its tool card, its re-entrant tool calls and
     its deferred browser queue); an MCP server keeps these defaults, where a background job carries the progress and the cancellation."""
 
     def __init__(self, mcp) -> None:
@@ -113,7 +113,7 @@ def _call_inline(mcp, name, arguments):
 
 
 class _QueueSession:
-    """The caller's WanGP session for a plugin: a session whose browser queue is started by its host (Deepy Prime) gets that start after each
+    """The caller's Zethus session for a plugin: a session whose browser queue is started by its host (Deepy Prime) gets that start after each
     submission, which the plugin's own waiting would otherwise never trigger."""
 
     def __init__(self, session, trigger) -> None:
@@ -127,7 +127,7 @@ class _QueueSession:
             if job.wait_for_webui_submission_or_completion() and not job.done and not job.cancel_requested:
                 self._trigger(job)
 
-        threading.Thread(target=start, name="wangp-plugin-queue", daemon=True).start()
+        threading.Thread(target=start, name="zethus-plugin-queue", daemon=True).start()
         return job
 
     def submit_task(self, settings, callbacks=None):
@@ -138,7 +138,7 @@ class _QueueSession:
 
 
 class PluginContext:
-    """What an action receives as ctx: the caller's WanGP state and session, file access checks, progress, cancellation and re-entrant tool calls."""
+    """What an action receives as ctx: the caller's Zethus state and session, file access checks, progress, cancellation and re-entrant tool calls."""
 
     def __init__(self, host: PluginHost, session, policy, *, cancel: threading.Event | None = None, job_progress: dict | None = None) -> None:
         self._host, self._policy, self._cancel, self._job_progress, self._caller = host, policy, cancel, job_progress, session
@@ -150,7 +150,7 @@ class PluginContext:
 
     @property
     def outputs_dir(self) -> Path:
-        """WanGP's outputs folder, where a plugin writes results nobody placed elsewhere."""
+        """Zethus's outputs folder, where a plugin writes results nobody placed elsewhere."""
         return Path(self._policy.output_roots[0])
 
     def can_write(self, path) -> bool:
@@ -191,7 +191,7 @@ class PluginContext:
             self._host.progress(status_text, summary)
 
     def call(self, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Run another WanGP tool from inside this action, on this thread (the request loop is busy with this action); a GPU tool releases Deepy first."""
+        """Run another Zethus tool from inside this action, on this thread (the request loop is busy with this action); a GPU tool releases Deepy first."""
         return self._host.call_tool(tool, dict(arguments))
 
 
@@ -221,19 +221,19 @@ def _authorize(policy, session, value, role: str, label: str):
 
 
 def register(mcp, session, jobs, policy, *, allow_async: bool, virtualized: bool) -> PluginHost | None:
-    """Add wangp_plugins to this MCP server when enabled plugins declare toolboxes; mcp._wangp_plugins holds its hooks. virtualized names result
+    """Add zethus_plugins to this MCP server when enabled plugins declare toolboxes; mcp._zethus_plugins holds its hooks. virtualized names result
     files by the client's @alias roots (external agents; Deepy Prime does it for its own results)."""
     from .v2 import invocation
 
     toolboxes = active_toolboxes()
-    mcp._wangp_plugins = None
+    mcp._zethus_plugins = None
     if not toolboxes:
         return None
-    host = mcp._wangp_plugins = PluginHost(mcp)
+    host = mcp._zethus_plugins = PluginHost(mcp)
     definitions = {box_id: {name: action_definition(action) for name, action in box.actions.items()} for box_id, box in toolboxes.items()}
     try:
         from gradio import Error as GradioError
-    except ImportError:  # pragma: no cover - WanGP always ships gradio
+    except ImportError:  # pragma: no cover - Zethus always ships gradio
         GradioError = ()
 
     def run(box, action, arguments, cancel=None, job_progress=None):
@@ -247,7 +247,7 @@ def register(mcp, session, jobs, policy, *, allow_async: bool, virtualized: bool
         result.setdefault("status", "done")
         return policy.virtualize_result(result) if virtualized else result
 
-    def wangp_plugins(plugin: str | None = None, action: str | None = None, arguments: dict[str, Any] | None = None, wait: bool = True) -> dict[str, Any]:
+    def zethus_plugins(plugin: str | None = None, action: str | None = None, arguments: dict[str, Any] | None = None, wait: bool = True) -> dict[str, Any]:
         if not plugin:
             if action or arguments:
                 raise ValueError(f"Name the plugin beside action: {{\"plugin\": \"<plugin>\", \"action\": \"{action or '<action>'}\", \"arguments\": {{...}}}}. Plugins: {', '.join(toolboxes)}. Nothing was executed.")
@@ -274,18 +274,18 @@ def register(mcp, session, jobs, policy, *, allow_async: bool, virtualized: bool
             return jobs.start_tool(f"{plugin}.{action}", functools.partial(run, box, selected, arguments, cancel, job_progress), cancel=cancel, progress=job_progress).snapshot()
         return run(box, selected, arguments)
 
-    mcp.tool(name=TOOL_NAME, description=tool_description(toolboxes))(wangp_plugins)
+    mcp.tool(name=TOOL_NAME, description=tool_description(toolboxes))(zethus_plugins)
     return host
 
 
 def finalize(mcp, *, allow_async: bool) -> None:
-    """After every tool is registered (and its parameters rebuilt): the job option of wangp_plugins, and the discovery of each WanGP tool that a
+    """After every tool is registered (and its parameters rebuilt): the job option of zethus_plugins, and the discovery of each Zethus tool that a
     plugin action competes with (instead_of) naming that action."""
     tool = mcp._tool_manager.get_tool(TOOL_NAME)
     if tool is None:
         return
     if allow_async:
-        tool.description += " wait=false runs an action in the background and returns a job_id for wangp_session get_job / wait_jobs / cancel_job."
+        tool.description += " wait=false runs an action in the background and returns a job_id for zethus_session get_job / wait_jobs / cancel_job."
     else:  # without asynchronous jobs (Prime's server) wait=false could only fail
         tool.parameters["properties"].pop("wait")
     hints: dict[str, list[str]] = {}

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ WAN_GP_SETTINGS_SUFFIXES = {".json", ".zip"}
 SETTINGS_BUNDLE_ATTACHMENT_KEYS = ("image_start", "image_end", "image_refs", "image_guide", "image_mask", "video_guide", "video_guide2", "video_guide3", "video_mask", "video_source", "audio_guide", "audio_guide2", "audio_guide3", "audio_source", "replace_voice_sample", "replace_voice_sample2", "custom_guide")
 
 
-def is_wangp_settings_filename(value: Any) -> bool:
+def is_zethus_settings_filename(value: Any) -> bool:
     return Path(str(value or "").strip()).suffix.lower() in WAN_GP_SETTINGS_SUFFIXES
 
 

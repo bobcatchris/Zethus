@@ -65,7 +65,7 @@ intrinsics). Axes follow glTF (+Y up), the world frame is that of the first view
 DA3_INFOS = """
 # Depth Anything 3 Points
 
-Depth Anything 3 (ByteDance, DA3-LARGE-1.1, 0.41B parameters, the checkpoint WanGP already uses for depth control) estimates the depth
+Depth Anything 3 (ByteDance, DA3-LARGE-1.1, 0.41B parameters, the checkpoint Zethus already uses for depth control) estimates the depth
 of every pixel and the cameras of **one or several photos or video frames** in one pass, and back-projects them into one 3D point
 cloud. It is fast and light; MapAnything gives metric scale and usually more accurate multi-view geometry.
 

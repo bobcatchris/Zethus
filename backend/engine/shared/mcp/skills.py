@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Persistent, shared Markdown skills exposed through ordinary MCP resources."""
 import hashlib
 import os
@@ -12,7 +12,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.types import Resource
 
-USER_SKILL_PREFIX = "wangp://skills/user/"
+USER_SKILL_PREFIX = "zethus://skills/user/"
 MAX_SKILL_BYTES = 128 * 1024
 
 

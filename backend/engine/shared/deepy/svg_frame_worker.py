@@ -1,9 +1,9 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Renders frames of an animated drawing in a separate process, so that several frames render at once.
 
 stdin: one JSON line {"options": render options, "mode": "RGB" or "RGBA"}, then length-prefixed UTF-8 SVG documents (little-endian uint32 length).
 stdout: per document, uint32 width and height then the pixel bytes; width 0 means an error, followed by its UTF-8 message.
-It imports only the renderer and PIL, not WanGP."""
+It imports only the renderer and PIL, not Zethus."""
 import io
 import json
 import struct

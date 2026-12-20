@@ -56,7 +56,7 @@ POST_SLAB_FREED_MIB = 19533.4       # outputs/receipts/20261101-141130_z251_cell
 MEASURED_FREE_SHAPES = "64 MiB slabs, 305 of them: 241-252 ms; 8 arenas of about 2.4 GB: 107-121 ms; 595 buffers of 33 MB: 274-296 ms; 1956 of 7 MB: 309-348 ms"
 
 DEFAULT_REL = Path("ltx_video") / "ltx_2_5" / "ltx25_uncensored_v1.1-Q6_K.gguf"
-SEARCH_ROOTS = (os.environ.get("ZETHUS_CKPTS_DIR", ""), r"S:\Zethus\ckpts", r"G:\1ai\Wan2GP\ckpts")
+SEARCH_ROOTS = (os.environ.get("ZETHUS_CKPTS_DIR", ""), r"S:\Zethus\ckpts", r"G:\1ai\Zethus\ckpts")
 
 # The model's dimensions (BlockDims defaults, audio_block_dims(), CrossDims): what --synthetic and the C++ test build their sequences from.
 VIDEO = dict(dim=4096, heads=32, head_dim=128, ff_dim=16384, context_dim=4096)

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Facts of the Worlds gallery files (.wgpworld) for the gallery, Deepy and MCP: a world file is a zip whose manifest.json describes
 the world (model, resolution, fps, its segments and the world description they were generated from) and settings.json holds its
 generation settings; the video of the world, when it was generated too, is the .mp4 of the same name, in the image / video gallery."""
@@ -26,7 +26,7 @@ def poster_image(path):
     extracted once to the temporary folder: what visual inspection looks at."""
     with zipfile.ZipFile(path) as archive:
         name = "poster.jpg" if "poster.jpg" in archive.namelist() else "thumbnail.jpg"
-        target = Path(tempfile.gettempdir()) / "wangp_world_posters" / f"{json.loads(archive.read('manifest.json'))['world_id']}.jpg"
+        target = Path(tempfile.gettempdir()) / "zethus_world_posters" / f"{json.loads(archive.read('manifest.json'))['world_id']}.jpg"
         if not target.is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(name))

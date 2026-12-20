@@ -1,7 +1,7 @@
 """
 Organize Zethus model checkpoints and presets.
 Creates structured subfolders in this tree's ckpts\\ with symlinks/junctions
-pointing to the legacy checkpoint tree named by the ZETHUS_WAN2GP_ROOT
+pointing to the legacy checkpoint tree named by the ZETHUS_ROOT
 environment variable, preserving all presets and encoders while
 consuming zero additional disk space on S:.
 """
@@ -12,9 +12,9 @@ import subprocess
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[2]
-_LEGACY = os.environ.get("ZETHUS_WAN2GP_ROOT", "")
+_LEGACY = os.environ.get("ZETHUS_ROOT", "")
 if not _LEGACY:
-    raise SystemExit("organize_models.py: set ZETHUS_WAN2GP_ROOT to the legacy checkpoint tree (the directory holding ckpts and profiles); no machine path is built in")
+    raise SystemExit("organize_models.py: set ZETHUS_ROOT to the legacy checkpoint tree (the directory holding ckpts and profiles); no machine path is built in")
 SRC_CKPTS = Path(_LEGACY) / "ckpts"
 SRC_PROFILES = Path(_LEGACY) / "profiles"
 DST_CKPTS = _REPO / "ckpts"

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deepy requests started by plugins.
 
 A job waits until Deepy and the generation queue are idle, sets the user's conversation and workspace aside, runs the
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
-from shared.api import ProgressUpdate, SessionEvent, WanGPSession, extract_status_phase_label
+from shared.api import ProgressUpdate, SessionEvent, ZethusSession, extract_status_phase_label
 from shared.deepy import media_registry, session_store
 from shared.deepy.filesystem import build_file_access_policy
 from shared.utils.gallery_media import gallery_media_ids
@@ -74,8 +74,8 @@ def _progress_update(event) -> ProgressUpdate:
             current_step, total_steps = int(head[0]), int(head[1])
         status = str(data[1]) if len(data) > 1 else status
         unit = str(data[3]) if len(data) > 3 else None
-    phase = WanGPSession._normalize_phase(status)
-    return ProgressUpdate(phase=phase, status=status, progress=WanGPSession._estimate_progress(phase, current_step, total_steps), current_step=current_step, total_steps=total_steps, raw_phase=extract_status_phase_label(status) or None, unit=unit)
+    phase = ZethusSession._normalize_phase(status)
+    return ProgressUpdate(phase=phase, status=status, progress=ZethusSession._estimate_progress(phase, current_step, total_steps), current_step=current_step, total_steps=total_steps, raw_phase=extract_status_phase_label(status) or None, unit=unit)
 
 
 class DeepyJob:
@@ -179,7 +179,7 @@ class DeepyJob:
         try:
             while True:
                 if service._closing:
-                    raise RuntimeError("WanGP is shutting down.")
+                    raise RuntimeError("Zethus is shutting down.")
                 for event in service.events_after(cursor, timeout=1, instance=instance):
                     cursor = event["id"]
                     if event["type"] == "snapshot":
@@ -472,11 +472,11 @@ class PluginJobSupport:
 
 
 class DeepyClient:
-    """Deepy for one plugin: list gallery media and run requests (WAN2GPPlugin.deepy)."""
+    """Deepy for one plugin: list gallery media and run requests (ZethusPlugin.deepy)."""
 
     def __init__(self, owner: str):
         if _service is None:
-            raise RuntimeError("Deepy is available to plugins in the WanGP web UI, once it has started.")
+            raise RuntimeError("Deepy is available to plugins in the Zethus web UI, once it has started.")
         self._service, self.owner = _service, owner
 
     @property
@@ -530,11 +530,11 @@ class DeepyClient:
         return self._service.plugin_folder_workspace(name, Path(folder).expanduser().resolve())
 
     def web_session(self, workspace: str | None = None):
-        """A WanGPSession whose tasks join the web UI's queue from any thread. With a workspace id, its generations record in that
+        """A ZethusSession whose tasks join the web UI's queue from any thread. With a workspace id, its generations record in that
         workspace without changing the gallery the user is viewing, as external agents' do."""
-        from shared.api import WanGPSession
+        from shared.api import ZethusSession
         service = self._service
-        session = WanGPSession(webui_state=service._state, console_output=False, console_isatty=False, webui_append=True)
+        session = ZethusSession(webui_state=service._state, console_output=False, console_isatty=False, webui_append=True)
         session._gradio_webui_context = {"load_queue": service.load_inline_queue}
         if workspace is not None:
             service.workspaces.get(workspace)

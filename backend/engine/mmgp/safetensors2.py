@@ -1,9 +1,9 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-# ------------------ Safetensors2 1.4 by DeepBeepMeep (mmgp)------------------
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# ------------------ Safetensors2 1.4 by the mmgp author (mmgp)------------------
 #
 # This module entirely written in Python is a replacement for the safetensor library which requires much less RAM to load models.
 # It can be conveniently used to keep a low RAM consumption when handling  transit data (for instance when quantizing or transferring tensors to reserver RAM)
-# You may contact me on twitter @deepbeepmeep
+# You may contact me on twitter @mmgp-author
 
 
 from typing import Optional, Dict, List, Iterator, Tuple

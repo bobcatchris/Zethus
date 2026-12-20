@@ -48,7 +48,7 @@ check("crc32('123456789') = 0xCBF43926", crc32("123456789") === 0xcbf43926, `got
 
 // --- crc32 against the gateway's own function, on real-looking and awkward ids ----
 const ids = ["stub_068681d9", "zethus_mock_job", "20261025-223025_ltx25", "job-0", "é-ñ-ß-日本語", "x".repeat(300)];
-const python = process.env.ZETHUS_PYTHON || "G:\\1ai\\Wan2GP\\wan2gp-env\\Scripts\\python.exe";
+const python = process.env.ZETHUS_PYTHON || "G:\\1ai\\ZETHUS_REFERENCE\\zethus-env\\Scripts\\python.exe";
 let expected = null;
 try {
   const code = [

@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
-"""Ahead-of-time CPU kernels of routed SwiGLU expert banks (experts.cpp), used by the expert formats of WanGP's qtypes.
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
+"""Ahead-of-time CPU kernels of routed SwiGLU expert banks (experts.cpp), used by the expert formats of Zethus's qtypes.
 
 Weights stay in their mmap storage: only the selected experts are read, and no dequantized copy is kept. Importing or using this module
 never invokes a compiler: python -m shared.kernels.cpu_experts.build rebuilds the libraries."""

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deferred monkey-patching / deferred import of heavy third-party modules.
 
 Why: `import mmgp.offload` used to cost ~7.7 s of the ~15 s a headless `wgp.py --process` run spends importing.
@@ -6,7 +6,7 @@ Two thirds of that was not mmgp's own work but two eager imports it only needed 
 
 * `transformers.modeling_utils` (patched so safetensors reads go through mmgp's reader and a forced device wins):
   importing it drags in flash_attn -> aiter -> torch._dynamo, torchvision, sklearn, ... (~2.8 s).
-* `optimum.quanto.models` (imported by `optimum.quanto/__init__` for two helper classes WanGP never uses):
+* `optimum.quanto.models` (imported by `optimum.quanto/__init__` for two helper classes Zethus never uses):
   it imports diffusers (2.1 s of importlib.metadata scanning alone) and the transformers model factories.
 
 Both are now handled lazily: the patch is applied the first time somebody imports the module (post-import

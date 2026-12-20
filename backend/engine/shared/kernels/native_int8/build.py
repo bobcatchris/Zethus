@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """Explicit, ahead-of-time build: python -m shared.kernels.native_int8.build."""
 import argparse
 import os
@@ -44,7 +44,7 @@ def main():
     env = windows_environment() if os.name == "nt" else os.environ.copy()
     source = Path(__file__).with_name("linear.cu")
     # Keep intermediate objects away from the checkout; inference never invokes nvcc.
-    with tempfile.TemporaryDirectory(prefix="wangp-int8-build-") as work:
+    with tempfile.TemporaryDirectory(prefix="zethus-int8-build-") as work:
         output = Path(work) / target.name
         subprocess.run([args.nvcc, "-shared", "-O3", "-std=c++17", *flags, str(source), "-o", str(output)], cwd=work, env=env, check=True)
         shutil.copyfile(output, target)

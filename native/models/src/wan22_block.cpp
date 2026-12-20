@@ -1,5 +1,5 @@
 // The host reference math of a Wan 2.2 transformer block (Z-832). See wan22_block.hpp for the shapes
-// and the WanGP lines each kernel mirrors. float32 throughout; the rotary table is built in double and
+// and the Zethus lines each kernel mirrors. float32 throughout; the rotary table is built in double and
 // stored float32 so the angles are exact, then the rotation runs float32 as the engine's fp32 RoPE does.
 #include "zethus/models/wan22_block.hpp"
 

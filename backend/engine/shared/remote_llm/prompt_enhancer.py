@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from typing import Any, Sequence
@@ -31,10 +31,10 @@ def enhance_prompt_with_fallback(engine: str, server_config: dict[str, Any], pro
             raise
         except BaseException as exc:
             online_error = str(exc) or exc.__class__.__name__
-            print(f"[WanGP] Option 1 (Online LLM / OneRouter) failed ({online_error}). Trying Option 2 ('{engine}').")
+            print(f"[Zethus] Option 1 (Online LLM / OneRouter) failed ({online_error}). Trying Option 2 ('{engine}').")
     else:
         online_error = "Option 1 (Online LLM) disabled in settings"
-        print(f"[WanGP] Option 1 (Online LLM) disabled in settings. Trying Option 2 ('{engine}').")
+        print(f"[Zethus] Option 1 (Online LLM) disabled in settings. Trying Option 2 ('{engine}').")
 
     if enable_offline:
         try:

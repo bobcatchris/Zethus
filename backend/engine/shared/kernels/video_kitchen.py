@@ -1,4 +1,4 @@
-"""Optional Kitchen VAE fusions. The Q/K RMSNorm + RoPE (bit-identical to WanGP's Triton kernel, used when Triton is unavailable) is
+"""Optional Kitchen VAE fusions. The Q/K RMSNorm + RoPE (bit-identical to Zethus's Triton kernel, used when Triton is unavailable) is
 more precise than the PyTorch path: both kernel precisions. Fast precision only: group_norm_silu_pad3d (more precise per layer, not
 in the encoded latents) and fp16_conv3d (FP16 accumulation)."""
 import torch

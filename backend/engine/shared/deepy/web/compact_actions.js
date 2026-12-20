@@ -1,7 +1,7 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* Presentation only: canonical messages and blocks remain flat and unchanged. */
 (() => {
-  const WAC = window.__wangpAssistantChatNS;
+  const WAC = window.__zethusAssistantChatNS;
   let compactByDefault = true;
   let presentation = {active_message_id: '', active_user_id: '', durations: {}};
   let scheduled = false;

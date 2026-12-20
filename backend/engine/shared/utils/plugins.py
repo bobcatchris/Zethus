@@ -19,7 +19,7 @@ import requests
 from shared.utils.wgp_config_migration import INSTALLED_REMOTE_PLUGINS_KEY, migrate_bundled_plugin_ids
 media_gen_label = "Media Generator"
 
-COMMUNITY_PLUGINS_URL = "https://github.com/deepbeepmeep/Wan2GP/raw/refs/heads/main/plugins.json"
+COMMUNITY_PLUGINS_URL = ""  # community catalog removed; the bundled plugins.json is the catalog
 PLUGIN_CATALOG_FILENAME = "plugins.json"
 PLUGIN_LOCAL_CATALOG_FILENAME = "plugins_local.json"
 PLUGIN_METADATA_FILENAME = "plugin_info.json"
@@ -61,7 +61,7 @@ class PluginDeepyTool:
 
 @dataclass
 class PluginDeepyAction:
-    """One action of a plugin toolbox: called as function(ctx, **arguments) through wangp_plugins (MCP, Deepy Prime, Deepy Python)."""
+    """One action of a plugin toolbox: called as function(ctx, **arguments) through zethus_plugins (MCP, Deepy Prime, Deepy Python)."""
     name: str
     function: callable
     summary: str
@@ -71,7 +71,7 @@ class PluginDeepyAction:
     uses_gpu: bool  # Deepy releases the GPU before the call: a plugin that submits generations would otherwise wait for Deepy forever
     paths: Dict[str, str]  # argument -> "read" or "write": resolved (Gallery ids, @aliases) and authorized before the call
     routing: str  # when to choose this action, added to the agents' instructions
-    instead_of: str  # a WanGP tool this action competes with: its discovery mentions the action
+    instead_of: str  # a Zethus tool this action competes with: its discovery mentions the action
     scripts: bool  # callable from Deepy Python scripts
 
 
@@ -88,8 +88,8 @@ class PluginDeepyToolbox:
 @dataclass
 class PluginDeepySkill:
     """A skill a plugin ships in skills/<name>/SKILL.md, for Deepy Prime and MCP agents. With a routing line it extends Deepy for every
-    conversation (wangp://skills/<name>, listed with WanGP's skills, its routing in the agents' instructions); without one it is the method
-    of the plugin's own toolbox and jobs (wangp://skills/<plugin>/<name>, unlisted, named by the toolbox discovery)."""
+    conversation (zethus://skills/<name>, listed with Zethus's skills, its routing in the agents' instructions); without one it is the method
+    of the plugin's own toolbox and jobs (zethus://skills/<plugin>/<name>, unlisted, named by the toolbox discovery)."""
     name: str
     path: str  # the SKILL.md file
     description: str
@@ -98,12 +98,12 @@ class PluginDeepySkill:
 
     @property
     def uri(self) -> str:
-        return f"wangp://skills/{self.name}" if self.routing else f"wangp://skills/{self.plugin_id}/{self.name}"
+        return f"zethus://skills/{self.name}" if self.routing else f"zethus://skills/{self.plugin_id}/{self.name}"
 
 
 @dataclass
 class PluginWebApp:
-    """A plugin's own web application (an ASGI app such as FastAPI), served by the WanGP server under path, behind its authentication."""
+    """A plugin's own web application (an ASGI app such as FastAPI), served by the Zethus server under path, behind its authentication."""
     path: str
     factory: callable  # factory() -> ASGI application, called once when the server starts
     plugin_id: str = ""
@@ -140,7 +140,7 @@ def _reset_deepy_plugin_tools() -> None:
 
 
 def get_plugin_web_apps() -> tuple[PluginWebApp, ...]:
-    """Web applications of the enabled plugins, mounted by the WanGP server at their path."""
+    """Web applications of the enabled plugins, mounted by the Zethus server at their path."""
     return tuple(_ACTIVE_WEB_APPS.values())
 
 
@@ -267,7 +267,7 @@ def compare_release_metadata(left: Dict[str, Any], right: Dict[str, Any]) -> int
             return -1
     return compare_versions(left.get("version", ""), right.get("version", ""))
 
-def is_wangp_compatible(required_version: str, current_version: str) -> bool:
+def is_zethus_compatible(required_version: str, current_version: str) -> bool:
     if not _has_value(required_version):
         return True
     return compare_versions(current_version or "", required_version) >= 0
@@ -392,7 +392,7 @@ class PluginModelExtension:
     defaults_root: str
     profiles_root: str
 
-class WAN2GPPlugin:
+class ZethusPlugin:
     def __init__(self):
         self.tabs: Dict[str, PluginTab] = {}
         self.name = self.__class__.__name__
@@ -441,7 +441,7 @@ class WAN2GPPlugin:
 
     @property
     def deepy(self):
-        """Deepy jobs for this plugin: list gallery media and run requests in their own session (WanGP web UI only)."""
+        """Deepy jobs for this plugin: list gallery media and run requests in their own session (Zethus web UI only)."""
         from shared.deepy.plugin_jobs import DeepyClient
         return DeepyClient(self.name)
 
@@ -472,10 +472,10 @@ class WAN2GPPlugin:
             self._custom_js_snippets.append(js_code)
 
     def register_web_app(self, path: str, factory: callable) -> None:
-        """Serve factory() (an ASGI application, such as a FastAPI app) at path, for example "/my_plugin", from the WanGP server and
+        """Serve factory() (an ASGI application, such as a FastAPI app) at path, for example "/my_plugin", from the Zethus server and
         behind its authentication. factory runs once when the server starts; a tab can embed the page in an iframe."""
         if not _WEB_APP_PATH_RE.fullmatch(str(path)) or path in _RESERVED_WEB_APP_PATHS:
-            raise ValueError(f"Invalid plugin web app path '{path}': use one lowercase segment such as '/my_plugin', not a WanGP route.")
+            raise ValueError(f"Invalid plugin web app path '{path}': use one lowercase segment such as '/my_plugin', not a Zethus route.")
         if not callable(factory):
             raise TypeError("A plugin web app needs a callable factory returning an ASGI application.")
         if any(web_app.path == path for web_app in self._web_apps):
@@ -536,7 +536,7 @@ class WAN2GPPlugin:
         return self._add_deepy_tool(self._deepy_zero_tools, definition)
 
     def register_deepy_toolbox(self, summary: str, *, guide: str = "", toolbox_id: str | None = None, display_name: str | None = None) -> None:
-        """Expose this plugin to agents (MCP, Deepy Prime, Deepy Python) as one toolbox of wangp_plugins: summary is its one line in their instructions,
+        """Expose this plugin to agents (MCP, Deepy Prime, Deepy Python) as one toolbox of zethus_plugins: summary is its one line in their instructions,
         guide the usage rules returned with its actions. Actions are added with register_deepy_action."""
         if self._deepy_toolbox is not None:
             raise ValueError("This plugin already registered its Deepy toolbox.")
@@ -592,7 +592,7 @@ class WAN2GPPlugin:
 
 class PluginManager:
     def __init__(self, plugins_dir="plugins"):
-        self.plugins: Dict[str, WAN2GPPlugin] = {}
+        self.plugins: Dict[str, ZethusPlugin] = {}
         self.plugins_dir = plugins_dir
         os.makedirs(self.plugins_dir, exist_ok=True)
         if self.plugins_dir not in sys.path:
@@ -815,7 +815,7 @@ class PluginManager:
 
     def _normalize_plugin_metadata(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         metadata = dict(payload)
-        for key in ("name", "version", "description", "author", "date", "wan2gp_version", "url"):
+        for key in ("name", "version", "description", "author", "date", "zethus_plugin_version", "url"):
             value = metadata.get(key)
             if isinstance(value, str):
                 metadata[key] = value.strip()
@@ -823,10 +823,10 @@ class PluginManager:
                 metadata[key] = ""
             else:
                 metadata[key] = str(value)
-        legacy_version = metadata.get("wangp_version")
-        if not _has_value(metadata.get("wan2gp_version")) and _has_value(legacy_version):
-            metadata["wan2gp_version"] = str(legacy_version).strip()
-        metadata.pop("wangp_version", None)
+        legacy_version = metadata.get("zethus_plugin_version")
+        if not _has_value(metadata.get("zethus_plugin_version")) and _has_value(legacy_version):
+            metadata["zethus_plugin_version"] = str(legacy_version).strip()
+        metadata.pop("zethus_plugin_version", None)
         metadata["url"] = normalize_plugin_url(metadata.get("url", ""))
         metadata["type"] = normalize_plugin_types(metadata.get("type"))
         metadata["uninstallable"] = self._coerce_bool(metadata.get("uninstallable"), default=True)
@@ -844,18 +844,18 @@ class PluginManager:
                 metadata[key] = str(value)
         return metadata
 
-    def _apply_metadata_to_plugin(self, plugin: WAN2GPPlugin, metadata: Optional[Dict[str, Any]], is_system: bool) -> None:
+    def _apply_metadata_to_plugin(self, plugin: ZethusPlugin, metadata: Optional[Dict[str, Any]], is_system: bool) -> None:
         if not metadata:
             if is_system:
                 plugin.uninstallable = False
             return
-        for key in ("name", "version", "description", "author", "date", "wan2gp_version"):
+        for key in ("name", "version", "description", "author", "date", "zethus_plugin_version"):
             if key in metadata:
                 setattr(plugin, key, metadata.get(key))
         if "type" in metadata:
             plugin.type = normalize_plugin_types(metadata.get("type"))
-        if not _has_value(getattr(plugin, "wan2gp_version", "")) and _has_value(metadata.get("wangp_version")):
-            setattr(plugin, "wan2gp_version", str(metadata.get("wangp_version")).strip())
+        if not _has_value(getattr(plugin, "zethus_plugin_version", "")) and _has_value(metadata.get("zethus_plugin_version")):
+            setattr(plugin, "zethus_plugin_version", str(metadata.get("zethus_plugin_version")).strip())
         if "uninstallable" in metadata:
             plugin.uninstallable = self._coerce_bool(metadata.get("uninstallable"), default=True)
         if is_system:
@@ -1005,7 +1005,7 @@ class PluginManager:
 
     def _normalize_catalog_entry(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         entry = dict(payload)
-        for key in ("name", "author", "version", "description", "url", "date", "wan2gp_version", "last_check"):
+        for key in ("name", "author", "version", "description", "url", "date", "zethus_plugin_version", "last_check"):
             value = entry.get(key)
             if key == "url":
                 if isinstance(value, str):
@@ -1021,10 +1021,10 @@ class PluginManager:
                 entry[key] = ""
             else:
                 entry[key] = str(value)
-        legacy_version = entry.get("wangp_version")
-        if not _has_value(entry.get("wan2gp_version")) and _has_value(legacy_version):
-            entry["wan2gp_version"] = str(legacy_version).strip()
-        entry.pop("wangp_version", None)
+        legacy_version = entry.get("zethus_plugin_version")
+        if not _has_value(entry.get("zethus_plugin_version")) and _has_value(legacy_version):
+            entry["zethus_plugin_version"] = str(legacy_version).strip()
+        entry.pop("zethus_plugin_version", None)
         entry["type"] = normalize_plugin_types(entry.get("type"))
         return entry
 
@@ -1136,13 +1136,13 @@ class PluginManager:
 
     def _metadata_to_catalog_entry(self, metadata: Dict[str, Any]) -> Dict[str, Any]:
         entry = {}
-        for key in ("name", "author", "version", "description", "type", "date", "wan2gp_version", "url"):
+        for key in ("name", "author", "version", "description", "type", "date", "zethus_plugin_version", "url"):
             entry[key] = metadata.get(key, "")
         return self._normalize_catalog_entry(entry)
 
     def _extract_catalog_metadata(self, entry: Dict[str, Any]) -> Dict[str, Any]:
         payload = {}
-        for key in ("name", "author", "version", "description", "type", "url", "date", "wan2gp_version"):
+        for key in ("name", "author", "version", "description", "type", "url", "date", "zethus_plugin_version"):
             payload[key] = entry.get(key, "")
         return self._normalize_catalog_entry(payload)
 
@@ -1194,7 +1194,7 @@ class PluginManager:
                 "type": info.get("type", ["app"]),
                 "url": info.get("url", ""),
                 "date": info.get("date", ""),
-                "wan2gp_version": info.get("wan2gp_version", ""),
+                "zethus_plugin_version": info.get("zethus_plugin_version", ""),
             }
 
         targets: List[Dict[str, Any]] = []
@@ -1283,7 +1283,7 @@ class PluginManager:
                     "type": plugin_info.get("type", ["app"]),
                     "url": plugin_info.get("url", ""),
                     "date": plugin_info.get("date", ""),
-                    "wan2gp_version": plugin_info.get("wan2gp_version", ""),
+                    "zethus_plugin_version": plugin_info.get("zethus_plugin_version", ""),
                 }
         if not metadata:
             return False
@@ -1347,7 +1347,7 @@ class PluginManager:
                 'type': ['app'],
                 'url': '',
                 'date': '',
-                'wan2gp_version': '',
+                'zethus_plugin_version': '',
                 'path': plugin_path,
                 'system': is_system,
                 'uninstallable': True,
@@ -1361,13 +1361,13 @@ class PluginManager:
                 info['type'] = normalize_plugin_types(metadata.get('type', info['type']))
                 info['url'] = metadata.get('url', info['url'])
                 info['date'] = metadata.get('date', info['date'])
-                info['wan2gp_version'] = metadata.get('wan2gp_version', info['wan2gp_version'])
+                info['zethus_plugin_version'] = metadata.get('zethus_plugin_version', info['zethus_plugin_version'])
                 info['uninstallable'] = bool(metadata.get('uninstallable', info['uninstallable']))
             else:
                 try:
                     module = importlib.import_module(f"{dir_name}.plugin")
                     for name, obj in inspect.getmembers(module, inspect.isclass):
-                        if issubclass(obj, WAN2GPPlugin) and obj != WAN2GPPlugin:
+                        if issubclass(obj, ZethusPlugin) and obj != ZethusPlugin:
                             instance = obj()
                             info['name'] = instance.name
                             info['version'] = instance.version
@@ -1428,7 +1428,7 @@ class PluginManager:
         try:
             shutil.rmtree(target_dir, onerror=self._remove_readonly)
             self.clear_remote_plugin_install(plugin_id)
-            return f"[Success] Plugin '{plugin_id}' uninstalled. Please restart WanGP."
+            return f"[Success] Plugin '{plugin_id}' uninstalled. Please restart Zethus."
         except Exception as e:
             return f"[Error] Failed to remove plugin '{plugin_id}': {e}"
 
@@ -1472,7 +1472,7 @@ class PluginManager:
 
             if progress is not None: progress(1.0, desc="Update complete.")
             self.record_plugin_metadata(plugin_id)
-            return f"[Success] Plugin '{plugin_id}' updated. Please restart WanGP for changes to take effect."
+            return f"[Success] Plugin '{plugin_id}' updated. Please restart Zethus for changes to take effect."
         except git.exc.GitCommandError as e:
             traceback.print_exc()
             stderr = (e.stderr or str(e)).strip()
@@ -1497,7 +1497,7 @@ class PluginManager:
         if progress is not None: progress(0, desc=f"Reinstalling '{plugin_id}' from local folder...")
         install_msg = self.install_local_plugin(plugin_id, progress=progress)
         if "[Success]" in install_msg:
-            return f"[Success] Plugin '{plugin_id}' reinstalled from local folder. Please restart WanGP."
+            return f"[Success] Plugin '{plugin_id}' reinstalled from local folder. Please restart Zethus."
         return f"[Error] Reinstallation failed from local folder: {install_msg}"
 
     def install_local_plugin(self, plugin_id: str, progress=None):
@@ -1552,7 +1552,7 @@ class PluginManager:
         self._clear_pending_deletion(plugin_id)
         self.record_remote_plugin_install(plugin_id)
         self.record_plugin_metadata(plugin_id, url=source_url)
-        return f"[Success] Plugin '{plugin_id}' installed. Please enable it in the list and restart WanGP."
+        return f"[Success] Plugin '{plugin_id}' installed. Please enable it in the list and restart Zethus."
 
     def install_plugin_from_url(self, git_url: str, progress=None):
         cleaned_url = normalize_plugin_url(git_url)
@@ -1624,12 +1624,12 @@ class PluginManager:
                 raise ValueError(f"Plugin folder '{plugin_id}' cannot hold toolbox skills: rename it with letters, digits, '.', '_' or '-' (not 'user').")
             existing = _ACTIVE_DEEPY_SKILLS.get(skill.uri)
             if existing is not None or (skill.routing and os.path.isfile(os.path.join(_BUILTIN_SKILLS_DIR, name, "SKILL.md"))):
-                raise ValueError(f"Deepy skill '{name}' of plugin '{plugin_id}' is already provided by {'plugin ' + repr(existing.plugin_id) if existing else 'WanGP'}.")
+                raise ValueError(f"Deepy skill '{name}' of plugin '{plugin_id}' is already provided by {'plugin ' + repr(existing.plugin_id) if existing else 'Zethus'}.")
             skills.append(skill)
         _ACTIVE_DEEPY_SKILLS.update({skill.uri: skill for skill in skills})
 
     @staticmethod
-    def _activate_plugin_deepy_tools(plugin_id: str, plugin: WAN2GPPlugin) -> None:
+    def _activate_plugin_deepy_tools(plugin_id: str, plugin: ZethusPlugin) -> None:
         prime_tools = [replace(definition, plugin_id=plugin_id) for definition in plugin._deepy_prime_tools]
         zero_tools = [replace(definition, plugin_id=plugin_id) for definition in plugin._deepy_zero_tools]
         registrations = [(definition, _ACTIVE_DEEPY_PRIME_TOOLS, "Deepy Prime") for definition in prime_tools]
@@ -1691,7 +1691,7 @@ class PluginManager:
                 module = importlib.import_module(f"{plugin_dir_name}.plugin")
 
                 for name, obj in inspect.getmembers(module, inspect.isclass):
-                    if issubclass(obj, WAN2GPPlugin) and obj != WAN2GPPlugin:
+                    if issubclass(obj, ZethusPlugin) and obj != ZethusPlugin:
                         plugin = obj()
                         self._apply_metadata_to_plugin(plugin, metadata, plugin_dir_name in SYSTEM_PLUGINS)
                         if is_bundled:
@@ -1716,12 +1716,12 @@ class PluginManager:
                 print(f"Error loading plugin from directory {plugin_dir_name}: {e}")
                 traceback.print_exc()
 
-    def get_all_plugins(self) -> Dict[str, WAN2GPPlugin]:
+    def get_all_plugins(self) -> Dict[str, ZethusPlugin]:
         return self.plugins.copy()
 
-    def _plugin_overrides_method(self, plugin: WAN2GPPlugin, method_name: str) -> bool:
+    def _plugin_overrides_method(self, plugin: ZethusPlugin, method_name: str) -> bool:
         plugin_method = getattr(type(plugin), method_name, None)
-        base_method = getattr(WAN2GPPlugin, method_name, None)
+        base_method = getattr(ZethusPlugin, method_name, None)
         return callable(plugin_method) and plugin_method is not base_method
 
     def _dispatch_plugin_event(self, method_name: str, *args, **kwargs) -> None:
@@ -1844,10 +1844,10 @@ class PluginManager:
                     print(f"[PluginManager] ERROR processing insert_after for {request.target_component_id}: {str(e)}")
                     traceback.print_exc()
 
-class WAN2GPApplication:
+class ZethusApplication:
     def __init__(self):
         self.plugin_manager = PluginManager()
-        self.tab_to_plugin_map: Dict[str, WAN2GPPlugin] = {}
+        self.tab_to_plugin_map: Dict[str, ZethusPlugin] = {}
         self.all_rendered_tabs: List[gr.Tab] = []
         self.enabled_plugins: List[str] = []
 
@@ -1928,12 +1928,12 @@ class WAN2GPApplication:
                 plugin.goto_media_tab = goto_media_tab
                 constructor = tab_info['component_constructor']
                 if self._component_constructor_accepts_api(constructor):
-                    if not hasattr(plugin, "_wangp_session") or getattr(plugin, "_wangp_session", None) is None:
+                    if not hasattr(plugin, "_zethus_session") or getattr(plugin, "_zethus_session", None) is None:
                         from shared.api import create_gradio_webui_session
 
-                        plugin._wangp_session = create_gradio_webui_session(plugin)
-                    with plugin._wangp_session.plugin_ui_context():
-                        constructor(plugin._wangp_session)
+                        plugin._zethus_session = create_gradio_webui_session(plugin)
+                    with plugin._zethus_session.plugin_ui_context():
+                        constructor(plugin._zethus_session)
                 else:
                     constructor()
 

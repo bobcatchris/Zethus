@@ -4,7 +4,7 @@
         "architecture": "qwen_image_edit_plus_20B",
         "description": "Qwen Image Edit Plus is a generative model that can generate very high quality images with long texts in it. Best results will be at 720p. This model is optimized to combine multiple Subjects & Objects.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Qwen_image/resolve/main/qwen_image_edit_plus_20B_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/Qwen_image/resolve/main/qwen_image_edit_plus_20B_quanto_bf16_int8.safetensors"
         ],
         "preload_URLs": "qwen_image_edit_20B"
     },

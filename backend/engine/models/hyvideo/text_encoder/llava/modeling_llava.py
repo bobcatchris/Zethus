@@ -467,7 +467,7 @@ class LlavaForConditionalGeneration(LlavaPreTrainedModel, GenerationMixin):
         cache_position = torch.arange(attention_mask.shape[1], device=attention_mask.device)
 
 
-        # WanGP encodes with it: the hidden states of the language model, without the logits of its output head (kept off the GPU)
+        # Zethus encodes with it: the hidden states of the language model, without the logits of its output head (kept off the GPU)
         outputs = self.language_model.model(
             attention_mask=attention_mask,
             position_ids=position_ids,

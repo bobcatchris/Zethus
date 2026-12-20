@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Mesh cleanup, decimation, UV unwrapping and texture / vertex-colour inpainting.
 
 Results stay on the device of their inputs; decimation (fast-simplification, MIT), UV unwrapping (xatlas, MIT),
@@ -288,7 +288,7 @@ def inpaint_vertex_colors(texture: torch.Tensor, mask: torch.Tensor, vtx_pos: to
     texture [H, W, C] (float or uint8) and mask [H, W] (> 0 = painted) are images whose rows run top to bottom; vertex
     positions vtx_pos [P, 3] with faces pos_idx [F, 3], uvs vtx_uv [T, 2] with faces uv_idx [F, 3] (default pos_idx).
     The texel of a uv is (round(v * (H - 1)), round(u * (W - 1))) with v = 1 - v when flip_v (the reference uses OpenGL
-    uvs, i.e. flip_v=True; WanGP meshes use glTF uvs, flip_v=False).
+    uvs, i.e. flip_v=True; Zethus meshes use glTF uvs, flip_v=False).
     1. A vertex whose corner texel is painted takes its colour (the last such corner in face order).
     2. Vertices with an unpainted corner are then repeatedly set to the inverse-squared-distance weighted mean of their
        coloured neighbours (each corner's next corner in its face), until no more vertices can be reached, plus as many

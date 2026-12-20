@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """glTF 2.0 container code: GLB writing and reading (and .gltf reading), generation metadata in asset.extras, quick file
 statistics, and the format dispatchers load_mesh / export_mesh / mesh_file_stats (OBJ, PLY and STL are in formats.py).
 
@@ -117,7 +117,7 @@ class _GltfWriter:
         return primitive
 
     def glb(self, extras: dict | None) -> bytes:
-        gltf = {"asset": {"version": "2.0", "generator": "WanGP mesh3d"} | ({"extras": extras} if extras else {}),
+        gltf = {"asset": {"version": "2.0", "generator": "Zethus mesh3d"} | ({"extras": extras} if extras else {}),
                 "scene": 0, "scenes": [{"nodes": list(range(len(self.gltf["nodes"])))}]}
         for key, value in self.gltf.items():
             if key == "images" and value:
@@ -325,7 +325,7 @@ def _mesh_instances(gltf: dict, poses: dict | None = None):
 # ------------------------------------------------------------------------------------------------------------ animation
 def animation_timing(gltf: dict, animation: int = 0) -> dict | None:
     """Frames of a glTF animation, from the min / max / count of its sampler inputs (glTF requires their bounds, so
-    only the JSON is read): the densest track sets the frame rate (WanGP's animated GLBs key every frame), and frame i
+    only the JSON is read): the densest track sets the frame rate (Zethus's animated GLBs key every frame), and frame i
     is at start + i / fps. None without animation; frames, fps and duration are None when the bounds are missing."""
     animations = gltf.get("animations", [])
     if animation >= len(animations):

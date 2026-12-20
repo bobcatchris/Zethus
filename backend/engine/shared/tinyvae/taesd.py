@@ -1,5 +1,5 @@
 # TAESD decoder architecture (https://github.com/madebyollin/taesd), Copyright (c) 2023 Ollin Boer Bohan,
-# MIT License (see shared/tinyvae/LICENSES/taesd-MIT.txt). Modified for WanGP.
+# MIT License (see shared/tinyvae/LICENSES/taesd-MIT.txt). Modified for Zethus.
 from __future__ import annotations
 
 from typing import Any

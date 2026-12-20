@@ -1,10 +1,10 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from .prompts import (ASSET_NAME_INSTRUCTIONS, DEEPY_PROMPT_INFOS, GEOSAM2_DEEPY_INFOS, GEOSAM2_DEEPY_PROMPT_INFOS, GEOSAM2_INFOS, GEOSAM2_PROMPT_INFOS,
                       PARTCRAFTER_DEEPY_INFOS, PARTCRAFTER_INFOS, PROMPT_INFOS, TRIPOSG_DEEPY_INFOS, TRIPOSG_INFOS)
 
 TRIPOSG_ARCH, PARTCRAFTER_ARCH, GEOSAM2_ARCH = "triposg", "partcrafter", "geosam2"
-REPO, PROJECT = "DeepBeepMeep/3D", "triposg"
-DINO_REPO, DINO_PROJECT, DINO_FILE = "DeepBeepMeep/3D", "hunyuan3d", "dinov2_large_fp16.safetensors"  # stock DINOv2-L, shared with Hunyuan3D
+REPO, PROJECT = "the mmgp author/3D", "triposg"
+DINO_REPO, DINO_PROJECT, DINO_FILE = "the mmgp author/3D", "hunyuan3d", "dinov2_large_fp16.safetensors"  # stock DINOv2-L, shared with Hunyuan3D
 VAE_FILE = "triposg_vae_fp16.safetensors"
 MESH_FILE_TYPES = [".glb", ".obj", ".ply", ".stl"]
 GEOSAM2_SETTINGS = [

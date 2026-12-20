@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 
 from shared.utils.hf import build_hf_url
@@ -7,8 +7,8 @@ from .texts import EVOKE_DEEPY_INFOS, EVOKE_DEEPY_PROMPT_INFOS, EVOKE_ENHANCER_I
 ARCHITECTURE = "evoke_turbo"
 TEXT_ENCODER_FOLDER = "umt5-xxl"
 CHUNK_FRAMES = 36
-# False (default): the resolution is locked to 640x384, the only size EVOKE was trained at, and WanGP center-crops the start image to it.
-# True: the start image keeps its shape (WanGP's canvas fit, e.g. 576x448 for a 4:3 image) and other resolutions can be chosen, to see
+# False (default): the resolution is locked to 640x384, the only size EVOKE was trained at, and Zethus center-crops the start image to it.
+# True: the start image keeps its shape (Zethus's canvas fit, e.g. 576x448 for a 4:3 image) and other resolutions can be chosen, to see
 # how EVOKE does at sizes it was not trained at.
 ANY_IMAGE_RATIO = False
 
@@ -59,8 +59,8 @@ class family_handler:
             "profiles_dir": [base_model_type],
             "text_encoder_folder": TEXT_ENCODER_FOLDER,
             "text_encoder_URLs": [
-                build_hf_url("DeepBeepMeep/Wan2.1", TEXT_ENCODER_FOLDER, "models_t5_umt5-xxl-enc-bf16.safetensors"),
-                build_hf_url("DeepBeepMeep/Wan2.1", TEXT_ENCODER_FOLDER, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
+                build_hf_url("the mmgp author/Wan2.1", TEXT_ENCODER_FOLDER, "models_t5_umt5-xxl-enc-bf16.safetensors"),
+                build_hf_url("the mmgp author/Wan2.1", TEXT_ENCODER_FOLDER, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
             ],
             "infos": EVOKE_INFOS,
             "prompt_infos": EVOKE_PROMPT_INFOS,
@@ -78,9 +78,9 @@ class family_handler:
     @staticmethod
     def query_model_files(computeList, base_model_type, model_def=None):
         return [
-            {"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": [TEXT_ENCODER_FOLDER, ""],
+            {"repoId": "the mmgp author/Wan2.1", "sourceFolderList": [TEXT_ENCODER_FOLDER, ""],
              "fileList": [["special_tokens_map.json", "spiece.model", "tokenizer.json", "tokenizer_config.json"], ["Wan2.1_VAE.safetensors"]]},
-            {"repoId": "DeepBeepMeep/Worlds", "sourceFolderList": ["evoke"], "fileList": [["vigeo1_1.safetensors"]]},
+            {"repoId": "the mmgp author/Worlds", "sourceFolderList": ["evoke"], "fileList": [["vigeo1_1.safetensors"]]},
         ]
 
     @staticmethod

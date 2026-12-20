@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """NVFP4 dequantisation straight into the K-major (in_features, out_features) layout, for the H3 block Linears on ROCm.
 
 rocBLAS runs `x @ Wt` with Wt (in, out) contiguous at 83-93 TFLOP/s on the H3 shapes of this GPU, but F.linear's `x @ W^T` on the same data

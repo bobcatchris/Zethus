@@ -11,7 +11,7 @@
   "predictor": {
     "path": "ckpts\\minimax_h3\\minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
     "sha256": "21600e9c9007409d55ca6e9f65e373d95f5113cbb3939560feaf1bef3c9b389c",
-    "format": "wangp-h3-veda-v1",
+    "format": "zethus-h3-veda-v1",
     "keep_ratio": "0.1",
     "used": true,
     "rule": "int8_convrot, group Hadamard 64, weight dequantised as INT8 x FP32 row scale",
@@ -5794,7 +5794,7 @@
     "present": true,
     "file": "h3_veda_layer_triton.safetensors",
     "file_sha256": "134865abfb7a2cc8f350ba96611d6bad74eca03d8bbb953a09b8bf48b4b82d39",
-    "engine": "G:\\1ai\\Wan2GP",
+    "engine": "G:\\1ai\\Zethus",
     "device": "AMD Radeon RX 7900 XTX",
     "torch": "2.12.0a0+rocm7.13.0a20260313",
     "hip": "7.2.0",

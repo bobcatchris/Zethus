@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Choose the GGUF short-batch linear kernel per shape before CUDA graph capture.
 
 Speculative verification runs Q4_K and PTQ1_0 linears on 2-8 activation rows.
@@ -30,7 +30,7 @@ _disk = None
 
 
 def _cache_path():
-    return Path.home() / ".triton" / "autotune" / "wan2gp_gguf_short_batch.json"
+    return Path.home() / ".triton" / "autotune" / "zethus_gguf_short_batch.json"
 
 
 def _cold_bytes(device):

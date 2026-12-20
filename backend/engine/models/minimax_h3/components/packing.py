@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""MiniMax H3 native packed-token layouts for WanGP single-GPU inference.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""MiniMax H3 native packed-token layouts for Zethus single-GPU inference.
 
-The geometry follows MiniMax's raw-checkpoint SGLang implementation. WanGP omits
+The geometry follows MiniMax's raw-checkpoint SGLang implementation. Zethus omits
 the isolated alignment tail because it cannot attend to live rows and would only
 increase attention work.
 """

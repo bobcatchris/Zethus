@@ -52,7 +52,7 @@ class model_factory:
             from preprocessing.depth_anything_v3.api import DepthAnything3
             from preprocessing.depth_anything_v3.depth import DA3_BF16_MODEL
 
-            # WanGP's depth checkpoint (DA3-LARGE-1.1, BF16), the model in BF16 as in preprocessing/depth_anything_v3/depth.py; built
+            # Zethus's depth checkpoint (DA3-LARGE-1.1, BF16), the model in BF16 as in preprocessing/depth_anything_v3/depth.py; built
             # initialized because the LayerNorms of the unused auxiliary ray heads are absent from every DA3 release
             model = _load(DepthAnything3(model_name=DA3_MODEL_NAME).to(torch.bfloat16), fl.locate_file(DA3_BF16_MODEL), ignore_missing_keys=True)
         if save_quantized and base_model_type != "da3_points":  # da3_points reuses the depth preprocessor file: no transformer to quantize
@@ -105,7 +105,7 @@ class model_factory:
         return points, colors.to(self.device), mask, intrinsics, poses
 
     def _da3(self, images, settings):
-        """WanGP's Depth Anything 3 (preprocessing/depth_anything_v3) on the views: depth, confidence and cameras back-projected as its
+        """Zethus's Depth Anything 3 (preprocessing/depth_anything_v3) on the views: depth, confidence and cameras back-projected as its
         GLB export does (integer pixel centres, adaptive confidence threshold)."""
         model = self.transformer
         set_phase_status("Preprocessing Images")

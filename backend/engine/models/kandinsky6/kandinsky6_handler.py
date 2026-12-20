@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 from models.help_shared import specialities
 
@@ -61,8 +61,8 @@ class family_handler:
             "profiles_dir": [base_model_type],
             "text_encoder_folder": TEXT_ENCODER_FOLDER,
             "text_encoder_URLs": [
-                build_hf_url("DeepBeepMeep/Qwen_image", TEXT_ENCODER_FOLDER, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
-                build_hf_url("DeepBeepMeep/Qwen_image", TEXT_ENCODER_FOLDER, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
+                build_hf_url("the mmgp author/Qwen_image", TEXT_ENCODER_FOLDER, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
+                build_hf_url("the mmgp author/Qwen_image", TEXT_ENCODER_FOLDER, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
             ],
             "infos": K6_INFOS,
             "specialities": specialities("audio-video generation"),
@@ -80,12 +80,12 @@ class family_handler:
     def query_model_files(computeList, base_model_type, model_def=None):
         return [
             {
-                "repoId": "DeepBeepMeep/Qwen_image",
+                "repoId": "the mmgp author/Qwen_image",
                 "sourceFolderList": [TEXT_ENCODER_FOLDER],
                 "fileList": [["config.json", "merges.txt", "tokenizer_config.json", "vocab.json"]],
             },
             {
-                "repoId": "DeepBeepMeep/HunyuanVideo",
+                "repoId": "the mmgp author/HunyuanVideo",
                 "sourceFolderList": ["clip_vit_large_patch14", ""],
                 "fileList": [
                     ["text_config.json", "merges.txt", "model.safetensors", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"],
@@ -93,7 +93,7 @@ class family_handler:
                 ],
             },
             {
-                "repoId": "DeepBeepMeep/Wan2.1",
+                "repoId": "the mmgp author/Wan2.1",
                 "sourceFolderList": ["mmaudio", "bigvgan_v2_44khz_128band_512x"],
                 "fileList": [["v1-44.pth"], ["config.json", "bigvgan_generator.pt"]],
             },

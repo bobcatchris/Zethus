@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -84,7 +84,7 @@ AGENT_VISION_PROCESS, AGENT_VISION_NAME = "agent_vision", "Agent Visual Inspecti
 _AGENT_VISION_LOCK = threading.Lock()  # one GPU owner id: agents' questions take turns
 _CHAT_BATCH_MAX_EVENTS = 16
 _CHAT_BATCH_MAX_SECONDS = 0.05
-DEEPY_STREAM_TRACE_ENV = "WAN2GP_DEEPY_STREAM_TRACE"
+DEEPY_STREAM_TRACE_ENV = "ZETHUS_DEEPY_STREAM_TRACE"
 _DEEPY_STREAM_TRACE_ENABLED = str(os.environ.get(DEEPY_STREAM_TRACE_ENV, "0")).strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
@@ -387,10 +387,10 @@ class DeepyController:
 
     def answer_visual_query(self, state, media_record, question: str, frame_no: int | None = None, max_image_edge: int | None = None) -> dict[str, Any]:
         """The prompt enhancer's Qwen VL model answers an external agent's visual question directly from the images, as Deepy's inspection does.
-        It borrows the GPU like any WanGP process: a running generation pauses at its next step; Deepy's VRAM mode decides whether the model stays loaded."""
+        It borrows the GPU like any Zethus process: a running generation pauses at its next step; Deepy's VRAM mode decides whether the model stays loaded."""
         server_config = self._server_config()
         if server_config.get("enhancer_enabled", 0) not in DEEPY_QWEN_ENHANCER_IDS:  # the model the prompt enhancer loads
-            raise ValueError("WanGP's Visual Inspector uses the prompt enhancer: set it to a Qwen3.5VL or Qwen3.8VL mode in Configuration > Extensions.")
+            raise ValueError("Zethus's Visual Inspector uses the prompt enhancer: set it to a Qwen3.5VL or Qwen3.8VL mode in Configuration > Extensions.")
         keep_loaded = self.get_vram_mode() != DEEPY_VRAM_MODE_UNLOAD
         engine = AssistantEngine(AssistantSessionState(), AssistantRuntimeHooks(
             acquire_gpu=lambda: acquire_GPU_ressources(state, AGENT_VISION_PROCESS, AGENT_VISION_NAME),
@@ -1194,7 +1194,7 @@ class DeepyController:
 
     def resume_saved_session(self, state, storage_id: str, *, defer_context_prefill: bool = False, workspace_host=None) -> dict[str, Any]:
         if not self._multi_session_enabled:
-            raise gr.Error("Enable multi-session mode and restart WanGP before resuming a saved session.")
+            raise gr.Error("Enable multi-session mode and restart Zethus before resuming a saved session.")
         session = get_or_create_assistant_session(state)
         storage_id = str(storage_id or "").strip()
         if not storage_id:

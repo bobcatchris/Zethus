@@ -5,14 +5,14 @@
         "description": "Accelerated H3 Ref2VA for generating video with synchronized sound from a prompt and reference images, using 8 steps instead of the standard 40. RefAsymOPD targets sharper details, more believable backgrounds and greater realism than plain PTD at the same step count. Choose it for faster iteration with improved quality at low step counts; standard H3 at 40 steps remains the quality reference.",
         "URLs": "minimax_h3_ref2va",
         "loras": [
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop01_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop02_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop03_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop04_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop05_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop06_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop07_bf16.safetensors|ptd_refasymopd",
-            "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop08_bf16.safetensors|ptd_refasymopd"
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop01_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop02_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop03_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop04_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop05_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop06_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop07_bf16.safetensors|ptd_refasymopd",
+            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/ptd_refasymopd/minimax_h3_ref2va_ptd_refasymopd_8step_hop08_bf16.safetensors|ptd_refasymopd"
         ],
         "loras_multipliers": [
             "1,0,0,0,0,0,0,0",

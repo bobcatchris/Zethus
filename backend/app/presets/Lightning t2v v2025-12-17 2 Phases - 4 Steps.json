@@ -8,7 +8,7 @@
     "flow_shift": 3,	
     "loras_multipliers": "1;0 0;1",
     "activated_loras": [
-        "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/loras_accelerators/wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors",
-        "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/loras_accelerators/wan2.2_t2v_A14b_low_noise_lora_rank64_lightx2v_4step_1217.safetensors"
+        "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/wan2.2_t2v_A14b_high_noise_lora_rank64_lightx2v_4step_1217.safetensors",
+        "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/wan2.2_t2v_A14b_low_noise_lora_rank64_lightx2v_4step_1217.safetensors"
     ]
 }

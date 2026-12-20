@@ -6,11 +6,11 @@
         "URLs": "yue2",
         "modules": [
             [
-                "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/YuE2_Hum_Projections.safetensors"
+                "https://huggingface.co/the mmgp author/TTS/resolve/main/YuE2_Hum_Projections.safetensors"
             ]
         ],
         "loras": [
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/YuE2_Hum_LoRA.safetensors"
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/YuE2_Hum_LoRA.safetensors"
         ],
         "loras_multipliers": [
             1.0

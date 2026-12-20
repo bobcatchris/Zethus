@@ -5,8 +5,8 @@
         "description": "LongCat Avatar (multi speaker) for dual-audio driven character video.",
 		"multi_speakers_only": true,		
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/LongCat/resolve/main/longcat_avatar_multi_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/LongCat/resolve/main/longcat_avatar_multi_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/LongCat/resolve/main/longcat_avatar_multi_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/LongCat/resolve/main/longcat_avatar_multi_quanto_bf16_int8.safetensors"
         ],
         "reference_image_enabled": true,
         "ref_img_index": 10,

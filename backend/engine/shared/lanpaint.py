@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 # LanPaint inpainting sampler, implemented from the method described in Zheng et al., "LanPaint: Training-Free Diffusion
 # Inpainting with Asymptotically Exact and Fast Conditional Sampling", arXiv:2502.03491: before each sampler step, a few
 # Langevin iterations driven by the Bidirectional Guided (BiG) score (Eq. 12-13) refine the inpainted region together with

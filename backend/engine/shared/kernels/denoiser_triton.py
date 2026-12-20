@@ -39,7 +39,7 @@ import torch
 from triton.language.extra import libdevice
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_h3_denoiser_kernels", 1, "H3")
+_TUNER = LaunchTuner("zethus_h3_denoiser_kernels", 1, "H3")
 _ROPE_CONFIGS = ((8, 1), (16, 2), (16, 4), (32, 4), (64, 8))
 _TUNE_ROWS = 1 << 17  # cap tuning scratch
 

@@ -18,7 +18,7 @@ from pathlib import Path
 from shared.utils.video_decode import resolve_media_binary
 
 DEFAULT_RESERVED_VIDEO_METADATA_BYTES = 50 * 1024
-_RESERVED_METADATA_KEY = "_wangp_metadata_reserved"
+_RESERVED_METADATA_KEY = "_zethus_metadata_reserved"
 _MP4_COMMENT_TAG = "\xa9cmt"
 _MP4_COMMENT_BOX = b"\xa9cmt"
 _MKV_COMMENT_NAME = b"\x45\xa3\x87COMMENT"
@@ -267,7 +267,7 @@ def _maybe_update_metadata_in_place(file_path, payload_bytes, *, container_name,
 def _copy_video_with_comment(file_path, metadata_text, source_images=None):
     ffmpeg_path = _resolve_media_tool("ffmpeg")
     temp_output_path = _make_temp_output_path(file_path, "metadata")
-    meta_dir = tempfile.mkdtemp(prefix="wangp_metadata_")
+    meta_dir = tempfile.mkdtemp(prefix="zethus_metadata_")
     metadata_path = os.path.join(meta_dir, "comment.ffmeta")
     tags = {key: value for key, value in _read_container_tags(file_path).items() if str(key).lower() not in {"comment", "description"}}
     tags["comment"] = metadata_text

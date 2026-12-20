@@ -1,7 +1,7 @@
 """Released fixed 4x4x4 BSA: 75% sparsity plus 0.2 nucleus selection.
 
 The PyTorch implementation is the numerical reference. The optional upstream
-Triton kernel is selected explicitly by device and WanGP's precision policy.
+Triton kernel is selected explicitly by device and Zethus's precision policy.
 """
 import functools
 import math
@@ -13,7 +13,7 @@ from shared.kernels import kernel_policy
 from shared.kernels.triton_tuner import LaunchTuner
 from shared.utils.phase_progress import check_abort
 
-_TUNER = LaunchTuner('wangp_prism_bsa', 1, 'Prism BSA')
+_TUNER = LaunchTuner('zethus_prism_bsa', 1, 'Prism BSA')
 try:
     from .sparse_kernel import _attn_fwd_bsa_varlen_align
 except (ImportError, OSError, RuntimeError):

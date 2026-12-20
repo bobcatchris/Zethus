@@ -1,6 +1,6 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/models/dit/modules/uniform_history_cache.py), Copyright (C)
-# 2026 Tencent, Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# 2026 Tencent, Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """History of a Hy-Nomas world: the keys and values (normalized and rotated) of the finished segments, archived in RAM in the q8 format of
 the LM engines' KV cache (int8 per token, head and 32 dimensions, FP16 scales), and the working set the next segment attends to: at most
 HISTORY_FRAMES latent frames chosen by the source's temporal_context sampling (power-spaced back from the newest frame, the first frame

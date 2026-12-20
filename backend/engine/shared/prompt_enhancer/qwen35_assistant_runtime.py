@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -38,14 +38,14 @@ ASSISTANT_ACTION_BUDGET_LARGE_CONTEXT_TOKENS = 64000
 ASSISTANT_ACTION_BUDGET_SMALL_TOKENS = 2048
 ASSISTANT_ACTION_BUDGET_MEDIUM_TOKENS = 6144
 ASSISTANT_ACTION_BUDGET_LARGE_TOKENS = 8192
-DEEPY_TELEMETRY_ENV = "WAN2GP_DEEPY_TELEMETRY"
+DEEPY_TELEMETRY_ENV = "ZETHUS_DEEPY_TELEMETRY"
 _DEEPY_TELEMETRY_ENABLED = str(os.environ.get(DEEPY_TELEMETRY_ENV, "0")).strip().lower() in {"1", "true", "yes", "y", "on"}
 
 
 def assistant_thought_budget_update(budget_tokens: int) -> str:
-    return f"""<wangp_runtime_update>
+    return f"""<zethus_runtime_update>
 The preceding thought reached its budget of {int(budget_tokens)} tokens. Continue more directly: answer, call a tool, or start a fresh thought only if needed. Reuse established conclusions and avoid repeating exploration.
-</wangp_runtime_update>"""
+</zethus_runtime_update>"""
 
 
 ASSISTANT_THOUGHT_BUDGET_UPDATE = assistant_thought_budget_update(ASSISTANT_THOUGHT_BUDGET_TOKENS)

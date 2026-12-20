@@ -5,8 +5,8 @@
         "description": "Kandinsky 5.0 Video Pro is a line-up of 19B models that generates high-quality HD videos from an input image and English or Russian prompts with controllable camera motion.",
         "group": "kandinsky5",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Kandinsky5/resolve/main/kandinsky5pro_i2v_sft_5s_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Kandinsky5/resolve/main/kandinsky5pro_i2v_sft_5s_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/Kandinsky5/resolve/main/kandinsky5pro_i2v_sft_5s_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Kandinsky5/resolve/main/kandinsky5pro_i2v_sft_5s_quanto_bf16_int8.safetensors"
         ]
     },
     "prompt": "The subject slowly turns toward the camera, with subtle lighting changes and gentle motion.",

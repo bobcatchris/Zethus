@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Parameters kept in page-locked RAM and read by the GPU in place (zero-copy, runtime.map_in_ram).
 
 The RAM of a mapped tensor is registered in the GPU's address space: CUDA views of it go to any kernel, CUDA graphs included, and each read

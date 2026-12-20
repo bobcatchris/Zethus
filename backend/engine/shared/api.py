@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Lightweight in-process API wrapper around WanGP generation."""
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Lightweight in-process API wrapper around Zethus generation."""
 
 from __future__ import annotations
 
@@ -33,7 +33,7 @@ from shared.utils.virtual_media import get_virtual_media_vsource, parse_virtual_
 
 _RUNTIME_LOCK = threading.RLock()
 _GENERATION_LOCK = threading.RLock()
-_RUNTIME: "_WanGPRuntime | None" = None
+_RUNTIME: "_ZethusRuntime | None" = None
 _BANNER_PRINTED = False
 _STATUS_STEP_PREFIX_RE = re.compile(r"^(?:prompt|sample|sliding window|window|chunk|task|step|phase|pass)\s+\d+\s*/\s*\d+\s*(?:,\s*)?", re.IGNORECASE)
 _STATUS_INDEX_RE = re.compile(r"^\[\s*\d+\s*/\s*\d+\s*\]\s*")
@@ -462,7 +462,7 @@ class _OutputCapture(io.TextIOBase):
 
 
 @dataclass(frozen=True)
-class _WanGPRuntime:
+class _ZethusRuntime:
     module: Any
     root: Path
     config_path: Path
@@ -470,7 +470,7 @@ class _WanGPRuntime:
 
 
 class SessionJob:
-    def __init__(self, session: "WanGPSession") -> None:
+    def __init__(self, session: "ZethusSession") -> None:
         self._session = session
         self._callbacks: object | None = None
         self.events = SessionStream()
@@ -524,7 +524,7 @@ class SessionJob:
 
     def result(self, timeout: float | None = None) -> GenerationResult:
         if not self._done.wait(timeout=timeout):
-            raise TimeoutError("WanGP session job timed out")
+            raise TimeoutError("Zethus session job timed out")
         return self._result or GenerationResult(
             success=False,
             generated_files=[],
@@ -575,7 +575,7 @@ class SessionJob:
         return self._webui_owner_call_id
 
 
-class WanGPSession:
+class ZethusSession:
     def __init__(
         self,
         *,
@@ -604,7 +604,7 @@ class WanGPSession:
         self._job_lock = threading.Lock()
         self._attachment_keys: tuple[str, ...] | None = None
 
-    def ensure_ready(self) -> "WanGPSession":
+    def ensure_ready(self) -> "ZethusSession":
         self._ensure_runtime()
         return self
 
@@ -987,7 +987,7 @@ class WanGPSession:
     def _submit_tasks(self, tasks: list[dict[str, Any]], callbacks: object | None = None) -> SessionJob:
         with self._job_lock:
             if not self._webui_append and self._active_job is not None and not self._active_job.done:
-                raise RuntimeError("WanGP session already has a generation in progress")
+                raise RuntimeError("Zethus session already has a generation in progress")
             job = SessionJob(self)
             self._bind_callbacks_to_job(job, callbacks)
             prepared_tasks = copy.deepcopy(tasks)
@@ -1008,7 +1008,7 @@ class WanGPSession:
                 target=self._run_job,
                 args=(job, prepared_tasks),
                 daemon=True,
-                name="wangp-session-job",
+                name="zethus-session-job",
             )
             job._bind_thread(thread)
             self._active_job = job
@@ -1035,7 +1035,7 @@ class WanGPSession:
         client_seed = uuid.uuid4().hex[:16]  # unique across sessions and jobs submitted within one clock tick
         client_ids: list[str] = []
         for index, task in enumerate(tasks, start=1):
-            params = copy.deepcopy(WanGPSession._get_task_settings(task))
+            params = copy.deepcopy(ZethusSession._get_task_settings(task))
             client_id = str(params.get("client_id", "") or "").strip()
             if len(client_id) == 0:
                 client_id = f"api_{client_seed}_{index}"
@@ -1175,7 +1175,7 @@ class WanGPSession:
         if callable(on_event):
             on_event(SessionEvent(kind=method_name.removeprefix("on_"), data=payload))
 
-    def _configure_runtime(self, runtime: _WanGPRuntime) -> None:
+    def _configure_runtime(self, runtime: _ZethusRuntime) -> None:
         runtime.module.server_config["notification_sound_enabled"] = 0
         if self._output_dir is not None:
             self._output_dir.mkdir(parents=True, exist_ok=True)
@@ -1288,7 +1288,7 @@ class WanGPSession:
                     for index, task in enumerate(tasks)
                 ]
             return [self._absolutize_task_paths(self._normalize_task(source, task_index=1), caller_base_path)]
-        raise TypeError("WanGP session source must be a path, a settings dict, or a manifest list")
+        raise TypeError("Zethus session source must be a path, a settings dict, or a manifest list")
 
     def _normalize_task(self, task: dict[str, Any], *, task_index: int) -> dict[str, Any]:
         if not isinstance(task, dict):
@@ -1317,10 +1317,10 @@ class WanGPSession:
             if isinstance(model_def, dict):
                 duration_conversion = apply_video_length_duration(settings, model_def)
                 if duration_conversion is not None:
-                    print(f"WanGP API converted video_length={duration_conversion['input']!r} to {duration_conversion['frames']} frames at {duration_conversion['fps']:g} fps for {model_type}")
+                    print(f"Zethus API converted video_length={duration_conversion['input']!r} to {duration_conversion['frames']} frames at {duration_conversion['fps']:g} fps for {model_type}")
                 inferred_flags = apply_media_flag_defaults(settings, model_def)
                 if inferred_flags:
-                    print(f"WanGP API inferred media flags for {model_type}: {inferred_flags}")
+                    print(f"Zethus API inferred media flags for {model_type}: {inferred_flags}")
             self._normalize_settings_values(settings)
             normalized.setdefault("prompt", settings.get("prompt", ""))
             normalized.setdefault("length", settings.get("video_length"))
@@ -1442,12 +1442,12 @@ class WanGPSession:
             message = str(error)
         return GenerationError(message=message, task_index=task_index, task_id=task_id, stage=stage)
 
-    def _ensure_runtime(self) -> _WanGPRuntime:
+    def _ensure_runtime(self) -> _ZethusRuntime:
         global _RUNTIME
         with _RUNTIME_LOCK:
             if _RUNTIME is not None:
                 if _RUNTIME.root != self._root or _RUNTIME.config_path != self._config_path or _RUNTIME.cli_args != self._cli_args:
-                    raise RuntimeError("WanGP runtime already loaded with different root/config/cli args")
+                    raise RuntimeError("Zethus runtime already loaded with different root/config/cli args")
                 return _RUNTIME
 
             argv = ["wgp.py", *self._cli_args]
@@ -1466,12 +1466,12 @@ class WanGPSession:
                 module = importlib.import_module("wgp")
                 module_root = Path(module.__file__).resolve().parent
                 if module_root != self._root:
-                    raise RuntimeError(f"WanGP module already loaded from {module_root}, expected {self._root}")
+                    raise RuntimeError(f"Zethus module already loaded from {module_root}, expected {self._root}")
                 if not hasattr(module, "app"):
-                    module.app = module.WAN2GPApplication()
+                    module.app = module.ZethusApplication()
                 module.download_ffmpeg()
 
-            _RUNTIME = _WanGPRuntime(
+            _RUNTIME = _ZethusRuntime(
                 module=module,
                 root=self._root,
                 config_path=self._config_path,
@@ -1660,10 +1660,10 @@ def init(
     console_output: bool = True,
     console_isatty: bool = True,
     webui_state: dict[str, Any] | None = None,
-) -> WanGPSession:
-    """Create and eagerly initialize a reusable WanGP session."""
+) -> ZethusSession:
+    """Create and eagerly initialize a reusable Zethus session."""
 
-    return WanGPSession(
+    return ZethusSession(
         root=root,
         config_path=config_path,
         output_dir=output_dir,
@@ -1713,7 +1713,7 @@ def _print_banner_once(module, *, enabled: bool = True) -> None:
     if _BANNER_PRINTED:
         return
     _BANNER_PRINTED = True
-    banner = f"Powered by WanGP v{module.WanGP_version} - a DeepBeepMeep Production\n"
+    banner = f"Powered by Zethus v{module.zethus_version} - a the mmgp author Production\n"
     console = sys.__stdout__ if sys.__stdout__ is not None else sys.stdout
     if console is not None:
         console.write(banner)

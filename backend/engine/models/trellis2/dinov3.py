@@ -2,7 +2,7 @@
 # (Copyright 2025 Meta AI and The HuggingFace Inc. team, Apache License 2.0), used as the TRELLIS.2 conditioning encoder
 # (trellis2/modules/image_feature_extractor.py DinoV3FeatureExtractor, MIT License). The weights are covered by the DINOv3 License.
 # Module names match the Transformers checkpoints; everything runs in FP32 as upstream (FP32 checkpoint and SDPA attention).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import numpy as np

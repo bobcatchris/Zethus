@@ -2,4 +2,4 @@
 
 
 def query_download_def():
-    return {"repoId": "DeepBeepMeep/HunyuanVideo", "sourceFolderList": ['det_align'], "fileList": [['detface.pt']]}
+    return {"repoId": "the mmgp author/HunyuanVideo", "sourceFolderList": ['det_align'], "fileList": [['detface.pt']]}

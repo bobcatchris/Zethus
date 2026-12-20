@@ -208,7 +208,7 @@ def convert_state_dict(state_dict: Mapping[str, torch.Tensor]) -> Dict[str, torc
 
 
 def convert_diffusers_state_dict(state_dict: Mapping[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
-    """Convert a diffusers-formatted Qwen/Wan VAE checkpoint to WanGP's native WanVAE key names."""
+    """Convert a diffusers-formatted Qwen/Wan VAE checkpoint to Zethus's native WanVAE key names."""
     out: Dict[str, torch.Tensor] = {}
     for key, value in state_dict.items():
         if key == "quant_conv.weight":

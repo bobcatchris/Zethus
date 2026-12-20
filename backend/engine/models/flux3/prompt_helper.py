@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Flux3 caption and bounding-box editor, hosted by the shared prompt helper."""
 import html
 import json
@@ -11,13 +11,13 @@ def render_prompt_helper(model_type, model_def, prompt_id, popup_id, prompt_elem
     config = html.escape(json.dumps({'promptTarget': prompt_elem_id, 'resolutionTarget': resolution_elem_id}), quote=True)
     popup_id = html.escape(popup_id, quote=True)
     return f'''
-<div id="{popup_id}" class="wangp-model-info-popup wangp-prompt-helper-popup flux3-prompt-helper-popup" role="dialog" aria-label="Flux 3 Layout Editor" data-wangp-model-info-popup data-wangp-prompt-helper-popup="1" hidden style="width:min(92vw,calc(100vw - 24px));height:min(94vh,calc(100vh - 12px));">
- <div class="wangp-model-info-card" data-flux3-helper data-flux3-config="{config}">
-  <div class="wangp-model-info-titlebar" data-wangp-model-info-drag>
-   <div class="wangp-model-info-heading">Flux 3 Layout Editor</div>
-   <button type="button" class="wangp-model-info-close" aria-label="Close prompt helper" data-wangp-model-info-close>&times;</button>
+<div id="{popup_id}" class="zethus-model-info-popup zethus-prompt-helper-popup flux3-prompt-helper-popup" role="dialog" aria-label="Flux 3 Layout Editor" data-zethus-model-info-popup data-zethus-prompt-helper-popup="1" hidden style="width:min(92vw,calc(100vw - 24px));height:min(94vh,calc(100vh - 12px));">
+ <div class="zethus-model-info-card" data-flux3-helper data-flux3-config="{config}">
+  <div class="zethus-model-info-titlebar" data-zethus-model-info-drag>
+   <div class="zethus-model-info-heading">Flux 3 Layout Editor</div>
+   <button type="button" class="zethus-model-info-close" aria-label="Close prompt helper" data-zethus-model-info-close>&times;</button>
   </div>
-  <div class="wangp-model-info-content flux3-helper-content">
+  <div class="zethus-model-info-content flux3-helper-content">
    <div class="flux3-helper-toolbar">
     <button type="button" data-action="add">Add Element</button>
     <button type="button" data-action="delete">Delete Element</button>

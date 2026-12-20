@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Persistent Deepy execution. HTTP connections are subscribers, not workers."""
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from shared.deepy.runtime import GenerationRuntime
 from shared.utils.downloads import registered_download_path
 from shared.utils.form_sync import FormRegistry, Saved
 from shared.utils.gallery_sources import VIDEO
-from shared.gradio.progress import WangpProgress
+from shared.gradio.progress import ZethusProgress
 from functools import partial
 from shared.deepy.workspaces import WorkspaceSupport
 from shared.deepy.plugin_jobs import PluginJobSupport
@@ -44,7 +44,7 @@ class DeepyService(WorkspaceSupport, PluginJobSupport, GenerationRuntime):
         self._threads = set()
         self._generation_lock = threading.Lock()
         self._progress = None
-        self._progress_bar = WangpProgress()
+        self._progress_bar = ZethusProgress()
         self._state["gen"]["download_progress_callback"] = partial(self._generation_event, "download")
         self._generation_aborting = False
         self._closing = False
@@ -257,7 +257,7 @@ class DeepyService(WorkspaceSupport, PluginJobSupport, GenerationRuntime):
                 self.publish("progress", self._progress)
             elif command == "exit":
                 self._generation_aborting = False
-                self._progress_bar = WangpProgress()
+                self._progress_bar = ZethusProgress()
                 self._progress = None
                 self.publish("progress", None)
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """MCP OAuth 2.1 authorization server using the MCP SDK's protocol handlers."""
 import re
 import secrets
@@ -23,7 +23,7 @@ from starlette.routing import Mount, Route
 from . import password
 from .web import PAGE_HEADERS, PasswordGate, login_page, same_origin, small_form
 
-SCOPE = "wangp"
+SCOPE = "zethus"
 
 
 class GrantAccessToken(AccessToken):
@@ -83,7 +83,7 @@ class MCPAuthorization:
         if not re.fullmatch(r"[A-Za-z0-9_-]{43}", params.code_challenge):
             raise AuthorizeError("invalid_request", "An S256 PKCE challenge is required.")
         if params.scopes != [SCOPE]:
-            raise AuthorizeError("invalid_scope", "The wangp scope is required.")
+            raise AuthorizeError("invalid_scope", "The zethus scope is required.")
         pending_id = secrets.token_urlsafe(32)
         try:
             self.pending.put(pending_id, {"client": client, "params": params, "csrf": secrets.token_urlsafe(32), "browser": None}, time.time() + 600)
@@ -98,7 +98,7 @@ class MCPAuthorization:
             return JSONResponse({"detail": "Authorization request expired. Reconnect your MCP client."}, status_code=400, headers=PAGE_HEADERS)
         client, params = pending["client"], pending["params"]
         error, status, retry = "", 200, 0
-        browser_cookie = "wangp_oauth_" + pending_id
+        browser_cookie = "zethus_oauth_" + pending_id
         browser = request.cookies.get(browser_cookie)
         if request.method == "POST":
             try:
@@ -122,7 +122,7 @@ class MCPAuthorization:
         else:
             browser = secrets.token_urlsafe(32)
             pending["browser"] = browser
-        description = f"{client.client_name or client.client_id} requests access to WanGP tools and media, including generation and the filesystem permissions enabled on this server. Approval returns to {params.redirect_uri}. Enter the separate MCP passphrase only if you initiated this connection."
+        description = f"{client.client_name or client.client_id} requests access to Zethus tools and media, including generation and the filesystem permissions enabled on this server. Approval returns to {params.redirect_uri}. Enter the separate MCP passphrase only if you initiated this connection."
         response = login_page("Authorize MCP Access", description, "/oauth/approve?request=" + pending_id, {"csrf": pending["csrf"]}, error=error, status=status, retry=retry, button="Authorize Client")
         response.set_cookie(browser_cookie, browser, secure=request.url.scheme == "https", httponly=True, samesite="lax", path="/oauth/approve", max_age=600)
         return response
@@ -199,7 +199,7 @@ class MCPAuthorization:
             if "authorization_code" not in metadata.grant_types or not set(metadata.grant_types) <= {"authorization_code", "refresh_token"} or metadata.response_types != ["code"]:
                 raise ValueError("Only authorization_code and optional refresh_token grants with response type code are supported.")
             if metadata.scope is not None and metadata.scope.split() != [SCOPE]:
-                raise ValueError("The supported scope is wangp.")
+                raise ValueError("The supported scope is zethus.")
             for redirect in metadata.redirect_uris:
                 parsed = urlsplit(str(redirect))
                 if parsed.fragment or parsed.username or parsed.password or not (parsed.scheme == "https" or (parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"})):

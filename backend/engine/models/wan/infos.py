@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import EDIT_PROMPT, EDIT_PROMPT_SHORT, VIDEO_PROMPT, VIDEO_PROMPT_SHORT, help_text, specialities
 
 
@@ -100,7 +100,7 @@ def wan_help(architecture, definition):
                 strengths += ["character replacement"]
             sources.append("https://github.com/zai-org/SCAIL-2" if architecture.startswith("scail2") else "https://github.com/zai-org/SCAIL")
         elif architecture == "mocha":
-            info = "Replace a person in a **Control Video** using reference images and a mask identifying the target person. In WanGP, supply the character reference followed by a **close-up as the second image**. Preserve consistent identity across those references."
+            info = "Replace a person in a **Control Video** using reference images and a mask identifying the target person. In Zethus, supply the character reference followed by a **close-up as the second image**. Preserve consistent identity across those references."
             short = "Character replacement: control video + target-person mask + references; second reference must be a close-up."
             prompt, short_prompt = EDIT_PROMPT, EDIT_PROMPT_SHORT
             strengths += ["character replacement"]

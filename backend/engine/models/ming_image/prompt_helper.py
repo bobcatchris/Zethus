@@ -18,13 +18,13 @@ def render_prompt_helper(model_type, model_def, prompt_id, popup_id, prompt_elem
     }), quote=True)
     popup_id = html.escape(popup_id, quote=True)
     return f"""
-<div id="{popup_id}" class="wangp-model-info-popup wangp-prompt-helper-popup ming-prompt-helper-popup" role="dialog" aria-label="Ming Image Prompt Helper" data-wangp-model-info-popup data-wangp-prompt-helper-popup="1" hidden style="width:min({width}vw,calc(100vw - 24px));height:min({height}vh,calc(100vh - 12px));">
-  <div class="wangp-model-info-card ming-helper" data-ming-prompt-helper data-ming-config="{config}">
-    <div class="wangp-model-info-titlebar" data-wangp-model-info-drag>
-      <div class="wangp-model-info-heading">Ming Image JSON Prompt Helper</div>
-      <button type="button" class="wangp-model-info-close" aria-label="Close prompt helper" data-wangp-model-info-close>&times;</button>
+<div id="{popup_id}" class="zethus-model-info-popup zethus-prompt-helper-popup ming-prompt-helper-popup" role="dialog" aria-label="Ming Image Prompt Helper" data-zethus-model-info-popup data-zethus-prompt-helper-popup="1" hidden style="width:min({width}vw,calc(100vw - 24px));height:min({height}vh,calc(100vh - 12px));">
+  <div class="zethus-model-info-card ming-helper" data-ming-prompt-helper data-ming-config="{config}">
+    <div class="zethus-model-info-titlebar" data-zethus-model-info-drag>
+      <div class="zethus-model-info-heading">Ming Image JSON Prompt Helper</div>
+      <button type="button" class="zethus-model-info-close" aria-label="Close prompt helper" data-zethus-model-info-close>&times;</button>
     </div>
-    <div class="wangp-model-info-content ming-helper-content">
+    <div class="zethus-model-info-content ming-helper-content">
       <div class="ming-helper-toolbar">
         <button type="button" data-ming-action="add">Add Layer</button>
         <button type="button" data-ming-action="back">Move Back</button>
@@ -74,7 +74,7 @@ def get_prompt_helper_javascript():
     from shared.gradio.prompt_layout import get_javascript
     return get_javascript() + r"""
 (() => {
-    const helper = window.wangpMingPromptHelper = window.wangpMingPromptHelper || {};
+    const helper = window.zethusMingPromptHelper = window.zethusMingPromptHelper || {};
     if (helper.bound) return;
     helper.bound = true;
     const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -84,7 +84,7 @@ def get_prompt_helper_javascript():
     const COMMENT_LINE = /^\s*\\?#/;
     // Center and size are each rounded to 0.001, so an edge can drift by 0.00075.
     const COORD_EPS = 0.001;
-    Object.assign(helper, window.wangpPromptLayout);
+    Object.assign(helper, window.zethusPromptLayout);
 
     helper.parseCoordinates = (value) => {
         const match = String(value || "").match(COORDS);
@@ -185,7 +185,7 @@ def get_prompt_helper_javascript():
     function init(card) {
         if (card._mingPromptHelper) return card._mingPromptHelper;
         const config = JSON.parse(card.getAttribute("data-ming-config") || "{}");
-        const popup = card.closest("[data-wangp-model-info-popup]");
+        const popup = card.closest("[data-zethus-model-info-popup]");
         const canvas = card.querySelector("canvas");
         const ctx = canvas.getContext("2d");
         const list = card.querySelector("[data-ming-list], .ming-helper-list");
@@ -513,12 +513,12 @@ def get_prompt_helper_javascript():
             const target = document.getElementById(config.resolutionTarget || "");
             if (target?.contains(event.target)) { updateResolution(); checkpoint(); }
         });
-        popup?.addEventListener("wangp:model-info-before-close", (event) => {
+        popup?.addEventListener("zethus:model-info-before-close", (event) => {
             if (!hasUnsavedChanges()) return;
             event.preventDefault();
             const discard = () => { popup.hidden = true; };
-            if (window.wangpConfirm) {
-                window.wangpConfirm({ title: "Discard Changes?", message: "Close the prompt helper and discard unapplied edits?",
+            if (window.zethusConfirm) {
+                window.zethusConfirm({ title: "Discard Changes?", message: "Close the prompt helper and discard unapplied edits?",
                     buttons: [{ text: "Keep Editing", value: "keep", cancel: true },
                         { text: "Discard", value: "discard", danger: true },
                         { text: "Save Changes", value: "save", primary: true, action: save }] })
@@ -529,7 +529,7 @@ def get_prompt_helper_javascript():
         card._mingPromptHelper = api;
         return api;
     }
-    document.addEventListener("wangp:model-info-opened", (event) => {
+    document.addEventListener("zethus:model-info-opened", (event) => {
         const popup = event.target?.closest?.(".ming-prompt-helper-popup");
         const card = popup?.querySelector("[data-ming-prompt-helper]");
         if (card) init(card).open();

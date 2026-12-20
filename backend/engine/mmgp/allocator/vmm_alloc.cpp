@@ -1,4 +1,4 @@
-// Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 // MMGP Optimized VRAM Allocator: a CUDA pluggable allocator for PyTorch (Windows, Linux), built on the CUDA driver API loaded at run time.
 #include <algorithm>
 #include <atomic>
@@ -461,7 +461,7 @@ void trim_pools(Device& d) {
 // when it cannot make it resident: that error is permanent, the CUDA context is lost with all its VRAM. New memory is only taken while
 // the GPU has room for it (and the headroom); otherwise the allocation fails, which raises an out of memory error, or in spill mode
 // spills (alloc_spilled, then as a last resort alloc_driver, which accepts that risk as PyTorch's allocator does).
-// The free VRAM the driver reports is this process' budget, which on Windows ignores the VRAM used by other processes (a second WanGP,
+// The free VRAM the driver reports is this process' budget, which on Windows ignores the VRAM used by other processes (a second Zethus,
 // Deepy, ComfyUI, a game): NVML's free memory of the whole GPU is checked too. NVML only counts memory once written: it is read at most
 // every 2 s, when this process' allocations have normally been written, and the allocator's own growth since is subtracted.
 // An allocation that would fail anyway is tried once more without it (beyond_gpu): Windows pages the VRAM of idle processes out.

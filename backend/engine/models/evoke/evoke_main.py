@@ -1,6 +1,6 @@
 # Adapted from Alaya-EVOKE (https://github.com/AlayaLab/Evoke, evoke/pipelines/pipeline_evoke.py), Copyright 2025 The Helios Team and The
-# HuggingFace Team, Copyright 2026 The Evoke Team, Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# HuggingFace Team, Copyright 2026 The Evoke Team, Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """EVOKE-Turbo world generation: from a start image, 1.5 s chunks one after the other along a camera path. Each chunk: the memory view
 (the stored frames rendered into the chunk's poses; for the first chunk of a new world, the start image's own depth) is VAE-encoded and
 lightly noised, its covered tokens join the history (the start image latent, the last 19 generated latents in three tiers), three pyramid

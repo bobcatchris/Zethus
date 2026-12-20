@@ -3,7 +3,7 @@ from copy import deepcopy
 
 
 DEFAULT_KIWI_VARIANT = "instruct_reference"
-KIWI_REPO_ID = "DeepBeepMeep/Wan2.2"
+KIWI_REPO_ID = "the mmgp author/Wan2.2"
 
 KIWI_VARIANT_MAP = {
     "instruct_only": {

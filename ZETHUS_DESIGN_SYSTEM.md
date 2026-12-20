@@ -339,7 +339,7 @@ export function HardwareStatusPill({
 
 # PART IV: Summary of the Transformation
 
-| Dimension | Legacy Wan2GP & Early Cockpit | New Zethus Director Studio |
+| Dimension | Legacy Zethus & Early Cockpit | New Zethus Director Studio |
 | :--- | :--- | :--- |
 | **Primary Visual Focus** | 3-column dense form rails with endless sliders. Video squished into 40% area. | **Full-bleed Studio Canvas (85% of screen).** Video is the uncontested hero. |
 | **Input Mechanism** | Static sidebar form requiring 20 clicks before generation. | **Floating Command Dock (Raycast/Runway style).** Prompt + Start/End slots + Aspect ratio pill. |

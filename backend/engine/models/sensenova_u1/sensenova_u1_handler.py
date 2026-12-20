@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import torch
 from PIL import Image
@@ -8,7 +8,7 @@ from .prompt_enhancers import SENSENOVA_GENERIC_PROMPT, SENSENOVA_GENERIC_REFERE
 
 
 _ARCHITECTURE = "sensenova_u1_5_8b_mot"
-_PROJECT_REPO = "DeepBeepMeep/SenseNova"
+_PROJECT_REPO = "the mmgp author/SenseNova"
 _PROJECT_FOLDER = "sensenova_u1_5"
 _PROFILE_FOLDER = _ARCHITECTURE
 
@@ -20,9 +20,9 @@ SenseNova-U1.5 is a unified model for text-to-image generation and image editing
 
 - **Standard quality:** use `50` steps, **Guidance Scale** `4.0`, and **Flow Shift** `3.0`, matching the upstream reference settings.
 - **Fast generation:** load the **Official 8-Step Accelerator** profile, which selects the matching LoRA and step count.
-- **Resolution:** `2048x2048` is a good general-purpose choice. Native 4K improves space for detail and typography but requires substantially more time and memory. WanGP keeps both dimensions aligned to the model's 32-pixel image grid.
+- **Resolution:** `2048x2048` is a good general-purpose choice. Native 4K improves space for detail and typography but requires substantially more time and memory. Zethus keeps both dimensions aligned to the model's 32-pixel image grid.
 - **Reference mode:** the default treats the first image as the main subject or landscape and derives output dimensions from it. Select **Use Reference Images** instead when every image is an ordinary reference and the chosen output resolution should be kept.
-- **Reference quality:** use clean, high-resolution source images when possible. WanGP sends multiple references in their displayed order, so describe each image's role in the prompt.
+- **Reference quality:** use clean, high-resolution source images when possible. Zethus sends multiple references in their displayed order, so describe each image's role in the prompt.
 
 ### Current Limitations
 

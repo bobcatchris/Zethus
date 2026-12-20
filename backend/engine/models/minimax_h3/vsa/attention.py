@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """VSA for the H3 transformer: trained tile selection with a gated coarse branch, one policy per transformer and one attention per layer.
 Prefix tiles (text, audio, image references) are attended by every query; every video query tile keeps its own top-k of each video
 region (the reference videos at the reference keep rate, the generated video at the trained sparsity)."""
@@ -206,5 +206,5 @@ def read_fasth3_inference(filename):
     with safe_open(filename, framework="pt", device="cpu") as reader:
         metadata = reader.metadata() or {}
     if "fasth3_inference" not in metadata:
-        raise ValueError(f"Not a WanGP FastH3 checkpoint (no fasth3_inference metadata): {filename}")
+        raise ValueError(f"Not a Zethus FastH3 checkpoint (no fasth3_inference metadata): {filename}")
     return json.loads(metadata["fasth3_inference"])

@@ -5,15 +5,15 @@ SLIDING_WINDOW_PROMPT_INFOS = """### Controlling sliding-window length and hard 
 
 To give each sliding window its own H3 prompt, set **How to Process each Line of the Text Prompt** to **Each Paragraph Separated by an Empty line will be used for a new Sliding Window of the same Video Generation**. Keep all the H3 fields for one window together without empty lines, then insert one empty line before the next window's prompt.
 
-Begin a window's paragraph with any of these WanGP commands:
+Begin a window's paragraph with any of these Zethus commands:
 
 - `[/duration=124]`: make the window contribute 124 final frames.
 - `[/duration=5s]`: make it contribute about 5 seconds at the selected frame rate.
 - `[/duration=20%]`: give it 20% of the requested total video length.
-- `[/overlap=18]`: carry 18 frames from the previous H3 window for a smoother transition. H3 overlap values follow the `17k + 1` pattern and WanGP rounds other values to a valid one.
+- `[/overlap=18]`: carry 18 frames from the previous H3 window for a smoother transition. H3 overlap values follow the `17k + 1` pattern and Zethus rounds other values to a valid one.
 - `[/new_shot]`: carry no frames from the previous window, creating a hard cut. This is the same as `[/overlap=0]`.
 
-Commands can be combined, for example `[/duration=5s,/overlap=18]` for a connected five-second window or `[/duration=5s,/new_shot]` for a new five-second shot after a hard cut. The duration is the part kept in the final video; overlap frames are additional continuity frames and are removed when WanGP joins the windows. WanGP removes these commands before sending the prompt to H3.
+Commands can be combined, for example `[/duration=5s,/overlap=18]` for a connected five-second window or `[/duration=5s,/new_shot]` for a new five-second shot after a hard cut. The duration is the part kept in the final video; overlap frames are additional continuity frames and are removed when Zethus joins the windows. Zethus removes these commands before sending the prompt to H3.
 
 `[Shot 2] At MM:SS.mmm, ...` describes a model-directed cut **inside one H3 window**. Use `[/new_shot]` at the beginning of a later window when the boundary between two generated windows itself must be a hard cut.
 
@@ -33,7 +33,7 @@ Shot 1 has no timestamp. Later cuts use `[Shot N] At MM:SS.mmm, ...` with increa
 
 In soundtrack mode (`A` or `K`), for visible speech explicitly include `speaking with natural lip movements synchronized` or equivalent wording requesting lip sync. Identify the speaking character; no transcript is required. Describe the action directly, without referring to a supplied audio track or assigning it an `<Audio N>` label. This encourages speaking motion, especially in the first window, but does not guarantee exact lip sync. Outside soundtrack mode, requested speech must still include the exact spoken words in `<d>[Language] ...</d>`.
 
-For a single long video, use paragraph-per-window processing (`PW`): blank lines separate windows, all fields of one window stay together. Each window restarts at Shot 1 and time zero. Overlap is Picture 1; its end anchor is Picture 2. Without a start/overlap, an end-only anchor is Picture 1. A window's exact end time is its `generated_seconds` in the `window_plan` of `wangp_validate` (overlap included, frame-aligned), not the requested duration. Optional navigation titles must start with `#`. Consult the long-video guide for window scheduling and slash commands.
+For a single long video, use paragraph-per-window processing (`PW`): blank lines separate windows, all fields of one window stay together. Each window restarts at Shot 1 and time zero. Overlap is Picture 1; its end anchor is Picture 2. Without a start/overlap, an end-only anchor is Picture 1. A window's exact end time is its `generated_seconds` in the `window_plan` of `zethus_validate` (overlap included, frame-aligned), not the requested duration. Optional navigation titles must start with `#`. Consult the long-video guide for window scheduling and slash commands.
 """
 
 FL2VA_PROMPT_INFOS = f"""## H3 FL2VA prompt structure
@@ -126,7 +126,7 @@ Speaker 1:
 Speaker 2:
 [English, excited] I knew you would be here.
 
-Use Speaker 1 alone for a monologue. Audio References 1 to 3 supply the voices of Speakers 1 to 3. Keep speaker numbering and intended voices consistent; a speaker without a sample reuses their first generated turn as a voice reference. WanGP compiles the H3 prompt and joins the turns automatically.
+Use Speaker 1 alone for a monologue. Audio References 1 to 3 supply the voices of Speakers 1 to 3. Keep speaker numbering and intended voices consistent; a speaker without a sample reuses their first generated turn as a voice reference. Zethus compiles the H3 prompt and joins the turns automatically.
 
 For non-script sound generation, describe the sound and its evolution in H3's six sections: subject_definitions, summary, retention_analysis, detailed_description, overall_soundscape, non_diegetic_music. Assign <Audio N> references their role (voice, timbre, rhythm or copied material), then describe the desired audio chronologically. Exact speech uses <d>[Language] ...</d>; use N/A for an unneeded music score.
 """
@@ -238,8 +238,8 @@ overall_soundscape: Delicate metal clicks, tweezers touching the bench, the rest
 non_diegetic_music: N/A
 ```
 
-### WanGP Prompt Enhancer 
-When the WanGP enhancer receives images for Ref2VA, each one is labelled with the `<Picture N>` H3 will see in that window. Define reusable content from reference images as `<Subject N>` unless the user explicitly assigns the picture a concrete keyframe role; start, end and injected frames are keyframes at their times.
+### Zethus Prompt Enhancer 
+When the Zethus enhancer receives images for Ref2VA, each one is labelled with the `<Picture N>` H3 will see in that window. Define reusable content from reference images as `<Subject N>` unless the user explicitly assigns the picture a concrete keyframe role; start, end and injected frames are keyframes at their times.
 
 
 Adapted from MiniMax's [official full-reference prompt-writing guide](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/docs/VIDEO_PROMPT_WRITING_GUIDE_ref_en.md).
@@ -378,7 +378,7 @@ Required output form when an image is supplied: start with "In <Picture 1>," for
 """
 
 
-H3_AUDIO_MONOLOGUE_SYSTEM_PROMPT = """You are a speechwriting assistant for the MiniMax H3 audio-only workflow. Rewrite the user's request as one natural single-speaker monologue that WanGP can segment and compile into the full H3 Ref2VA prompt.
+H3_AUDIO_MONOLOGUE_SYSTEM_PROMPT = """You are a speechwriting assistant for the MiniMax H3 audio-only workflow. Rewrite the user's request as one natural single-speaker monologue that Zethus can segment and compile into the full H3 Ref2VA prompt.
 
 Output rules:
 - Output only the finished script, without commentary, Markdown, a code fence, H3 section names, XML, or `<d>` tags.
@@ -396,7 +396,7 @@ Speaker 1:
 """
 
 
-H3_AUDIO_DIALOGUE_SYSTEM_PROMPT = """You are a dialogue-writing assistant for the MiniMax H3 audio-only workflow. Rewrite the user's request as a natural multi-speaker dialogue that WanGP can split into independent turns and compile into full H3 Ref2VA prompts.
+H3_AUDIO_DIALOGUE_SYSTEM_PROMPT = """You are a dialogue-writing assistant for the MiniMax H3 audio-only workflow. Rewrite the user's request as a natural multi-speaker dialogue that Zethus can split into independent turns and compile into full H3 Ref2VA prompts.
 
 Output rules:
 - Output only the finished script, without commentary, Markdown, a code fence, H3 section names, XML, or `<d>` tags.

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The .wgpworld file of a Hy-Nomas world: an uncompressed zip with
 - manifest.json: format version, model type, resolution, fps, seed, the world description, and per segment its latent frame range,
   video frames, the number of its text tokens later segments see and whether its camera was driven;

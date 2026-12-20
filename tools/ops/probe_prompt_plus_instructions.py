@@ -14,9 +14,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
-wan2gp_path = Path("G:/1ai/Wan2GP")
-if wan2gp_path.exists() and str(wan2gp_path) not in sys.path:
-    sys.path.insert(0, str(wan2gp_path))
+zethus_path = Path("G:/1ai/Zethus")
+if zethus_path.exists() and str(zethus_path) not in sys.path:
+    sys.path.insert(0, str(zethus_path))
 
 from app.engine import prompt_plus
 from models.qwen21.enhancer import COMMON, GENERATION

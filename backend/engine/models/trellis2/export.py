@@ -3,7 +3,7 @@
 # nvdiffrast or trimesh: narrow-band remeshing (GPU), decimation with cleanup, outward orientation and UV unwrapping (CPU, in child
 # processes overlapping the texture stage on the GPU), PBR baking by trilinear sampling of the sparse attribute voxels on the original
 # surface, texture inpainting, then glTF Y-up export.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import threading
 from concurrent.futures import ThreadPoolExecutor
 

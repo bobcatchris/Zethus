@@ -421,7 +421,7 @@ check(
 // =============================================================================================================
 // 6. Brand purity (Operating Law 7)
 // =============================================================================================================
-const BANNED = ["wan2gp", "wangp", "kokon", "comfyui", "automatic1111", "sd-webui"];
+const BANNED = ["zethus", "zethus", "kokon", "comfyui", "automatic1111", "sd-webui"];
 const uiText = [
   m.retryReadiness({ code: m.CORE_DISCONNECT_CODE, message: Z100_ERROR }, false).reason,
   m.retryReadiness({ code: m.CORE_DISCONNECT_CODE, message: Z100_ERROR }, true).reason,

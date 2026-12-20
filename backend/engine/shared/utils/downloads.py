@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 import mimetypes
 import os
@@ -47,7 +47,7 @@ def register_download(filename, mime_type, iterator_factory):
             "mime_type": mime_type,
             "iterator_factory": iterator_factory,
         }
-    return json.dumps({"url": f"/wangp_api/download/{token}", "filename": filename})
+    return json.dumps({"url": f"/zethus_api/download/{token}", "filename": filename})
 
 
 def register_file_download(path, mime_type=None):
@@ -61,7 +61,7 @@ def register_file_download(path, mime_type=None):
             token = uuid.uuid5(uuid.NAMESPACE_URL, key).hex
             _file_download_tokens[key] = token
             _file_downloads[token] = {"path": str(file_path), "filename": file_path.name, "mime_type": mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"}
-    return {"url": f"/wangp_api/download/{token}", "filename": file_path.name, "size_bytes": file_path.stat().st_size}
+    return {"url": f"/zethus_api/download/{token}", "filename": file_path.name, "size_bytes": file_path.stat().st_size}
 
 
 def register_gallery_download(media_id, path, mime_type=None):
@@ -73,7 +73,7 @@ def register_gallery_download(media_id, path, mime_type=None):
         raise FileNotFoundError(f"Gallery file does not exist: {file_path}")
     with _download_jobs_lock:
         _gallery_downloads[media_id] = {"path": str(file_path), "mime_type": mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"}
-    return {"url": f"/wangp_api/gallery/media/{quote(media_id, safe='')}", "filename": file_path.name, "size_bytes": file_path.stat().st_size}
+    return {"url": f"/zethus_api/gallery/media/{quote(media_id, safe='')}", "filename": file_path.name, "size_bytes": file_path.stat().st_size}
 
 
 def stream_bytes(data, chunk_size=1024 * 1024):
@@ -148,7 +148,7 @@ def _get_gallery_download(media_id):
 def registered_download_path(url):
     """Local file behind a registered download or Gallery media URL, None when the URL is not registered here."""
     url = unquote(str(url or ""))
-    for prefix, lookup in (("/wangp_api/download/", _get_file_download), ("/wangp_api/gallery/media/", _get_gallery_download)):
+    for prefix, lookup in (("/zethus_api/download/", _get_file_download), ("/zethus_api/gallery/media/", _get_gallery_download)):
         if url.startswith(prefix):
             entry = lookup(url[len(prefix):])
             return None if entry is None else entry["path"]
@@ -159,11 +159,11 @@ def _install_routes_on_app(fastapi_app):
     from shared.utils.http_disconnect import install_http_disconnect_patch
     install_http_disconnect_patch()
 
-    if getattr(fastapi_app, "_wangp_download_routes_installed", False):
+    if getattr(fastapi_app, "_zethus_download_routes_installed", False):
         return
 
-    @fastapi_app.get("/wangp_api/download/{token}")
-    async def _wangp_download(token: str, download: bool = False):
+    @fastapi_app.get("/zethus_api/download/{token}")
+    async def _zethus_download(token: str, download: bool = False):
         from fastapi import Response
         from fastapi.responses import StreamingResponse
         from shared.utils.http_disconnect import DisconnectAwareFileResponse
@@ -176,8 +176,8 @@ def _install_routes_on_app(fastapi_app):
             return Response("Download expired or not found", status_code=404)
         return DisconnectAwareFileResponse(file_download["path"], filename=file_download["filename"], media_type=file_download["mime_type"], content_disposition_type="attachment" if download else "inline")
 
-    @fastapi_app.get("/wangp_api/gallery/media/{media_id}")
-    async def _wangp_gallery_media(media_id: str):
+    @fastapi_app.get("/zethus_api/gallery/media/{media_id}")
+    async def _zethus_gallery_media(media_id: str):
         from fastapi import Response
         from shared.utils.http_disconnect import DisconnectAwareFileResponse
         gallery_download = _get_gallery_download(media_id)
@@ -185,8 +185,8 @@ def _install_routes_on_app(fastapi_app):
             return Response("Gallery media expired or not found", status_code=404)
         return DisconnectAwareFileResponse(gallery_download["path"], media_type=gallery_download["mime_type"])
 
-    @fastapi_app.get("/wangp_api/download/{token}/thumbnail")
-    async def _wangp_thumbnail(token: str):
+    @fastapi_app.get("/zethus_api/download/{token}/thumbnail")
+    async def _zethus_thumbnail(token: str):
         from fastapi import Response
         from shared.deepy.thumbnails import render_thumbnail
         file_download = _get_file_download(token)
@@ -197,7 +197,7 @@ def _install_routes_on_app(fastapi_app):
             return Response('Preview unavailable', status_code=404)
         return Response(data, media_type='image/jpeg', headers={'Cache-Control': 'private, max-age=60'})
 
-    fastapi_app._wangp_download_routes_installed = True
+    fastapi_app._zethus_download_routes_installed = True
 
 
 def install_routes():

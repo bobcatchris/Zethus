@@ -1,4 +1,4 @@
-// Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 // Companion of the MMGP Optimized VRAM Allocator: raises PyTorch's own out of memory error (c10::OutOfMemoryError) for it.
 // Loaded only for the PyTorch versions listed in mmgp/allocator/__init__.py (OOM_ERROR_TORCH_VERSIONS).
 #include <c10/util/Exception.h>

@@ -6,8 +6,8 @@
         "URLs": "minimax_h3_fl2va_pruned",
         "modules": [
             [
-                "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0-pruned_rank8_bf16.safetensors",
-                "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0-pruned_rank8_int8_convrot.safetensors"
+                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0-pruned_rank8_bf16.safetensors",
+                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0-pruned_rank8_int8_convrot.safetensors"
             ]
         ]
     },

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Gradio view adapters for the shared Deepy service."""
 from __future__ import annotations
 
@@ -20,16 +20,16 @@ from shared.utils.gallery_view import gallery_offset, gallery_window
 
 def bind_generation_state(tab_id, status, pause, resume):
     """Apply the ordered shared stream locally, with no status HTTP requests."""
-    elem_id = f'wangp-generation-state-{tab_id}'
+    elem_id = f'zethus-generation-state-{tab_id}'
     trigger = gr.Textbox(visible=False, elem_id=elem_id)
-    trigger.input(fn=None, inputs=[trigger], outputs=[status, pause, resume], js='() => window.WanGPGenerationState.updates()', queue=False, show_progress='hidden', trigger_mode='always_last', api_name=False)
-    gr.context.Context.root_block.load(fn=None, js=f'() => window.WanGPGenerationState.register({json.dumps(elem_id)})')
+    trigger.input(fn=None, inputs=[trigger], outputs=[status, pause, resume], js='() => window.ZethusGenerationState.updates()', queue=False, show_progress='hidden', trigger_mode='always_last', api_name=False)
+    gr.context.Context.root_block.load(fn=None, js=f'() => window.ZethusGenerationState.register({json.dumps(elem_id)})')
 
 
 def bind_workspace_extract(service, state, validate_prompt, prompt_inputs, save_inputs, save_values, use_settings, outputs):
     from shared.deepy.workspace_viewer_api import ViewerAction
 
-    trigger = gr.Textbox(visible=False, elem_id='wangp-workspace-extract-settings')
+    trigger = gr.Textbox(visible=False, elem_id='zethus-workspace-extract-settings')
 
     def extract(payload, state_value):
         try:
@@ -74,8 +74,8 @@ def bind_gallery_sync(service, state, render_gallery, outputs, *, gallery, strip
     # acknowledge revisions applied there, not responses completed on the server.
     revision = gr.Number(-1, visible=False, precision=0)
     restored = gr.Textbox(visible=False)
-    view = gr.Textbox(visible=False, elem_id='wangp-gallery-view')
-    interaction = gr.Textbox(visible=False, elem_id='wangp-gallery-interaction')
+    view = gr.Textbox(visible=False, elem_id='zethus-gallery-view')
+    interaction = gr.Textbox(visible=False, elem_id='zethus-gallery-interaction')
 
     def select(payload, state_value):
         payload = json.loads(payload)
@@ -128,8 +128,8 @@ def bind_gallery_sync(service, state, render_gallery, outputs, *, gallery, strip
     # The transport's initial snapshot also requests the first view. A separate
     # load request could race it before Gradio marks either request as pending.
     refreshed = trigger.click(refresh, inputs=[state, revision, restored, view], outputs=[*outputs, revision, restored, view], queue=False, show_progress='hidden', trigger_mode='always_last')
-    refreshed.success(fn=None, inputs=[restored, revision], outputs=None, js='(payload, revision) => window.__wangpAssistantChatNS.galleryRestored?.(JSON.parse(payload), revision)')
-    refreshed.then(fn=None, inputs=None, outputs=None, js='() => window.__wangpAssistantChatNS.galleryRefreshFinished?.()')
+    refreshed.success(fn=None, inputs=[restored, revision], outputs=None, js='(payload, revision) => window.__zethusAssistantChatNS.galleryRestored?.(JSON.parse(payload), revision)')
+    refreshed.then(fn=None, inputs=None, outputs=None, js='() => window.__zethusAssistantChatNS.galleryRefreshFinished?.()')
 
     # Reuse the existing preview renderer without requiring a generation request
     # in this page. New/reconnected pages also read the current shared preview.

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused elementwise passes of the H3 block for AMD (gfx11) Triton: the MLP's SwiGLU and the gated residual.
 
 Each kernel does what the torch ops it replaces do, with their roundings, in one pass instead of several:

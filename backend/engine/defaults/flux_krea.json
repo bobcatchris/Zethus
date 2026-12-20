@@ -4,8 +4,8 @@
         "architecture": "flux",
         "description": "Cutting-edge output quality, with a focus on aesthetic photography..",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Flux/resolve/main/flux1-krea-dev_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Flux/resolve/main/flux1-krea-dev_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/Flux/resolve/main/flux1-krea-dev_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Flux/resolve/main/flux1-krea-dev_quanto_bf16_int8.safetensors"
         ],
         "image_outputs": true
     },

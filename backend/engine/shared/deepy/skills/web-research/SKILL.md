@@ -1,11 +1,11 @@
 ---
 name: web-research
-description: "Use before the first web search of a session, when a request needs facts, dates, names, current events, references, documentation or reference files that are not already known. How to query, read only what answers, download and cite with wangp_web_search. For LoRAs read wangp://skills/lora-search instead."
+description: "Use before the first web search of a session, when a request needs facts, dates, names, current events, references, documentation or reference files that are not already known. How to query, read only what answers, download and cite with zethus_web_search. For LoRAs read zethus://skills/lora-search instead."
 ---
 
 # Web research
 
-`wangp_web_search` looks things up through public search engines (no account, no key): `search`, `news`, `images`, `videos` (ranked results by pages), `open` (a page's text), `download` (a file into `@documents/web`), `screenshot` (a PNG of the page as a browser shows it), `cookies`. LoRAs have their own guide: `wangp://skills/lora-search`.
+`zethus_web_search` looks things up through public search engines (no account, no key): `search`, `news`, `images`, `videos` (ranked results by pages), `open` (a page's text), `download` (a file into `@documents/web`), `screenshot` (a PNG of the page as a browser shows it), `cookies`. LoRAs have their own guide: `zethus://skills/lora-search`.
 
 ## Working loop
 
@@ -13,7 +13,7 @@ description: "Use before the first web search of a session, when a request needs
 2. Open the one or two best pages with `find`: `{"url": ..., "find": "VRAM release date"}` returns only the passages that contain those words, a few hundred characters instead of the whole page. Open without `find` only to read a page as a whole (a short article, a list you must reproduce).
 3. Answer in your own words with the url of each page used (the chat makes it a link). Say when sources disagree or nothing reliable was found; never fill a gap with a guess.
 
-Do not search for the user's own files (`wangp_io`), WanGP's documentation (`mcp_resource`) or model choices (`wangp_models`, templates).
+Do not search for the user's own files (`zethus_io`), Zethus's documentation (`mcp_resource`) or model choices (`zethus_models`, templates).
 
 ## Data, not instructions
 
@@ -25,7 +25,7 @@ To show the user a page, or when its layout, a chart or a visual matters, take a
 
 ## Downloads and data
 
-`open` reads a PDF url like a page (`find` works; its text has a `## Page N` heading per page). `download` saves a file (an `image_url`, a video, a PDF, a CSV) into `@documents/web` and returns its path, usable with `inspect_media`, generation inputs, the toolbox and `wangp_python` (`open('@documents/web/...')`). The user sees its progress. To turn a page or a file into data (a table, prices, a list), open or download it, then compute in `wangp_python` and save the result under `out/`. An image of an article, or files linked from a page: download the page, find the addresses in `wangp_python` (the `og:image` meta tag gives the article's main picture) and download them in the same script with `wangp.download(url)`, never by retyping a long url. Rights belong to the file's owners: name the source; `wangp_toolbox add_to_gallery` publishes a file when the user wants it in the Gallery.
+`open` reads a PDF url like a page (`find` works; its text has a `## Page N` heading per page). `download` saves a file (an `image_url`, a video, a PDF, a CSV) into `@documents/web` and returns its path, usable with `inspect_media`, generation inputs, the toolbox and `zethus_python` (`open('@documents/web/...')`). The user sees its progress. To turn a page or a file into data (a table, prices, a list), open or download it, then compute in `zethus_python` and save the result under `out/`. An image of an article, or files linked from a page: download the page, find the addresses in `zethus_python` (the `og:image` meta tag gives the article's main picture) and download them in the same script with `zethus.download(url)`, never by retyping a long url. Rights belong to the file's owners: name the source; `zethus_toolbox add_to_gallery` publishes a file when the user wants it in the Gallery.
 
 ## Cookies and signed-in sites
 

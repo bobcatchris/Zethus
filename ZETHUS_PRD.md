@@ -2,7 +2,7 @@
 **Next-Generation Studio UI & Headless Engine for Video & Audio Diffusion**  
 **Document Version:** 1.1.0  
 **Target Hardware:** AMD Radeon RX 7900 XTX (Navi 31 / gfx1100, 24 GB GDDR6, ROCm 7.13 / HIP 7.2.0, Windows 11 WDDM 3.x)  
-**Reference Engine:** `G:\1ai\Wan2GP`  
+**Reference Engine:** `G:\1ai\Zethus`  
 **Authors:** Parent Agent & Argon (Silicon & GPU Kernel Architecture Specialist)  
 
 ---
@@ -10,7 +10,7 @@
 ## 1. Executive Summary & Vision
 
 ### 1.1 Vision
-**Project Zethus** is the ground-up re-architecture and rebranding of Wan2GP into a professional, desktop-grade generative video and audio workstation. Zethus eliminates the legacy monolithic Gradio web interface and replaces it with a decoupled, high-performance architecture:
+**Project Zethus** is the ground-up re-architecture and rebranding of Zethus into a professional, desktop-grade generative video and audio workstation. Zethus eliminates the legacy monolithic Gradio web interface and replaces it with a decoupled, high-performance architecture:
 1. **Zethus Core:** A headless, high-efficiency C++/HIP/Python inference daemon that retains and elevates every battle-tested RDNA3 hardware optimization (sustaining 103–106 TFLOP/s in dense BF16, native INT8 WMMA, K-major transposed dequantization, and strict WDDM zero-spill memory guarding).
 2. **Zethus Studio:** A modern, ultra-responsive web/desktop studio interface built on **React 19, Vite, Tailwind CSS, and shadcn/ui**, featuring real-time latent preview streaming, frame-by-frame timeline scrubbing, audio-video waveform visualization, hardware telemetry HUD gauges, and one-click generation presets.
 
@@ -24,7 +24,7 @@
 
 ## 2. Problem Statement & User Pain Points
 
-| Legacy Architecture (Wan2GP) | User Impact | Zethus Solution |
+| Legacy Architecture (Zethus) | User Impact | Zethus Solution |
 | :--- | :--- | :--- |
 | **Monolithic Gradio Script (`wgp.py`)** | A single 15,000-line script couples engine logic with Gradio blocks, causing slow page reloads, layout thrashing, and unmaintainable code. | Clean headless FastAPI daemon decoupled from a modern React 19 / Vite single-page studio application. |
 | **Synchronous UI Freezes** | Gradio event queues block user interaction while generating; sliders and canvas elements stutter. | Independent worker subprocess with asynchronous bi-directional WebSockets maintaining a constant 60 fps UI. |
@@ -85,7 +85,7 @@ flowchart LR
   * Seed lock toggle with "Roll Dice" button.
 
 ### 4.3 Universal Hide/Collapse Architecture & Cinema Zen Mode
-To completely eradicate Wan2GP's primary usability flaw (permanent control image vertical screen clutter):
+To completely eradicate Zethus's primary usability flaw (permanent control image vertical screen clutter):
 * **Every Preview and Image Menu is Hideable/Collapsible:**
   * Every control image panel (Pose, Depth, Canny, Reference Face), inpainting mask, preview player, and parameter deck wraps in a standardized **`CollapsibleSection`**.
   * **Compact 36px Header Strip:** When folded, the entire box collapses down to a single 36px bar.
@@ -190,7 +190,7 @@ Pre-configured, hardware-optimized cards selectable with a single click:
 ## 7. Release Milestones & Acceptance Criteria
 
 ### Milestone 1: Headless Engine Core (Alpha)
-* [ ] Complete extraction of kernels (`wangp_veda.pyd`, `hip_flash.py`, `nvfp4_kmajor.py`) from `G:\1ai\Wan2GP`.
+* [ ] Complete extraction of kernels (`zethus_veda.pyd`, `hip_flash.py`, `nvfp4_kmajor.py`) from `G:\1ai\Zethus`.
 * [ ] FastAPI backend operational with worker subprocess isolation.
 * [ ] Verification of 103+ TFLOP/s rocBLAS GEMM and 0.0 MB shared VRAM.
 
@@ -205,5 +205,5 @@ Pre-configured, hardware-optimized cards selectable with a single click:
 ### Milestone 3: Production Release (Zethus 1.0)
 * [ ] TeaCache integrated with 30–35% generation time savings.
 * [ ] Timeline frame scrubber and audio waveform visualizer complete.
-* [ ] All 5 top-tier model presets verified bit-identical against Wan2GP reference runs.
+* [ ] All 5 top-tier model presets verified bit-identical against Zethus reference runs.
 * [ ] Packaging into standalone desktop launcher (`run-zethus.bat`).

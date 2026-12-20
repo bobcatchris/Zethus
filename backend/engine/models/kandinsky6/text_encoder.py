@@ -1,6 +1,6 @@
 # Kandinsky 6 text conditioning (kandinskylab/kandinsky-6 kandinsky/core/components/text_embedder.py, MIT License): last hidden state of
 # Qwen2.5-VL-7B-Instruct over a fixed video template, the template tokens cropped, and the pooled CLIP ViT-L/14 text embedding.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import os
 
 import torch

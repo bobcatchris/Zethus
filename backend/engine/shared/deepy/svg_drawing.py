@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """SVG drawings for Deepy's Draw SVG tool, rasterized by resvg.
 
 Only the drawing itself is trusted to resvg, which would otherwise read local files named in href attributes: every
@@ -124,7 +124,7 @@ def rasterize(svg: str, width: int | None = None, height: int | None = None, bac
 
 
 # ------------------------------------------------------------------------------------------------------- animation
-# resvg draws still images: WanGP evaluates the SVG animation elements at each frame time, then draws that frame.
+# resvg draws still images: Zethus evaluates the SVG animation elements at each frame time, then draws that frame.
 ANIMATIONS = ("animate", "animateTransform", "set")
 _CLOCK = re.compile(r"^\s*(-?[\d.]+)\s*(ms|s|min|h)?\s*$")
 _NUMBER = re.compile(r"-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")

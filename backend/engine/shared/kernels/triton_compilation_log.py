@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from typing import Any
@@ -8,8 +8,8 @@ from functools import wraps
 from time import perf_counter
 
 
-_LOGGER_MARKER = "_wangp_triton_compilation_logger"
-_TUNING = ContextVar("wangp_triton_tuning", default=None)
+_LOGGER_MARKER = "_zethus_triton_compilation_logger"
+_TUNING = ContextVar("zethus_triton_tuning", default=None)
 
 
 class _CompilationGroup:
@@ -20,15 +20,15 @@ class _CompilationGroup:
     def start(self, name):
         if name not in self.started:
             self.started[name] = perf_counter()
-            print(f"[WanGP][Triton] Preparing {name} (compiling and tuning, please wait)...", flush=True)
+            print(f"[Zethus][Triton] Preparing {name} (compiling and tuning, please wait)...", flush=True)
 
     def finish(self, failed=False):
         for name, started in self.started.items():
             elapsed = perf_counter() - started
             if failed:
-                print(f"[WanGP][Triton] Compilation/tuning failed for {name} after {elapsed:.2f} s.", flush=True)
+                print(f"[Zethus][Triton] Compilation/tuning failed for {name} after {elapsed:.2f} s.", flush=True)
             else:
-                print(f"[WanGP][Triton] Compiled {name} in {elapsed:.2f} s; winner: {self.winner}.", flush=True)
+                print(f"[Zethus][Triton] Compiled {name} in {elapsed:.2f} s; winner: {self.winner}.", flush=True)
 
 
 @contextmanager
@@ -128,7 +128,7 @@ def install_triton_compilation_logger() -> bool:
             metadata = event.get("metadata") or {}
             launch = " ".join(f"{key}={metadata[key]}" for key in ("num_warps", "num_stages") if key in metadata)
             selected = f"; configuration: {launch}" if launch else ""
-            print(f"[WanGP][Triton] Compiled {kernel_name}{details} in {duration_ms:.0f} ms{selected}.", flush=True)
+            print(f"[Zethus][Triton] Compiled {kernel_name}{details} in {duration_ms:.0f} ms{selected}.", flush=True)
 
         setattr(listener, _LOGGER_MARKER, True)
         compilation.listener = listener
@@ -149,7 +149,7 @@ def install_triton_compilation_logger() -> bool:
                         if tuning is not None:
                             tuning.start(filename[:-5])
                         else:
-                            print(f"[WanGP][Triton] Preparing {filename[:-5]} (compiling, please wait)...", flush=True)
+                            print(f"[Zethus][Triton] Preparing {filename[:-5]} (compiling, please wait)...", flush=True)
                     return group
 
             return CompilationCacheManager()

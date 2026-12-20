@@ -1,6 +1,6 @@
-"""Convert SCAIL-2 SAT checkpoints to WanGP safetensors.
+"""Convert SCAIL-2 SAT checkpoints to Zethus safetensors.
 
-The output ``mbf16`` policy keeps the layers WanGP locks to float32 in float32
+The output ``mbf16`` policy keeps the layers Zethus locks to float32 in float32
 and casts the rest to bfloat16.
 """
 
@@ -151,7 +151,7 @@ def load_deepspeed_checkpoint(path: str) -> Dict[str, torch.Tensor]:
     raise ValueError(f"Unexpected checkpoint format: {type(checkpoint)}")
 
 
-def convert_sat_to_wangp(sd: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+def convert_sat_to_zethus(sd: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
     converted = {}
     for key, value in sd.items():
         mappings = get_new_mappings(key, value)
@@ -184,13 +184,13 @@ def apply_dtype_policy(sd: Dict[str, torch.Tensor], policy: str) -> Dict[str, to
 
 def convert_scail2_checkpoint(input_path: str, output_path: str, dtype_policy: str = "mbf16") -> None:
     state_dict = load_deepspeed_checkpoint(input_path)
-    print("Converting SAT keys to WanGP format...")
-    converted = convert_sat_to_wangp(state_dict)
+    print("Converting SAT keys to Zethus format...")
+    converted = convert_sat_to_zethus(state_dict)
     del state_dict
     converted = apply_dtype_policy(converted, dtype_policy)
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     print(f"Saving to: {output_path}")
-    safetensors2.torch_write_file(converted, output_path, extra_meta={"format": f"wangp_scail2_{dtype_policy}", "converted_from": "scail2_sat_deepspeed"})
+    safetensors2.torch_write_file(converted, output_path, extra_meta={"format": f"zethus_scail2_{dtype_policy}", "converted_from": "scail2_sat_deepspeed"})
     print(f"Done. Converted {len(converted)} tensors.")
 
 

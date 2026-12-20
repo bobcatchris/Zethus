@@ -1,4 +1,4 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* One workspace picker and dialog implementation for both browser interfaces. */
 (() => {
   const icons = {
@@ -8,18 +8,18 @@
   };
   function closeTools(tools, restoreFocus = false) {
     tools.classList.remove('is-open');
-    const toggle = tools.querySelector('.wangp-workspace-toggle');
+    const toggle = tools.querySelector('.zethus-workspace-toggle');
     toggle.setAttribute('aria-expanded', 'false');
     if (restoreFocus) toggle.focus({preventScroll: true});
   }
   document.addEventListener('pointerdown', event => {
-    document.querySelectorAll('.wangp-workspace-tools.is-open').forEach(tools => {
+    document.querySelectorAll('.zethus-workspace-tools.is-open').forEach(tools => {
       if (!tools.contains(event.target)) closeTools(tools);
     });
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
-    document.querySelectorAll('.wangp-workspace-tools.is-open').forEach(tools => {
+    document.querySelectorAll('.zethus-workspace-tools.is-open').forEach(tools => {
       closeTools(tools, true); event.preventDefault();
     });
   });
@@ -35,25 +35,25 @@
     const compact = header.clientWidth < tabsWidth + tools.getBoundingClientRect().width + 4;
     tools.classList.toggle('is-compact', compact);
     tools.classList.toggle('is-open', compact && open);
-    tools.querySelector('.wangp-workspace-toggle').setAttribute('aria-expanded', String(compact && open));
+    tools.querySelector('.zethus-workspace-toggle').setAttribute('aria-expanded', String(compact && open));
   }
-  window.addEventListener('resize', () => document.querySelectorAll('.wangp-workspace-tools').forEach(tools => {closeTools(tools); layoutTools(tools);}));
+  window.addEventListener('resize', () => document.querySelectorAll('.zethus-workspace-tools').forEach(tools => {closeTools(tools); layoutTools(tools);}));
   document.addEventListener('animationstart', event => {
-    if (event.animationName === 'wangp-workspace-ready') layoutTools(event.target);
+    if (event.animationName === 'zethus-workspace-ready') layoutTools(event.target);
   });
   class WorkspacePicker {
     constructor(host, request, notice, {deepy = false, management = true, info = null} = {}) {
       this.request = request; this.notice = notice; this.info = info; this.state = null;
       this.deepy = deepy; this.management = management; this.busy = false;
-      this.node = document.createElement('div'); this.node.className = 'wangp-workspaces'; this.node.setAttribute('role', 'group'); this.node.setAttribute('aria-label', 'Workspace');
+      this.node = document.createElement('div'); this.node.className = 'zethus-workspaces'; this.node.setAttribute('role', 'group'); this.node.setAttribute('aria-label', 'Workspace');
       this.node.innerHTML = '<select aria-label="Workspace" title="Workspace"></select>' + Object.entries(icons).map(([action, path]) => `<button type="button" data-workspace-action="${action}" aria-label="${action === 'create' ? 'Add' : action === 'rename' ? 'Rename' : 'Delete'} workspace" title="${action === 'create' ? 'Add' : action === 'rename' ? 'Rename' : 'Delete'} workspace"><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg></button>`).join('');
-      if (host.matches('#wangp-gallery-tabs [role=tablist]')) {
-        this.tools = document.createElement('div'); this.tools.className = 'wangp-workspace-tools';
-        const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'wangp-workspace-toggle';
+      if (host.matches('#zethus-gallery-tabs [role=tablist]')) {
+        this.tools = document.createElement('div'); this.tools.className = 'zethus-workspace-tools';
+        const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'zethus-workspace-toggle';
         toggle.title = toggle.ariaLabel = 'Workspace & Actions';
-        toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'wangp-gallery-workspace-controls');
+        toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'zethus-gallery-workspace-controls');
         toggle.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3V7Z"/><path d="M8 12h8M8 16h8"/></svg>';
-        this.node.id = 'wangp-gallery-workspace-controls';
+        this.node.id = 'zethus-gallery-workspace-controls';
         this.tools.append(toggle, this.node);
         host.parentElement.append(this.tools);
         layoutTools(this.tools);
@@ -73,8 +73,8 @@
         const action = event.target.closest('[data-workspace-action]')?.dataset.workspaceAction;
         if (action) this.open(action);
       });
-      this.dialog = document.createElement('dialog'); this.dialog.className = 'wangp-workspace-dialog';
-      this.dialog.innerHTML = '<form><h2></h2><div class="wangp-workspace-body"><p></p><label>Workspace name<input maxlength="120" autocomplete="off" required></label><div class="wangp-workspace-error" role="alert" hidden></div><div class="wangp-workspace-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Save</button></div></div></form>';
+      this.dialog = document.createElement('dialog'); this.dialog.className = 'zethus-workspace-dialog';
+      this.dialog.innerHTML = '<form><h2></h2><div class="zethus-workspace-body"><p></p><label>Workspace name<input maxlength="120" autocomplete="off" required></label><div class="zethus-workspace-error" role="alert" hidden></div><div class="zethus-workspace-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Save</button></div></div></form>';
       document.body.append(this.dialog);
       this.dialog.querySelector('[data-cancel]').onclick = () => this.dialog.close();
       this.dialog.querySelector('form').onsubmit = async event => {
@@ -146,5 +146,5 @@
       }
     }
   }
-  window.WanGPWorkspacePicker = WorkspacePicker;
+  window.ZethusWorkspacePicker = WorkspacePicker;
 })();

@@ -102,7 +102,7 @@ def main():
     source = _inside(root, root / ".ming_image_layer_source")
     _prepare_encoder(root, source)
     # The released Layer transformer shards are FP32; upstream inference and
-    # the requested WanGP distribution use BF16 for these same tensors.
+    # the requested Zethus distribution use BF16 for these same tensors.
     _merge([(_source_files(source, "transformer"), "transformer.", True)],
            root / f"{TRANSFORMER}_bf16.safetensors", root, source_revision=REVISION)
     _move_assets(root, source)

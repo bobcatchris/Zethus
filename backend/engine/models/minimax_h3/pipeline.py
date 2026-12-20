@@ -1,4 +1,4 @@
-"""WanGP inference pipeline for MiniMax H3."""
+"""Zethus inference pipeline for MiniMax H3."""
 from shared.utils.media_control import inference_checkpoint
 
 import functools
@@ -91,7 +91,7 @@ def _resize_video(video, height, width):
     video = _as_video(video)
     if video is None or video.shape[-2:] == (height, width):
         return video
-    if video.dtype == torch.uint8:  # a uint8 control video (model_def "uint8_guides"): resized by chunks of frames from WanGP's float values
+    if video.dtype == torch.uint8:  # a uint8 control video (model_def "uint8_guides"): resized by chunks of frames from Zethus's float values
         output = torch.empty((video.shape[0], video.shape[1], height, width), dtype=torch.float32, device=video.device)
         for start in range(0, video.shape[1], 16):
             output[:, start:start + 16] = _resize_video(guide_to_float(video[:, start:start + 16]), height, width)

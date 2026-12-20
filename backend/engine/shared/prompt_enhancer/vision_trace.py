@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Always-on stage logger for the Qwen-VL prompt-enhancer path.
 
 A hard GPU/driver freeze leaves no traceback, and on Windows the console usually
@@ -11,7 +11,7 @@ last line written is the stage that actually completed before the hang.
 
 Destination defaults to ``<repo root>/vision_trace.log`` (absolute, derived from
 this file, so it does not depend on the working directory). Override with
-``WANGP_VISION_TRACE_FILE``; silence with ``WANGP_VISION_TRACE=0``."""
+``ZETHUS_VISION_TRACE_FILE``; silence with ``ZETHUS_VISION_TRACE=0``."""
 
 from __future__ import annotations
 
@@ -20,8 +20,8 @@ from datetime import datetime
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _DEFAULT_PATH = os.path.abspath(os.path.join(_HERE, "..", "..", "vision_trace.log"))
-_PATH = os.environ.get("WANGP_VISION_TRACE_FILE") or _DEFAULT_PATH
-_ENABLED = os.environ.get("WANGP_VISION_TRACE", "1") != "0"
+_PATH = os.environ.get("ZETHUS_VISION_TRACE_FILE") or _DEFAULT_PATH
+_ENABLED = os.environ.get("ZETHUS_VISION_TRACE", "1") != "0"
 
 
 def enabled() -> bool:

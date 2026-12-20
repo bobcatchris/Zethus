@@ -4,8 +4,8 @@
         "architecture": "moss_image",
         "description": "MOSS-Image Base: text-to-image with natural-language, tag and layout prompts. 50 steps with CFG.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Moss/resolve/main/moss_image_base_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Moss/resolve/main/moss_image_base_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_base_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_base_int8_convrot.safetensors"
         ]
     },
     "prompt": "A cream travel poster with a flat blue mountain illustration, a large navy title reading \"EXPLORE\" and a smaller subtitle reading \"Find your next trail\". Balanced typography, clean generous margins, fine paper texture.",

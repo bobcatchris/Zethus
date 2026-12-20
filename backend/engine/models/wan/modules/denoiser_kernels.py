@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Optional Wan DiT denoiser fusions (adjacent-pair RoPE, LayerNorm + per-frame AdaLN modulation). Every gate failure
 returns a falsy value and the caller runs the original PyTorch code. First use on a GPU is checked once against the
 PyTorch paths the kernels replace. WGP_WAN_DIT_KERNELS=0 opts out without touching code."""

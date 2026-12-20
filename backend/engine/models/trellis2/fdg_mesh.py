@@ -3,7 +3,7 @@
 # with the CUDA hash map replaced by a sorted-key search. fill_holes and unify_orientations follow the algorithms of CuMesh
 # (github.com/JeffreyXiang/CuMesh, src/clean_up.cu, MIT License): small boundary loops are closed by a fan around the mean of their
 # edge midpoints, and faces are flipped to agree with their neighbors across manifold edges.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 from scipy.sparse import coo_matrix

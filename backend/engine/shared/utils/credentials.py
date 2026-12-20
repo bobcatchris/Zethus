@@ -1,9 +1,9 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Secrets in the OS credential manager (Windows Credential Manager, macOS Keychain, GNOME Keyring through the keyring package), beside the
 notification destinations: wgp_config.json keeps only a credential id."""
 from shared.notifications.secure_store import SecureStorageError, _keyring, availability_error
 
-SERVICE_NAME = "WanGP Credentials"
+SERVICE_NAME = "Zethus Credentials"
 
 __all__ = ["SecureStorageError", "availability_error", "delete_secret", "load_secret", "save_secret"]
 

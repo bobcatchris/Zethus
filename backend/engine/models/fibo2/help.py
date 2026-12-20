@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 INFOS = """## Fibo 2.0 Dev
 
 Generate images from text, edit one image, combine up to four ordered references, or replace a masked region.
@@ -28,7 +28,7 @@ State the change and what to preserve: `Change the jacket to red leather; retain
 For several references: `Put the person from <image_1> in the dress from <image_2>.`
 
 ### Structured Captions and Written Text
-The structured enhancer produces Fibo JSON with scene fields and an optional `text_render` list. Each text entry's `text` is the exact visible string; WanGP also renders these strings into conditioning images. Example:
+The structured enhancer produces Fibo JSON with scene fields and an optional `text_render` list. Each text entry's `text` is the exact visible string; Zethus also renders these strings into conditioning images. Example:
 `{"short_description":"A cream travel poster with blue mountains","text_render":[{"text":"EXPLORE"}]}`
 
 An edit may combine a desired-result caption with an instruction:
@@ -70,7 +70,7 @@ For a mask, describe the replacement in its surrounding context.
 An edit can combine a desired-result caption with an instruction:
 `{"structured_caption":{"short_description":"A cat wearing a blue bow tie and a tag reading MILO","text_render":[{"text":"MILO"}]},"edit_instruction":"Add a blue bow tie and the tag to the cat in <image_1>; preserve the cat and background."}`
 
-The structured editing enhancer can prepare this JSON. Each `text_render` entry's `text` is the exact visible string; WanGP also renders it into a conditioning image. Quote exact lettering in plain-language instructions too.
+The structured editing enhancer can prepare this JSON. Each `text_render` entry's `text` is the exact visible string; Zethus also renders it into a conditioning image. Quote exact lettering in plain-language instructions too.
 
 Use valid JSON and escape double quotes inside strings. Whole lines beginning with # are ignored; inline # and hexadecimal colors are preserved. Structured prompts describe semantic composition, not a pixel-coordinate canvas. Enhancement is optional.
 """

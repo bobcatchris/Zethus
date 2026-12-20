@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Restart-capable, range-based transfers backed by original files and one upload partial."""
 
 import base64
@@ -51,13 +51,13 @@ class ResumableTransfers(_MediaTransferStore):
         token = self._seal("download", path=str(path), version=version, gallery=bool(gallery))
         result = {"status": "done", "token": token, "path": self.policy.virtualize_path(path), "filename": path.name,
                   "size_bytes": version[0], "mime_type": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
-                  "expires_in_seconds": TTL_SECONDS, "resource_uri": f"wangp://files/{token}/0/{min(version[0], CHUNK_BYTES)}",
+                  "expires_in_seconds": TTL_SECONDS, "resource_uri": f"zethus://files/{token}/0/{min(version[0], CHUNK_BYTES)}",
                   "resource_chunk_bytes": CHUNK_BYTES, "resumable": True,
-                  "continuation": "Read wangp://files/<token>/<offset>/<length>; offsets count decoded bytes and length is at most 8388608. Keep token and offset across reconnects."}
+                  "continuation": "Read zethus://files/<token>/<offset>/<length>; offsets count decoded bytes and length is at most 8388608. Keep token and offset across reconnects."}
         if digest:
             result["sha256"] = digest
         if self.http:
-            result.update(download_url=f"/wangp_api/files/download/{token}", method="GET", range_header="Range: bytes=<offset>-<last-byte>")
+            result.update(download_url=f"/zethus_api/files/download/{token}", method="GET", range_header="Range: bytes=<offset>-<last-byte>")
         return result
 
     def create_download(self, media_id):
@@ -106,7 +106,7 @@ class ResumableTransfers(_MediaTransferStore):
                   "next": "Use upload_chunk(token, offset, data_base64), get_upload(token) after reconnects, then finish_upload(token). HTTP PUT also accepts Upload-Offset; complete uploads finalize automatically."}
         if self.http:
             route = "gallery" if gallery else "files"
-            result.update(upload_url=f"/wangp_api/{route}/upload/{token}", method="PUT")
+            result.update(upload_url=f"/zethus_api/{route}/upload/{token}", method="PUT")
         return result
 
     def _upload_paths(self, token):

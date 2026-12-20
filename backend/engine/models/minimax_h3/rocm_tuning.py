@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """AMD RDNA3 (ROCm, gfx11) fast paths for exactly two MiniMax H3 profiles: `minimax_h3_fl2va_eros_nvfp4` and `minimax_h3_fl2va_veda`.
 
 Nothing here changes what is computed; each path computes the same tensors with fewer launches, fewer redundant passes over the weights
@@ -267,7 +267,7 @@ def _grouped_operands(modules, x):
     from shared.qtypes.int8_convrot import Int8ConvRotWeightTensor, _rotate_activation
     if x.dtype is not torch.bfloat16 or x.dim() != 3 or not x.is_cuda or not x.is_contiguous() or len(modules) != x.shape[0] or x.shape[1] <= 2:
         return _declined(f"predictor input {x.dtype} {tuple(x.shape)} for {len(modules)} heads")
-    if any(m.bias is not None or getattr(m, "_wangp_linear_fusion", None) or getattr(m, "_wangp_prequantized_input", None)
+    if any(m.bias is not None or getattr(m, "_zethus_linear_fusion", None) or getattr(m, "_zethus_prequantized_input", None)
            or (getattr(m, "_mm_lora_old_forward", None) and getattr(m, "_mm_lora_data", None) != {}) for m in modules):
         return _declined("predictor module with a bias / LoRA / fusion hook")
     weights = [m.weight for m in modules]

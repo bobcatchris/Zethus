@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import ast
 import functools
 import os
@@ -868,9 +868,9 @@ _ROW_LOOP_TUNER = LaunchTuner("gguf_row_loop", 1, "GGUF")
 
 def _typed_mmq(module, target_dtype):
     """Whether the package's MMQ writes target_dtype itself (GGUF 1.0.28+: BF16, no FP32 product nor conversion pass)."""
-    typed = getattr(module, "_wangp_typed_mmq", None)
+    typed = getattr(module, "_zethus_typed_mmq", None)
     if typed is None:
-        typed = module._wangp_typed_mmq = callable(getattr(module, "has_typed_mmq", None)) and bool(module.has_typed_mmq())
+        typed = module._zethus_typed_mmq = callable(getattr(module, "has_typed_mmq", None)) and bool(module.has_typed_mmq())
     return typed and target_dtype == torch.bfloat16
 
 
@@ -1858,7 +1858,7 @@ class GGUFFirstRowsLinear(torch.nn.Module):
         return self._cached_weight.linear(input)
 
 
-@torch.library.custom_op("wangp_gguf::linear_fused", mutates_args=())
+@torch.library.custom_op("zethus_gguf::linear_fused", mutates_args=())
 def linear_fused(x: torch.Tensor, raw: torch.Tensor, qtype: str, shape: List[int], bias: Optional[torch.Tensor], dtype: torch.dtype, silu_mul: bool) -> torch.Tensor:
     return _gguf_cuda_module().linear(raw, qtype, shape, x, bias, dtype, fused_output=True, silu_mul=silu_mul)
 

@@ -16,7 +16,7 @@
 # Modified from diffusers==0.29.2
 #
 # ==============================================================================
-# Modified for WanGP.
+# Modified for Zethus.
 
 from dataclasses import dataclass
 from typing import Optional, Tuple, Union

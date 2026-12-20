@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Exact streamed decoding and encoding of the LTX video VAE: the frames are processed chunk after chunk, each temporal convolution keeping
 the last two frames of its input, so that every output frame is the one computed on the whole video, without temporal tiles whose overlaps
 would be computed twice and blended. A chunk only holds a few frames per stage; the state carried between chunks is two frames per

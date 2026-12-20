@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import socket
@@ -10,7 +10,7 @@ from typing import Any, Callable, Sequence
 def build_tool_proxy(tools: Sequence[dict[str, Any]], call_tool: Callable[[str, dict[str, Any]], dict[str, Any]]):
     from mcp.server.fastmcp import FastMCP
 
-    server = FastMCP("WanGP Deepy Prime")
+    server = FastMCP("Zethus Deepy Prime")
     for definition in tools:
         function = dict(definition.get("function", {}) or {})
         name = str(function.get("name", "") or "").strip()
@@ -57,7 +57,7 @@ class MCPHttpBridge:
         port = int(sock.getsockname()[1])
         self._socket = sock
         self._server = uvicorn.Server(uvicorn.Config(app, log_level="warning", lifespan="on"))
-        self._thread = threading.Thread(target=lambda: self._server.run(sockets=[sock]), name="wangp-opencode-mcp", daemon=True)
+        self._thread = threading.Thread(target=lambda: self._server.run(sockets=[sock]), name="zethus-opencode-mcp", daemon=True)
         self._thread.start()
         self.url = f"http://127.0.0.1:{port}/mcp"
         return self.url

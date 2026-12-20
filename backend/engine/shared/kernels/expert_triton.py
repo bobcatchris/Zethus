@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """Selected resident experts of routed SwiGLU banks, addressed individually through a pointer table (one row per expert: gate/up
 weights, down weights, gate/up scales, down scales), for the FP8 block and INT4 group formats.
 

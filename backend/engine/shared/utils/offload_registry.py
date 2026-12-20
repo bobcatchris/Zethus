@@ -1,9 +1,9 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Registry of mmgp offload objects owned by WanGP extensions (postprocessing
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Registry of mmgp offload objects owned by Zethus extensions (postprocessing
 upsamplers, voice converters, ...).
 
 Every extension that creates its own ``offload.profile(...)`` object should
-register it here so WanGP can track extension VRAM/RAM usage and release it
+register it here so Zethus can track extension VRAM/RAM usage and release it
 centrally (for instance from the toolbar "Unload Models" tool).
 """
 

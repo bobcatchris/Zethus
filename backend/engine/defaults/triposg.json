@@ -4,8 +4,8 @@
         "architecture": "triposg",
         "description": "TripoSG (VAST) turns one picture of an object into a detailed 3D mesh (GLB, geometry only).",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/triposg_fp16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/triposg_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/triposg_fp16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/triposg_int8_convrot.safetensors"
         ]
     },
     "prompt": "red toy robot",

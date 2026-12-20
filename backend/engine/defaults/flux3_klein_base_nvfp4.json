@@ -4,7 +4,7 @@
         "architecture": "flux3_klein_base",
         "description": "FLUX 3 Image Klein 5.6B: text-to-image and editing with up to 10 ordered references. Base checkpoint, 50 steps with CFG.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Flux3/resolve/main/flux3_image_klein_nvfp4.safetensors"
+            "https://huggingface.co/the mmgp author/Flux3/resolve/main/flux3_image_klein_nvfp4.safetensors"
         ]
     },
     "prompt": "A red bicycle with a wicker basket leans against a white brick wall, side view, soft afternoon sunlight casting long shadows, detailed photographic textures.",

@@ -5,12 +5,12 @@
         "description": "TRELLIS.2 (Microsoft, 4B) turns one image of an object into a textured 3D asset: a GLB mesh with PBR materials (base color, metallic, roughness), generated as a sparse voxel structure, a shape and its materials.",
         "group": "trellis2",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/trellis2_shape_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/trellis2_shape_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/trellis2_shape_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/trellis2_shape_int8_convrot.safetensors"
         ],
         "URLs2": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/trellis2_texture_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/trellis2_texture_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/trellis2_texture_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/trellis2_texture_int8_convrot.safetensors"
         ]
     },
     "prompt": "Bronze lion statue",

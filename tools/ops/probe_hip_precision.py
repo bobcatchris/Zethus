@@ -67,12 +67,12 @@ def decisions(hip, capability, env_bits=False):
     scale = torch.ones(1, dtype=torch.bfloat16)
     out = torch.zeros(4, 16, dtype=torch.bfloat16)
     recorder = Recorder()
-    saved_kernel, saved_env = fp8._w8a16_kernel, fp8.os.environ.get("WAN2GP_FP8_TRITON_DECODE")
+    saved_kernel, saved_env = fp8._w8a16_kernel, fp8.os.environ.get("ZETHUS_FP8_TRITON_DECODE")
     try:
         if env_bits:
-            fp8.os.environ["WAN2GP_FP8_TRITON_DECODE"] = "bits"
+            fp8.os.environ["ZETHUS_FP8_TRITON_DECODE"] = "bits"
         else:
-            fp8.os.environ.pop("WAN2GP_FP8_TRITON_DECODE", None)
+            fp8.os.environ.pop("ZETHUS_FP8_TRITON_DECODE", None)
         fp8._w8a16_kernel = recorder
         with Pinned(hip, capability):
             decode = fp8._decode_mode(weight)
@@ -81,9 +81,9 @@ def decisions(hip, capability, env_bits=False):
     finally:
         fp8._w8a16_kernel = saved_kernel
         if saved_env is None:
-            fp8.os.environ.pop("WAN2GP_FP8_TRITON_DECODE", None)
+            fp8.os.environ.pop("ZETHUS_FP8_TRITON_DECODE", None)
         else:
-            fp8.os.environ["WAN2GP_FP8_TRITON_DECODE"] = saved_env
+            fp8.os.environ["ZETHUS_FP8_TRITON_DECODE"] = saved_env
 
 
 BYTES_E4M3 = fp8._DECODE[torch.float8_e4m3fn]
@@ -113,7 +113,7 @@ for cap in ((8, 9), (12, 0)):
     pre, ieee, decode, kw = decisions(False, cap)
     check(f"{cap}: tf32 allowed and native float8 conversion (unchanged)", not ieee and decode == NATIVE, f"{ieee} {decode}")
 pre, ieee, decode, kw = decisions(False, (12, 0), env_bits=True)
-check("(12, 0) with WAN2GP_FP8_TRITON_DECODE=bits still reads bytes (unchanged)", decode == BYTES_E4M3, str(decode))
+check("(12, 0) with ZETHUS_FP8_TRITON_DECODE=bits still reads bytes (unchanged)", decode == BYTES_E4M3, str(decode))
 pre, ieee, decode, kw = decisions(True, (11, 0), env_bits=True)
 check("gfx1100 with the override set reads bytes too", decode == BYTES_E4M3, str(decode))
 

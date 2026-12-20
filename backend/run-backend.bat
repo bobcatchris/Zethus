@@ -38,7 +38,7 @@ if exist "%WG_ROCM_BASE%_rocm_sdk_devel\bin" (
 REM Z-340 (AGENTS.md rule 2): every scratch and compile cache on S:, never C:. This launcher sets
 REM CC/CXX to clang-cl, so a Studio started from it compiles Triton kernels and writes temp files -
 REM without these, they land in the user's profile on C:. tools/ops/start_backend.ps1 has pinned the
-REM same seven since Z-052 (an eighth, WAN2GP_FP8_TRITON_CACHE, since Z-420); this file is the launcher the owner actually runs, and ci_check stage 4
+REM same seven since Z-052 (an eighth, ZETHUS_FP8_TRITON_CACHE, since Z-420); this file is the launcher the owner actually runs, and ci_check stage 4
 REM now holds both to it.
 set "ZETHUS_TEMP=%~dp0..\Temp"
 if not exist "%ZETHUS_TEMP%" mkdir "%ZETHUS_TEMP%"
@@ -51,7 +51,7 @@ set "MIOPEN_USER_DB_PATH=%ZETHUS_TEMP%\miopen-db"
 set "MIOPEN_CUSTOM_CACHE_DIR=%ZETHUS_TEMP%\miopen-cache"
 REM Z-420: the FP8 kernel (backend/engine/shared/kernels/fp8_w8a16_triton.py) keeps its autotune result in its own JSON file, which defaults to
 REM %USERPROFILE%\.triton\autotune\ (the user's profile folder, on the system drive). Whether that file exists decides whether the Z-405 fallback runs, so it is pinned too.
-set "WAN2GP_FP8_TRITON_CACHE=%ZETHUS_TEMP%\triton-autotune\fp8_w8a16_cache.json"
+set "ZETHUS_FP8_TRITON_CACHE=%ZETHUS_TEMP%\triton-autotune\fp8_w8a16_cache.json"
 if not exist "%TRITON_CACHE_DIR%" mkdir "%TRITON_CACHE_DIR%"
 if not exist "%TORCHINDUCTOR_CACHE_DIR%" mkdir "%TORCHINDUCTOR_CACHE_DIR%"
 if not exist "%MIOPEN_USER_DB_PATH%" mkdir "%MIOPEN_USER_DB_PATH%"

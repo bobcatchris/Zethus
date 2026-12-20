@@ -1,7 +1,7 @@
 # Latent-to-RGB preview fit on 1,000 E:/ML/images JPEGs (800 train, 200 validation).
 # Fit against the released Ming VAE mode latents after scaling by 8.0064.
 # Reproduce with: python -m models.ming_image.regress_preview --images E:/ML/images \
-#   --checkpoints D:/ml/wangp/ckpts --output _temp_codex/ming_opt/rgb_preview_1000.json
+#   --checkpoints D:/ml/zethus/ckpts --output _temp_codex/ming_opt/rgb_preview_1000.json
 # See specs/MING_IMAGE_OPTIMIZATION.md for validation metrics.
 RGB_FACTORS = [
     [0.02716483, 0.08257899, 0.19002339],

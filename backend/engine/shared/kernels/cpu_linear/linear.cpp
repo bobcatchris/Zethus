@@ -1,4 +1,4 @@
-// Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 // CPU products of quantized linear weights read in place (their mmap or pinned storage): y_i[rows, n_i] = x[rows, k] . W_i[n_i, k]^T for the
 // weights of a call, which share their input: the linears of the blocks that MMGP leaves on the CPU (cpuCompute).
 // - GGUF Q4_K, Q5_K, Q6_K, Q8_0, IQ2_S, IQ3_S: ggml's dot products (ggml_x86_port.c, MIT) against activations quantized as ggml does;

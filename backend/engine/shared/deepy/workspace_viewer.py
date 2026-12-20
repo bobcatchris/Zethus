@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Paged native workspace management, independent of Gradio component state."""
 import hashlib
 import json
@@ -195,7 +195,7 @@ class WorkspaceViewer:
                                 archive.write(member, member_name)
                             companions = [part for part in bundle if part != Path(path).suffix]
                             if companions:
-                                ledger_name = basename + '.wangp-files.json'
+                                ledger_name = basename + '.zethus-files.json'
                                 names.add(ledger_name.casefold())
                                 archive.writestr(ledger_name, json.dumps(companions))
                 return json.loads(register_download(name if name.lower().endswith('.zip') else name + '.zip', 'application/zip', lambda: stream_writer(write_zip)))
@@ -230,7 +230,7 @@ class WorkspaceViewer:
                         companions = [member for member in bundle_files(path).values() if member != main]
                         for member in [*companions, main]:
                             member.unlink(missing_ok=True)
-                        Path(path + '.wangp-files.json').unlink(missing_ok=True)
+                        Path(path + '.zethus-files.json').unlink(missing_ok=True)
                         removed.add(os.path.normcase(path))
                     except OSError as exc:
                         failures.append(f'{Path(path).name}: {exc.strerror}')

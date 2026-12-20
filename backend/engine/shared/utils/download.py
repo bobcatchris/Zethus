@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import inspect
 import os, shutil, sys, time
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -47,7 +47,7 @@ def _offline():
 
 def _ensure_online(name, url):
     if _offline():
-        raise DownloadError(f"{name} is missing and WanGP runs offline (--offline): copy it into a checkpoints folder, or run once without --offline to download it\nDownload URL: {url}")
+        raise DownloadError(f"{name} is missing and Zethus runs offline (--offline): copy it into a checkpoints folder, or run once without --offline to download it\nDownload URL: {url}")
 
 
 def _hf_download(*, gen=None, show_filename=True, file_index=1, file_count=1, **kwargs):

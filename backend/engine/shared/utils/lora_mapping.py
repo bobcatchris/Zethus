@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Shared adapter format helpers for LoRA and linear LoKr checkpoints.
 
 ``convert_lora_keys`` changes names only by default. Linear model loaders can
@@ -74,9 +74,9 @@ def compose_linear_lokr_factors(state_dict):
     return state_dict
 
 
-def convert_lora_keys(state_dict, module_names, target="wangp", fused_split_map=None, split_linear_modules_map=None, *, compose_lokr=False):
+def convert_lora_keys(state_dict, module_names, target="zethus", fused_split_map=None, split_linear_modules_map=None, *, compose_lokr=False):
     """Normalize adapter names, optionally composing linear LoKr factors for loading."""
-    if target not in ("wangp", "diffusers", "kohya"):
+    if target not in ("zethus", "diffusers", "kohya"):
         raise ValueError(f"Unknown LoRA naming format: {target}")
     if compose_lokr:
         state_dict = compose_linear_lokr_factors(state_dict)
@@ -130,7 +130,7 @@ def convert_lora_keys(state_dict, module_names, target="wangp", fused_split_map=
             destination = "lora_unet_" + module.replace(".", "_") + suffix
         else:
             suffix = suffix.replace(".lora_down.", ".lora_A.").replace(".lora_up.", ".lora_B.")
-            destination = ("diffusion_model." if target == "wangp" else "transformer.") + module + suffix
+            destination = ("diffusion_model." if target == "zethus" else "transformer.") + module + suffix
         if destination in result:
             raise ValueError(f"LoRA keys collide at {destination}")
         result[destination] = value

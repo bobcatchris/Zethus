@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Persistent agent contexts over the shared workspace and queue contracts."""
 import inspect
 import re
@@ -14,7 +14,7 @@ from shared.utils.workspace_storage import OUTPUT_KEYS, background_workspace, ex
 from shared.utils.workspaces import WorkspaceStore, capture_gallery, load_gallery
 
 VISIBILITY_KEY, VISIBILITY_MODES = 'mcp_workspace_visibility', ('own', 'own_and_user', 'all')
-SCOPED_TOOLS = {'wangp_generate', 'wangp_validate', 'wangp_postprocess', 'wangp_toolbox', 'wangp_list_gallery', 'wangp_io', 'wangp_session', 'wangp_plugins'}
+SCOPED_TOOLS = {'zethus_generate', 'zethus_validate', 'zethus_postprocess', 'zethus_toolbox', 'zethus_list_gallery', 'zethus_io', 'zethus_session', 'zethus_plugins'}
 
 
 class StandaloneWorkspaceHost:
@@ -29,7 +29,7 @@ class StandaloneWorkspaceHost:
 
     def require_idle(self):
         if self._session._active_job is not None and not self._session._active_job.done:
-            raise ValueError('This action records media in the agent workspace, which waits for the running job of this agent_context. Retry after it finishes (wangp_session wait_jobs); inspection, gallery reads and IO are not blocked.')
+            raise ValueError('This action records media in the agent workspace, which waits for the running job of this agent_context. Retry after it finishes (zethus_session wait_jobs); inspection, gallery reads and IO are not blocked.')
 
     background_agents = False  # each context has its own gallery, which no user views
 
@@ -96,7 +96,7 @@ class AgentWorkspaces:
         return mode == 'all' or mode == 'own_and_user' and not workspace.get('mcp_agent_id') and not workspace.get('deepy_session_id')
 
     def viewed_workspace(self, record):
-        """The workspace shown in WanGP when this agent may see it: selected_only reads the user's selection there."""
+        """The workspace shown in Zethus when this agent may see it: selected_only reads the user's selection there."""
         workspace = self.store.get(self.host.workspace_id)
         return workspace if self.visible(workspace, record) else None
 
@@ -133,7 +133,7 @@ class AgentWorkspaces:
                 if connection is not None:
                     self.connections[connection] = identity
             if not isinstance(identity, str) or re.fullmatch(r'[0-9a-f]{32}', identity) is None:
-                raise ValueError('Invalid agent_context. Use wangp_workspace to create or resume a context.')
+                raise ValueError('Invalid agent_context. Use zethus_workspace to create or resume a context.')
             path = self.records_root / (identity + '.json')
             if not path.is_file():
                 raise ValueError('Unknown agent_context. Query workspaces or create a new context.')
@@ -145,14 +145,14 @@ class AgentWorkspaces:
         workspace = self.store.get(record['workspace_id'])
         result = {'agent_context': record['id'], 'workspace_id': workspace['id'], 'name': workspace['name'], 'storage_mode': workspace.get('storage_mode', 'shared'),
                   'next': "Pass agent_context on later calls to resume this context or to run several agents over one connection. Media you create goes to this workspace without changing the user's view; to work in another workspace the user names, attach to it and use that agent_context."}
-        result['folders'] = {f'@{alias}': str(root) for alias, root in self.runtime(record)[2]._wangp_file_policy.mounts}
+        result['folders'] = {f'@{alias}': str(root) for alias, root in self.runtime(record)[2]._zethus_file_policy.mounts}
         if record is self.shared:
-            result['assignment'] = ('shared: every agent calling without agent_context uses this context, bound to the workspace shown in WanGP when the first agent connected. '
+            result['assignment'] = ('shared: every agent calling without agent_context uses this context, bound to the workspace shown in Zethus when the first agent connected. '
                                     'Use action=create for a workspace of your own, or attach to the one the user names.')
         return result
 
     def runtime(self, record):
-        from shared.api import WanGPSession
+        from shared.api import ZethusSession
         from shared.deepy.engine import AssistantSessionState
         from shared.deepy.filesystem import build_file_access_policy
         from shared.deepy.prime_filesystem import build_prime_policy
@@ -166,11 +166,11 @@ class AgentWorkspaces:
             if cached is not None and self.versions[identity] == version:
                 return cached
             if cached is not None:
-                cached[2]._wangp_pages.close()
+                cached[2]._zethus_pages.close()
             base = self.base_session
             if base._output_dir is not None:
                 raise ValueError('Explicit --output-dir cannot be combined with an agent workspace. Restart without the override.')
-            session = WanGPSession(root=base._root, config_path=base._config_path, cli_args=base._cli_args, webui_state=base._state if self.host else None, webui_append=bool(self.host), console_output=False, console_isatty=False)
+            session = ZethusSession(root=base._root, config_path=base._config_path, cli_args=base._cli_args, webui_state=base._state if self.host else None, webui_append=bool(self.host), console_output=False, console_isatty=False)
             session._workspace_id, session._agent_context = workspace_id, identity
             host = self.host or StandaloneWorkspaceHost(session, self.store, self.config)
             if self.host:
@@ -189,8 +189,8 @@ class AgentWorkspaces:
             if cached is not None:
                 # A storage conversion changes IO scopes, but completed jobs
                 # remain queryable through their original operation records.
-                inner._wangp_jobs._jobs = cached[2]._wangp_jobs._jobs
-                inner._wangp_jobs._owner = cached[2]._wangp_jobs._owner
+                inner._zethus_jobs._jobs = cached[2]._zethus_jobs._jobs
+                inner._zethus_jobs._owner = cached[2]._zethus_jobs._owner
             cached = (session, host, inner)
             self.contexts[identity] = cached
             self.versions[identity] = version
@@ -198,7 +198,7 @@ class AgentWorkspaces:
 
     @staticmethod
     def visible_action(name, arguments):
-        if name != 'wangp_toolbox' or arguments.get('action') is None or arguments.get('arguments') is None:
+        if name != 'zethus_toolbox' or arguments.get('action') is None or arguments.get('arguments') is None:
             return False
         action = arguments['action']
         if action in ('media_settings', 'inspect_media', 'inspect_video', 'view_media'):
@@ -208,10 +208,10 @@ class AgentWorkspaces:
     def invoke(self, name, arguments, record):
         session, host, inner = self.runtime(record)
         workspace_id, call = record['workspace_id'], inner._tool_manager.get_tool(name).fn
-        if name == 'wangp_toolbox' and arguments.get('wait') is False and self.visible_action(name, arguments):
+        if name == 'zethus_toolbox' and arguments.get('wait') is False and self.visible_action(name, arguments):
             # The job thread records its media under the same workspace scope as a waited call.
-            job = inner._wangp_jobs.start_tool(arguments['action'], lambda: self.invoke(name, {**arguments, 'wait': True}, record))
-            return inner._tool_manager.get_tool('wangp_session').fn(action='get_job', arguments={'job_id': job.job_id})
+            job = inner._zethus_jobs.start_tool(arguments['action'], lambda: self.invoke(name, {**arguments, 'wait': True}, record))
+            return inner._tool_manager.get_tool('zethus_session').fn(action='get_job', arguments={'job_id': job.job_id})
         if not self.visible_action(name, arguments):
             with execution_workspace(host, workspace_id):
                 return call(**arguments)
@@ -230,9 +230,9 @@ class AgentWorkspaces:
         # the grant, scope, expiry and exact file through its normal API.
         identity = token.partition('.')[2]
         if not identity:
-            return self.server._wangp_file_store
+            return self.server._zethus_file_store
         context = self.resolve(identity)
-        return self.runtime(context)[2]._wangp_file_store
+        return self.runtime(context)[2]._zethus_file_store
 
     def install(self):
         from .server import _in_thread
@@ -254,14 +254,14 @@ class AgentWorkspaces:
                 proxy.__name__ = name
                 return proxy
             self.server._tool_manager.remove_tool(name)
-            self.server.add_tool(make_proxy(name, tool), name=name, description=tool.description + ' Optional agent_context resumes an assigned workspace; obtain it with wangp_workspace. Shared-user workspace and queue permissions apply.')
+            self.server.add_tool(make_proxy(name, tool), name=name, description=tool.description + ' Optional agent_context resumes an assigned workspace; obtain it with zethus_workspace. Shared-user workspace and queue permissions apply.')
             proxy_tool = self.server._tool_manager.get_tool(name)
-            proxy_tool.parameters = {**tool.parameters, 'properties': {**tool.parameters['properties'], 'agent_context': {'type': 'string', 'description': 'Context returned by wangp_workspace; reuse after reconnecting or for separate logical agents.'}}}
+            proxy_tool.parameters = {**tool.parameters, 'properties': {**tool.parameters['properties'], 'agent_context': {'type': 'string', 'description': 'Context returned by zethus_workspace; reuse after reconnecting or for separate logical agents.'}}}
             proxy_tool.fn_metadata.arg_model.model_config['extra'] = 'forbid'
             proxy_tool.fn_metadata.arg_model.model_rebuild(force=True)
 
         @self.server.tool()
-        def wangp_workspace(action: Literal['current', 'list', 'create', 'attach'] = 'current', name: str = 'MCP Agent', workspace_id: str | None = None, agent_context: str | None = None, query: str = '', limit: int = 50, offset: int = 0, storage_mode: Literal['shared', 'dedicated'] | None = None) -> dict[str, Any]:
+        def zethus_workspace(action: Literal['current', 'list', 'create', 'attach'] = 'current', name: str = 'MCP Agent', workspace_id: str | None = None, agent_context: str | None = None, query: str = '', limit: int = 50, offset: int = 0, storage_mode: Literal['shared', 'dedicated'] | None = None) -> dict[str, Any]:
             """Agent workspaces: current returns/resumes your assignment; list queries the workspaces you may use (your own, and the user's unless the user restricted it); create starts an independent context (storage_mode: dedicated keeps its media in its own folder, shared in the common output folders; the configured default otherwise); attach creates a context for an existing workspace_id. Pass the returned agent_context on media, IO, job and session calls, especially after reconnecting or when multiplexing agents. Current shared-user permissions permit discovery/attachment; per-user visibility and cancellation rights are not implemented."""
             if action == 'list':
                 if not 1 <= limit <= 200 or offset < 0:
@@ -287,7 +287,7 @@ class AgentWorkspaces:
             else:
                 raise ValueError('action must be current, list, create or attach.')
             return router.describe(record)
-        self.server._wangp_agents = self
+        self.server._zethus_agents = self
         if self.automatic:
             self.server.settings.stateless_http = False
         return self.server

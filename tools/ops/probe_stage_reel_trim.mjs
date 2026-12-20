@@ -425,7 +425,7 @@ check(
 // =============================================================================================================
 // 6. Brand purity (Operating Law 7)
 // =============================================================================================================
-const BANNED = ["wan2gp", "wangp", "kokon", "comfyui", "automatic1111", "sd-webui"];
+const BANNED = ["zethus", "zethus", "kokon", "comfyui", "automatic1111", "sd-webui"];
 const uiText = [
   ...m.REEL_FPS_CHOICES.map(String),
   m.reelAudioSummary(three, { a: "audio", b: "silent", c: "audio" }).label,

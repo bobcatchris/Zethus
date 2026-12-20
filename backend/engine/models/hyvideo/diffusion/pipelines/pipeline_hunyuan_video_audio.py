@@ -16,7 +16,7 @@
 # Modified from diffusers==0.29.2
 #
 # ==============================================================================
-# Modifications Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.phase_progress import text_encoding_prompts
 import inspect
 from typing import Any, Callable, Dict, List, Optional, Union, Tuple

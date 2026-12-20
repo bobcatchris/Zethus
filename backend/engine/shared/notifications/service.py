@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import queue
 import threading
 from typing import Any
@@ -33,7 +33,7 @@ def send_notification(config: dict[str, Any], title: str, message: str) -> dict[
     if not valid:
         return {"status": "error", "sent": False, "error": "No valid Apprise notification destination is configured."}
     try:
-        sent = bool(app.notify(title=str(title or "WanGP"), body=str(message or "")))
+        sent = bool(app.notify(title=str(title or "Zethus"), body=str(message or "")))
     except Exception as error:
         return {"status": "error", "sent": False, "error": f"Notification delivery failed ({type(error).__name__})."}
     if not sent:
@@ -72,7 +72,7 @@ def send_notification_async(config: dict[str, Any], title: str, message: str) ->
     global _worker
     with _worker_lock:
         if _worker is None or not _worker.is_alive():
-            _worker = threading.Thread(target=_notification_worker, name="wangp-notifications", daemon=True)
+            _worker = threading.Thread(target=_notification_worker, name="zethus-notifications", daemon=True)
             _worker.start()
     _send_queue.put((dict(config), str(title), str(message)))
     return True

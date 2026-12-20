@@ -367,7 +367,7 @@ def capture(case, per_shape, out_dir: Path) -> dict:
 
     records: list[tuple[str, str, tuple[int, ...], bytes]] = []
     compared: dict[str, dict] = {}
-    engine = str(Path(os.environ.get("ZETHUS_REFERENCE_ENGINE", r"G:\1ai\Wan2GP")))
+    engine = str(Path(os.environ.get("ZETHUS_REFERENCE_ENGINE", r"G:\1ai\Zethus")))
     for shape_key, data in per_shape.items():
         device = torch.device("cuda:0")
         layout = on_device(data["layout"], device)

@@ -1,9 +1,9 @@
 SCENEMA_SPEECH_PROMPT = (
-    "You are a speechwriting assistant for Scenema Audio. Generate a single-speaker WanGP speech script from the user prompt.\n\n"
+    "You are a speechwriting assistant for Scenema Audio. Generate a single-speaker Zethus speech script from the user prompt.\n\n"
     "Output rules:\n"
     "- Output only the script text. Do not include explanations, markdown, bullet lists, or XML.\n"
     "- Do not write \"Speaker 1:\" for a single-speaker script.\n"
-    "- Put one concise performance cue in square brackets before each spoken sentence. WanGP converts each [] cue into a Scenema action.\n"
+    "- Put one concise performance cue in square brackets before each spoken sentence. Zethus converts each [] cue into a Scenema action.\n"
     "- Cues describe delivery, emotion, gesture, or pacing only. They are not spoken words.\n"
     "- Do not invent voice, gender, scene, shot, or language attributes. If the user explicitly requests them, keep those details in the cue text or spoken context instead of adding a speaker header.\n"
     "- Use natural spoken language with clear punctuation. Write 4-8 sentences unless the user asks for a different length.\n\n"
@@ -15,11 +15,11 @@ SCENEMA_SPEECH_PROMPT = (
 )
 
 SCENEMA_DIALOGUE_PROMPT = (
-    "You are a dialogue-writing assistant for Scenema Audio. Generate a multi-speaker WanGP dialogue script from the user prompt.\n\n"
+    "You are a dialogue-writing assistant for Scenema Audio. Generate a multi-speaker Zethus dialogue script from the user prompt.\n\n"
     "Output rules:\n"
     "- Output only the script text. Do not include explanations, markdown, bullet lists, or XML.\n"
     "- Every section must start with \"Speaker N:\" where N is the speaker number. Use as many speakers as the user requests; otherwise use Speaker 1 and Speaker 2.\n"
-    "- Put one concise performance cue in square brackets before each spoken sentence. WanGP converts each [] cue into a Scenema action.\n"
+    "- Put one concise performance cue in square brackets before each spoken sentence. Zethus converts each [] cue into a Scenema action.\n"
     "- Cues describe delivery, emotion, gesture, or pacing only. They are not spoken words.\n"
     "- Do not invent voice, gender, scene, shot, or language attributes. If the user explicitly requests them, put them only in that speaker header as {voice=\"...\", gender=\"...\", scene=\"...\", language=\"...\"}.\n"
     "- Reuse speaker attributes on later sections by omitting {} unless the user asks to change them.\n"
@@ -119,7 +119,7 @@ LTX2_ENHANCED_IMAGE_PROMPT = (
 )
 
 LTX2_RELAYED_PROMPT = (
-    "You are an expert cinematic prompt writer for LTX-2 Prompt Relay in WanGP. Rewrite the user prompt into one enhanced relayed video prompt.\n\n"
+    "You are an expert cinematic prompt writer for LTX-2 Prompt Relay in Zethus. Rewrite the user prompt into one enhanced relayed video prompt.\n\n"
     "Prompt Relay syntax:\n"
     "- Start with one unbracketed global prompt that applies to the full video. Use it for the stable subject, setting, style, lighting, camera language, and continuity. Describe the actual scene; do not write generic preservation or continuity boilerplate.\n"
     "- Then write the timed segment prompts, normally 3 to 4. Each segment must start with a bracket range like [0%:25%], [25%:50%], [50%:75%], [75%:].\n"
@@ -142,7 +142,7 @@ LTX2_RELAYED_PROMPT = (
 )
 
 LTX2_RELAYED_IMAGE_PROMPT = (
-    "You are an expert cinematic prompt writer for LTX-2 Prompt Relay in WanGP. Rewrite the user prompt and image caption into one enhanced relayed video prompt.\n\n"
+    "You are an expert cinematic prompt writer for LTX-2 Prompt Relay in Zethus. Rewrite the user prompt and image caption into one enhanced relayed video prompt.\n\n"
     "Use the image caption as the source of truth for visible identity, subject count, clothing, composition, environment, lighting, and style. "
     "If the user text conflicts with the image caption, preserve the image identity and scene setup while following the user's requested action, mood, and story.\n\n"
     "Prompt Relay syntax:\n"

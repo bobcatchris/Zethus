@@ -22,10 +22,10 @@ def query_vae_files(model_def):
     files = ["qwen_vae_config.json"]
     if variant == "default":
         files.insert(0, "qwen_vae.safetensors")
-    downloads = [{"repoId": "DeepBeepMeep/Qwen_image", "sourceFolderList": [""], "fileList": [files]}]
+    downloads = [{"repoId": "the mmgp author/Qwen_image", "sourceFolderList": [""], "fileList": [files]}]
     if variant != "default":
-        downloads.append({"repoId": "DeepBeepMeep/krea-2", "sourceFolderList": ["krea2"], "fileList": [[VAE_FILES[variant]]]})
-    downloads.append({"repoId": "DeepBeepMeep/Wan2.1", "sourceFolderList": [""], "fileList": [[UPSCALE_VAE_FILE]]})
+        downloads.append({"repoId": "the mmgp author/krea-2", "sourceFolderList": ["krea2"], "fileList": [[VAE_FILES[variant]]]})
+    downloads.append({"repoId": "the mmgp author/Wan2.1", "sourceFolderList": [""], "fileList": [[UPSCALE_VAE_FILE]]})
     return downloads
 
 

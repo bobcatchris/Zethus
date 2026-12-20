@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Row views: the projections of a fused linear whose rows interleave them head by head, (heads, slots, head_dim, in_features), as
 the qkv projection of some attention checkpoints. Splitting such a weight into separate projections at load copies all its rows into
 private RAM; a row view computes its projection from the fused weight in place instead, with a kernel registered by the application

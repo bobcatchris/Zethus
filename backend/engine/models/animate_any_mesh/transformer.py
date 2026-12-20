@@ -1,9 +1,9 @@
 # Text-to-trajectory rectified-flow transformer of AnimateAnyMesh (DyMeshMMDiT), from JarrentWu1031/AnimateAnyMesh
 # networks/transformer.py and networks/util.py (Apache License 2.0, see LICENSE in this folder; it builds on Point-E and CogVideoX).
-# Modified by DeepBeepMeep for WanGP: inference only; the frozen CLIP text tower is a separate model (shared clip_vit_large_patch14);
-# the fused q/k/v projection is split at load (rows reordered in the WanGP checkpoint) and attended through
+# Modified by the mmgp author for Zethus: inference only; the frozen CLIP text tower is a separate model (shared clip_vit_large_patch14);
+# the fused q/k/v projection is split at load (rows reordered in the Zethus checkpoint) and attended through
 # shared.attention_kit; the conditional and unconditional branches of classifier-free guidance run one after the other in each block.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

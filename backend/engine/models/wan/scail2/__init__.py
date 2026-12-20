@@ -1,7 +1,7 @@
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.phase_progress import check_abort, control_video_encoding
 # Copyright 2024-2026 The Alibaba Wan Team Authors. All rights reserved.
-# SCAIL-2 helpers for WanGP.
+# SCAIL-2 helpers for Zethus.
 
 import concurrent.futures
 import logging
@@ -40,12 +40,12 @@ Required inputs:
 - Location: use `Start Image` or `Video to Continue`.
 - Control Video: the motion or scene you want to follow.
 - Video Mask: a colored mask video showing the people to animate.
-- Reference Image: optional. If you do not provide one, WanGP builds the reference from the Start Image or the current Continue Video frame.
+- Reference Image: optional. If you do not provide one, Zethus builds the reference from the Start Image or the current Continue Video frame.
 
 Animate preprocessing:
 
 - `Use Raw Control Video Content`: default. The model sees the resized Control Video itself. This preserves more scene detail and motion context, but the original people or clothing in the control video can influence the result more.
-- `Extract 3D Pose information`: WanGP extracts body pose from the Control Video first. This reduces appearance leakage from the control video, but it can lose details such as props, hands, loose clothing, or subtle scene motion.
+- `Extract 3D Pose information`: Zethus extracts body pose from the Control Video first. This reduces appearance leakage from the control video, but it can lose details such as props, hands, loose clothing, or subtle scene motion.
 
 ## Replacement Mode
 
@@ -63,7 +63,7 @@ Replacement uses the Control Video as the source frames. The mask says which peo
 
 ## Experimental Subwindows
 
-SCAIL-2 can use experimental subwindow sampling inside each sliding-window generation. When `Sub Parallel Window Size` is nonzero, WanGP denoises several overlapping temporal subwindows sequentially at every denoising step, blends their noise predictions over `Sub Parallel Window Overlap`, then applies one scheduler step to the full latent window. This can reduce peak VRAM for long SCAIL-2 windows, but it may introduce motion or identity discontinuities at subwindow boundaries. Keep it disabled unless you are testing longer windows or need the VRAM reduction.
+SCAIL-2 can use experimental subwindow sampling inside each sliding-window generation. When `Sub Parallel Window Size` is nonzero, Zethus denoises several overlapping temporal subwindows sequentially at every denoising step, blends their noise predictions over `Sub Parallel Window Overlap`, then applies one scheduler step to the full latent window. This can reduce peak VRAM for long SCAIL-2 windows, but it may introduce motion or identity discontinuities at subwindow boundaries. Keep it disabled unless you are testing longer windows or need the VRAM reduction.
 
 ## Inject Ref Frames in Video
 
@@ -73,7 +73,7 @@ When using several Reference Images, setting this to `Yes` packs them into a sho
 
 SCAIL-2 relies on mask colors. Each person should keep one stable color for the whole video. For multiple people, use one color per person. Do not use a single gray/white mask when you need to distinguish several characters.
 
-The default person colors are blue, red, green, magenta, cyan, and yellow. Background should stay uncolored. In Replacement mode, WanGP converts the background to the model's expected replacement background color.
+The default person colors are blue, red, green, magenta, cyan, and yellow. Background should stay uncolored. In Replacement mode, Zethus converts the background to the model's expected replacement background color.
 
 ## Building Masks With Magic Mask
 
@@ -88,7 +88,7 @@ Use the Magic Mask tool on the Video Mask input:
 
 ### Image Reference Mask Extraction Fails
 
-If WanGP shows `SCAIL-2 could not extract the image reference mask. Check Image Ref Keyword content.`, fill `Image Ref Keyword content` with a keyword that describes what is visible in the reference frame, usually `person`, `woman`, or `man`. SCAIL-2 uses this keyword to guide SAM 3 reference mask extraction.
+If Zethus shows `SCAIL-2 could not extract the image reference mask. Check Image Ref Keyword content.`, fill `Image Ref Keyword content` with a keyword that describes what is visible in the reference frame, usually `person`, `woman`, or `man`. SCAIL-2 uses this keyword to guide SAM 3 reference mask extraction.
 
 ## Tips
 
@@ -113,7 +113,7 @@ def test_scail2_replace(video_prompt_type: str) -> bool:
 def prepare_scail2_mask(mask, frame_count, height, width, device, dtype, normalize=None):
     if mask is None:
         return torch.ones(3, frame_count, height, width, device=device, dtype=dtype)
-    mask = guide_to_float(mask.to(device=device)).to(dtype)  # colored masks, uint8 ones (model_def "uint8_guides") as WanGP's [-1, 1] values
+    mask = guide_to_float(mask.to(device=device)).to(dtype)  # colored masks, uint8 ones (model_def "uint8_guides") as Zethus's [-1, 1] values
     if mask.ndim == 2:
         mask = mask.unsqueeze(0).unsqueeze(0)
     elif mask.ndim == 3:
@@ -334,7 +334,7 @@ def _resize_video_cthw_float(tensor, target_h, target_w, crop=False, max_workers
     frame_count = _frame_count(tensor) if frame_count is None else min(frame_count, _frame_count(tensor))
     if not _is_thwc_video(tensor) and tensor.dtype != torch.uint8 and tensor.shape[-2:] == (target_h, target_w) and not crop:
         tensor = tensor if frame_count == tensor.shape[1] else tensor[:, :frame_count].contiguous()
-        # WanGP's float guide values (k / 127.5 - 1) round back to k exactly
+        # Zethus's float guide values (k / 127.5 - 1) round back to k exactly
         return tensor.add(1.0).mul_(127.5).round_().clamp_(0, 255).to(torch.uint8) if uint8 else tensor
     return _float_cthw_from_frames(tensor, frame_count, lambda arr: _resize_hwc_uint8(arr, target_h, target_w, crop=crop, resample=Image.Resampling.LANCZOS), target_h, target_w, max_workers=max_workers, uint8=uint8)
 

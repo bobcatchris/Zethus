@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import atexit
@@ -308,7 +308,7 @@ class SessionReferences:
 
 def migrate_session_folders(*, blocked=()):
     """One-time rename of ID-named folders; locked/failed folders stay usable in place."""
-    logger = logging.getLogger('wangp.workspaces')
+    logger = logging.getLogger('zethus.workspaces')
     renamed, skipped = [], []
     with _ROOT_LOCK:
         for identity, (directory, manifest) in _session_manifests().items():
@@ -387,7 +387,7 @@ def _clean_ui_value(value: Any) -> Any:
 
 
 _REPLAY_EVENT_TYPES = {"upsert_message", "remove_message", "upsert_block", "remove_block"}
-_LEGACY_CHAT_CLASS_PREFIX = "wangp-assistant-chat"
+_LEGACY_CHAT_CLASS_PREFIX = "zethus-assistant-chat"
 _CHAT_CLASS_ATTRIBUTE_RE = re.compile(r"(\bclass\s*=\s*)(?P<quote>['\"])(?P<classes>[^'\"]*)(?P=quote)", re.IGNORECASE)
 
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Triton kernels of the Wan VAEs (2.1 and 2.2) on channels-last activations ("fast" kernel precision).
 
 causal_pad: the input of each causal convolution built in one pass: RMS norm over the channels + SiLU (or the plain input), the cached
@@ -26,7 +26,7 @@ from shared.kernels import libdevice_rn as libdevice
 from shared.kernels.triton_tuner import LaunchTuner
 from shared.kernels.conv3d_triton import channels_last_weight, conv, conv_eligible, conv_supported, supported  # noqa: F401 (used through this module)
 
-_TUNER = LaunchTuner("wan2gp_wan_vae_kernels", 6, "Wan VAE")
+_TUNER = LaunchTuner("zethus_wan_vae_kernels", 6, "Wan VAE")
 _TUNE_ELEMENTS = 1 << 24  # calls writing at least this many elements tune the configurations
 _CL = torch.channels_last_3d
 _EPS = {dtype: torch.tensor(1e-12, dtype=dtype, device="cpu").item() for dtype in (torch.float16, torch.bfloat16, torch.float32)}  # F.normalize eps

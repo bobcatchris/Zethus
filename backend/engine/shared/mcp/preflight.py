@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Read-only preflight using the same request preparation as submission."""
 
 import copy
@@ -64,7 +64,7 @@ def input_metadata(session, settings):
 
 
 def window_report(model_def, effective, fps, diagnostics, index, frames_maximum=None):
-    """Sliding windows of one video generation as WanGP plans them: frames, the pictures each window receives and its prompt head."""
+    """Sliding windows of one video generation as Zethus plans them: frames, the pictures each window receives and its prompt head."""
     from shared.prompt_enhancer.images import window_contexts, window_plan
     from shared.utils import prompt_parser
 
@@ -103,7 +103,7 @@ def window_report(model_def, effective, fps, diagnostics, index, frames_maximum=
 
 
 def check_speech_length(model_def, effective, resolve_media):
-    """A video driven by speech stops shortly after it, but WanGP first fits video_length to the model's frame steps: unless
+    """A video driven by speech stops shortly after it, but Zethus first fits video_length to the model's frame steps: unless
     that rounding is ceil, a length set to the speech's own frame count can lose its last words."""
     audio_prompt_type = effective.get("audio_prompt_type", "")
     if not (effective.get("audio_guide") and effective.get("video_length")) or "A" not in audio_prompt_type or "F" in audio_prompt_type or model_def.get("video_length_not_limited_by_audio"):
@@ -166,7 +166,7 @@ def preflight(session, prepare_generation, prepare_postprocess, settings=None, m
     if detail not in {"summary", "full"}:
         raise ValueError("detail must be summary or full.")
     report = {"valid": False, "submitted": False, "checked_at": time.time(), "diagnostics": [], "tasks": [],
-              "limitations": ["Snapshot only; submission validates again. No downloads, model loading, inference, GPU reservation or VRAM/runtime prediction.", "Queue state covers this WanGP instance, not GPU use by other processes.", "Requested dimensions/video describe normalized settings, not predicted output. Reference sizing, window scheduling, continuation and trimming can change the saved dimensions or duration; inspect completed media for actual values."]}
+              "limitations": ["Snapshot only; submission validates again. No downloads, model loading, inference, GPU reservation or VRAM/runtime prediction.", "Queue state covers this Zethus instance, not GPU use by other processes.", "Requested dimensions/video describe normalized settings, not predicted output. Reference sizing, window scheduling, continuation and trimming can change the saved dimensions or duration; inspect completed media for actual values."]}
     config = session._ensure_runtime().module.server_config
     try:
         if settings is not None:

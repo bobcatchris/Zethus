@@ -3,7 +3,7 @@
 # submanifold convolution it uses (github.com/JeffreyXiang/FlexGEMM, MIT License): the neighbor map follows FlexGEMM's kernel order
 # v = (dx + 1) * 9 + (dy + 1) * 3 + (dz + 1) over the coordinates (x, y, z), and weights keep the checkpoint layout (Co, 3, 3, 3, Ci).
 # Neighbors are found by sorting the voxel keys and binary searching them (torch.searchsorted) instead of a CUDA hash map.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

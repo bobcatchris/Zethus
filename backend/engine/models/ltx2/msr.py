@@ -1,4 +1,4 @@
-"""LTX-2.5 MSR slot conditioning, sharing WanGP's LTX sampling and VAE paths.
+"""LTX-2.5 MSR slot conditioning, sharing Zethus's LTX sampling and VAE paths.
 
 Checkpoint convention: https://huggingface.co/LiconStudio/LTX-2.5-Multiple-Subject-Reference
 """

@@ -18,27 +18,27 @@ Profile 4 on a 24 GB card.
 
 | File | Size | URL |
 | --- | --- | --- |
-| `Krea2Turbo_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors> |
-| `Krea2Raw_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors> |
-| `Krea2Turbo_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/Krea2Turbo_bf16.safetensors> |
-| `Krea2Raw_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/Krea2Raw_bf16.safetensors> |
+| `Krea2Turbo_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors> |
+| `Krea2Raw_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors> |
+| `Krea2Turbo_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Turbo_bf16.safetensors> |
+| `Krea2Raw_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Raw_bf16.safetensors> |
 
 Download them into this folder under exactly those names:
 
 ```powershell
 curl.exe -L -o ckpts\krea\Krea2Turbo_quanto_bf16_int8.safetensors `
-  https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors
+  https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors
 curl.exe -L -o ckpts\krea\Krea2Raw_quanto_bf16_int8.safetensors `
-  https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors
+  https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors
 ```
 
 The licence and the terms of use are the ones the publisher states on the model page
-(<https://huggingface.co/DeepBeepMeep/krea-2>). Nothing is redistributed here.
+(<https://huggingface.co/the mmgp author/krea-2>). Nothing is redistributed here.
 
 ## Why a file that is not here is not in the model list
 
 The catalogue (`GET /api/v1/models`) lists what is in `ckpts/`, and every entry there is a symbolic link to
-the weight store that really holds the bytes (the files in `G:\1ai\Wan2GP\ckpts\`, as the rest of this
+the weight store that really holds the bytes (the files in `G:\1ai\Zethus\ckpts\`, as the rest of this
 tree does). A checkpoint whose file is missing is simply absent from the list rather than offered and then
 failing at load.
 
@@ -48,7 +48,7 @@ today:
 ```powershell
 New-Item -ItemType SymbolicLink `
   -Path S:\Zethus\ckpts\krea\KreaNoct_V4_int8_convrot.safetensors `
-  -Target G:\1ai\Wan2GP\ckpts\KreaNoct_V4_int8_convrot.safetensors
+  -Target G:\1ai\Zethus\ckpts\KreaNoct_V4_int8_convrot.safetensors
 ```
 
 (Linking needs Developer Mode or an elevated shell on Windows; a copy works as well and costs 12.6 GB of

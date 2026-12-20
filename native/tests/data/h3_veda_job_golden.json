@@ -11,7 +11,7 @@
   "predictor": {
     "path": "ckpts\\minimax_h3\\minimax_h3_t2va_veda_predictor_int8_convrot.safetensors",
     "sha256": "21600e9c9007409d55ca6e9f65e373d95f5113cbb3939560feaf1bef3c9b389c",
-    "format": "wangp-h3-veda-v1",
+    "format": "zethus-h3-veda-v1",
     "keep_ratio": "0.1",
     "used": true,
     "rule": "int8_convrot, group Hadamard 64, weight dequantised as INT8 x FP32 row scale",

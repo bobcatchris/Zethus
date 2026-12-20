@@ -6,7 +6,7 @@ under its Apache-2.0 license.
 
 The `saganaki/` path bundles the optimized INT8-QK implementation from
 [`ComfyUI-sol-attn` v0.6.2](https://github.com/Saganaki22/ComfyUI-sol-attn/tree/930a4d6), also
-under Apache-2.0. WanGP uses its residual INT8-QK path for MiniMax H3; the original BF16
+under Apache-2.0. Zethus uses its residual INT8-QK path for MiniMax H3; the original BF16
 implementation remains available through the same public interface.
 
 `sol_attn(q, k, v, ...)` expects BF16 tensors in `[batch, tokens, heads, 128]` layout. The head

@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""CUDA memory settings applied when WanGP starts, before anything initializes CUDA: the VRAM allocator (Configuration > RAM/VRAM
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""CUDA memory settings applied when Zethus starts, before anything initializes CUDA: the VRAM allocator (Configuration > RAM/VRAM
 Management or --vram-allocator), its debug mode (--vram-debug) and the per-thread stack reserve of the CUDA context; the RAM debug
 mode (--ram-debug) and the MMGP RAM allocator (Configuration > RAM/VRAM Management or --ram-allocator); and the folder of the driver's
 compute cache (Configuration > Performance)."""
@@ -17,17 +17,17 @@ RAM_ALLOCATOR_DEFAULT = "mmgp"
 _vram_debug = _ram_debug = False
 VRAM_ALLOCATOR = "default"  # the VRAM allocator running in this process
 # The CUDA context reserves this much local memory for the call stack of every thread the GPU can run at once: with the driver's 1 KiB,
-# about 0.25 GiB of VRAM on a large GPU. WanGP's kernels need less; the driver raises the reserve when a kernel needs more.
-# WANGP_CUDA_STACK_BYTES overrides it (0 keeps the driver's default).
+# about 0.25 GiB of VRAM on a large GPU. Zethus's kernels need less; the driver raises the reserve when a kernel needs more.
+# ZETHUS_CUDA_STACK_BYTES overrides it (0 keeps the driver's default).
 CUDA_STACK_BYTES = 256
 COMPUTE_CACHE_KEY, COMPUTE_CACHE_PATH_KEY, COMPUTE_CACHE_PATH_DEFAULT = "compute_cache", "compute_cache_path", "ComputeCache"
 COMPUTE_CACHE_MAX_BYTES = 4 << 30  # the driver's maximum
-WANGP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ZETHUS_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def compute_cache_folder(path):
-    """The folder of the compute cache: a relative path is in the WanGP folder."""
-    return os.path.join(WANGP_ROOT, path.strip() or COMPUTE_CACHE_PATH_DEFAULT)
+    """The folder of the compute cache: a relative path is in the Zethus folder."""
+    return os.path.join(ZETHUS_ROOT, path.strip() or COMPUTE_CACHE_PATH_DEFAULT)
 
 
 def mmgp_vram_allocator():
@@ -68,7 +68,7 @@ def _requested(argv, config_filename, option, key):
 
 
 def _apply_compute_cache(argv, config_filename):
-    # The NVIDIA driver keeps the GPU code it optimizes for WanGP in this folder rather than in the one it shares with every program, which
+    # The NVIDIA driver keeps the GPU code it optimizes for Zethus in this folder rather than in the one it shares with every program, which
     # programs using the default size trim back to 1 GiB: with up to 4 GiB the code of every model is optimized once and no longer rewritten.
     # The driver reads these variables when CUDA starts.
     if not _config_value(argv, config_filename, COMPUTE_CACHE_KEY, False):
@@ -96,7 +96,7 @@ def apply_startup_settings(argv, config_filename):
         from mmgp.allocator import ram
         try:
             ram.install()
-        except RuntimeError as error:  # a platform or PyTorch it does not support: the default must not stop WanGP
+        except RuntimeError as error:  # a platform or PyTorch it does not support: the default must not stop Zethus
             print(f"[RAM] MMGP RAM Allocator not available ({error}): PyTorch's CPU allocator is used")
         else:
             print("[RAM] MMGP RAM Allocator: the RAM of freed CPU tensors goes back to the system")
@@ -123,7 +123,7 @@ def _apply_cuda_settings(argv, config_filename, torch):
         from mmgp import allocator as vram_allocator
         try:
             vram_allocator.install(spill=allocator == "vmm_spill")
-        except RuntimeError as error:  # a GPU, driver, platform or PyTorch it does not support: the default must not stop WanGP
+        except RuntimeError as error:  # a GPU, driver, platform or PyTorch it does not support: the default must not stop Zethus
             print(f"[VRAM] MMGP Optimized VRAM Allocator not available ({error}): PyTorch's allocator is used")
             allocator = "default"
         else:
@@ -139,7 +139,7 @@ def _apply_cuda_settings(argv, config_filename, torch):
         global _vram_debug
         _vram_debug = True
         print(f"[VRAM] Debug mode: allocations of {debug_mb:g} MB and more recorded, a report is written after each generation in <outputs>/vram_debug")
-    stack_bytes = int(os.environ.get("WANGP_CUDA_STACK_BYTES", CUDA_STACK_BYTES))
+    stack_bytes = int(os.environ.get("ZETHUS_CUDA_STACK_BYTES", CUDA_STACK_BYTES))
     if stack_bytes > 0:
         torch.zeros(1, device="cuda")  # creates the context, made current in this thread
         driver = ctypes.WinDLL("nvcuda.dll") if sys.platform == "win32" else ctypes.CDLL("libcuda.so.1")

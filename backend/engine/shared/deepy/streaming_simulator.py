@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -106,8 +106,8 @@ class DeepyStreamingSimulator:
         statement = (
             "Streaming stays escaped: <script>window.__unsafe_stream_executed = true</script> & <b>not raw HTML</b>.\n\n"
             "Paths: `C:\\Users\\Example\\clip.mp4`, `/tmp/example.png`, and authorized `@documents/docs/DEEPY_INCREMENTAL_STREAMING_SPEC.md`.\n\n"
-            "Links: [OpenAI](https://openai.com), ![gallery image](/wangp_api/gallery/media/visual:0123456789ab), "
-            "[video](/wangp_api/gallery/media/visual:abcdef012345), and [audio](/wangp_api/gallery/media/audio:abcdef012345)."
+            "Links: [OpenAI](https://openai.com), ![gallery image](/zethus_api/gallery/media/visual:0123456789ab), "
+            "[video](/zethus_api/gallery/media/visual:abcdef012345), and [audio](/zethus_api/gallery/media/audio:abcdef012345)."
         )
         statement_id = ""
         for text in self._chunks(statement, 37):

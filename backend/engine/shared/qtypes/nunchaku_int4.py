@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import ast
 import os
 import sys
@@ -101,9 +101,9 @@ def _install_nunchaku_shim(candidate_root):
 
 def _load_nunchaku_ops():
     global _NUNCHAKU_OPS
-    if os.environ.get("WAN2GP_FORCE_NUNCHAKU_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on"):
+    if os.environ.get("ZETHUS_FORCE_NUNCHAKU_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on"):
         _NUNCHAKU_OPS = False
-        _notify_nunchaku_fallback("Forced fallback (WAN2GP_FORCE_NUNCHAKU_FALLBACK=1).")
+        _notify_nunchaku_fallback("Forced fallback (ZETHUS_FORCE_NUNCHAKU_FALLBACK=1).")
         return _NUNCHAKU_OPS
 
     if _NUNCHAKU_OPS is not None:

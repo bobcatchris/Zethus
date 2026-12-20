@@ -1,7 +1,7 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Optional OneRouter (OpenRouter-style) cloud engine for the Prompt Enhancer.
 
-It is deliberately **not** one of the selectable LLM engines: WanGP tries it first for on-demand
+It is deliberately **not** one of the selectable LLM engines: Zethus tries it first for on-demand
 prompt enhancement, then the configured engine (a local llama.cpp / OpenAI-compatible server by
 default), then the built-in local enhancer model. Every failure is reported and swallowed, so an
 unreachable or key-less endpoint can never break enhancement."""

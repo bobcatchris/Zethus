@@ -13,7 +13,7 @@
     powershell -File tools\ops\start_backend.ps1 -ResolveOnly   # print the interpreter chain's pick
     powershell -File tools\ops\start_backend.ps1 -AllowCpuOnly  # start a gateway that cannot render (no ROCm torch)
 
-  The venv interpreter may be a TRAMPOLINE: the WAN2GP-style venv python.exe spawns the base interpreter
+  The venv interpreter may be a TRAMPOLINE: the trampoline-style venv python.exe spawns the base interpreter
   with the same command line, so two same-command uvicorn processes (parent <tree>\backend\.venv\python.exe, child
   base python) are ONE logical server, not a duplicate - the port-owning child carries the venv's
   site-packages and its ROCm torch (proven 2026-10-30; the "CPU-only twin owns the port" reading was wrong).
@@ -127,7 +127,7 @@ $env:TORCHINDUCTOR_CACHE_DIR = Join-Path $T "inductor-cache"
 $env:MIOPEN_USER_DB_PATH = Join-Path $T "miopen-db"
 $env:MIOPEN_CUSTOM_CACHE_DIR = Join-Path $T "miopen-cache"
 # Z-420: the FP8 kernel's own autotune JSON (default %USERPROFILE%\.triton\autotune\, the user's profile folder on the system drive); the kernel creates the folder when it saves.
-$env:WAN2GP_FP8_TRITON_CACHE = Join-Path (Join-Path $T "triton-autotune") "fp8_w8a16_cache.json"
+$env:ZETHUS_FP8_TRITON_CACHE = Join-Path (Join-Path $T "triton-autotune") "fp8_w8a16_cache.json"
 # Engine switches. The VRAM cap is deliberately NOT pinned here: the worker derives it from the installed
 # card (min(installed - 2048, 85 %), owner msg-010 item 3 / Z-052). ZETHUS_VRAM_CAP_MB still overrides it.
 if (-not $env:ZETHUS_HOLD_MARGIN_MB) { $env:ZETHUS_HOLD_MARGIN_MB = "2048" }

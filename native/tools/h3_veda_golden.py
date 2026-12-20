@@ -78,7 +78,7 @@ REFERENCE_SOURCE = Path("models/minimax_h3/veda/sparse_bf16.py")
 
 
 def reference_engine() -> Path:
-    return Path(os.environ.get("ZETHUS_REFERENCE_ENGINE", r"G:\1ai\Wan2GP"))
+    return Path(os.environ.get("ZETHUS_REFERENCE_ENGINE", r"G:\1ai\Zethus"))
 
 
 # ------------------------------------------------------------------------------------------------ bf16 arithmetic

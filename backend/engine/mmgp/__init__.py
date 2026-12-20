@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import enum
 from tqdm import tqdm
 
@@ -35,5 +35,5 @@ class profile_type(int, enum.Enum):
     LowRAM_LowVRAM  = 4
     VerylowRAM_LowVRAM  = 5
 
-_welcome_message = f" Memory Management for the GPU Poor (mmgp {__version__}) - Copyright (c) 2024-2026 DeepBeepMeep "
+_welcome_message = f" Memory Management for the GPU Poor (mmgp {__version__}) - Copyright (c) 2024-2026 the mmgp author "
 tqdm.write(f"\033[1m\033[95m{_welcome_message:*^100}\033[0m")

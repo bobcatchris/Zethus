@@ -623,7 +623,7 @@ Result<std::vector<float>> H3Transformer::Impl::embed_time(std::span<const float
 
 // The stacked heads of "<stem>.weight" [steps, out, hidden] and "<stem>.bias" [steps, out], as a base head and deltas against it.
 Result<PddHead> H3Transformer::Impl::load_pdd_head(const char* stem, std::uint32_t out, const char* fallback) {
-  // WanGP checkpoints name the stack "pdd_heads.video_out"; ComfyUI exports (MiniMax-H3-Image) name the same
+  // Zethus checkpoints name the stack "pdd_heads.video_out"; ComfyUI exports (MiniMax-H3-Image) name the same
   // stacked head "final_layer.video_out". make_pdd_head splits either identically (head 0 base, the rest deltas).
   const char* used = stem;
   Result<std::vector<float>> weight = weights->vector(strf("%s.weight", stem));

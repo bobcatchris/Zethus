@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import asyncio
@@ -49,7 +49,7 @@ class _FakeBackend(_ClosableBackend):
     def run_turn(self, _text, *, on_event, call_tool, **_kwargs):
         self.system_prompt = str(_kwargs.get("system_prompt", "") or "")
         on_event(BackendEvent("text_delta", "I will generate. "))
-        call_tool("wangp_generate", {"prompt": "sunset"})
+        call_tool("zethus_generate", {"prompt": "sunset"})
         on_event(BackendEvent("text_delta", "Done."))
         return "I will generate. Done."
 
@@ -76,8 +76,8 @@ class _ReasoningBackend(_ClosableBackend):
 class _HiddenReasoningToolBackend(_ClosableBackend):
     def run_turn(self, _text, *, on_event, call_tool, **_kwargs):
         on_event(BackendEvent("reasoning_start"))
-        on_event(BackendEvent("tool_request_start", data={"name": "wangp_generate"}))
-        call_tool("wangp_generate", {"prompt": "sunset"})
+        on_event(BackendEvent("tool_request_start", data={"name": "zethus_generate"}))
+        call_tool("zethus_generate", {"prompt": "sunset"})
         on_event(BackendEvent("reasoning_start"))
         on_event(BackendEvent("text_delta", "Done."))
         return "Done."
@@ -88,8 +88,8 @@ class _HiddenReasoningToolBackend(_ClosableBackend):
 
 class _RejectedToolBackend(_ClosableBackend):
     def run_turn(self, _text, *, on_event, **_kwargs):
-        on_event(BackendEvent("tool_request_start", data={"id": "tool-1", "name": "mcp__wangp__wangp_artifact"}))
-        on_event(BackendEvent("tool_request_error", "InputValidationError: JSON parse failed (42 bytes)", {"id": "tool-1", "name": "mcp__wangp__wangp_artifact", "input": {"__unparsedToolInput": {"raw": "{\"action\":\"commit", "len": 42}}}))
+        on_event(BackendEvent("tool_request_start", data={"id": "tool-1", "name": "mcp__zethus__zethus_artifact"}))
+        on_event(BackendEvent("tool_request_error", "InputValidationError: JSON parse failed (42 bytes)", {"id": "tool-1", "name": "mcp__zethus__zethus_artifact", "input": {"__unparsedToolInput": {"raw": "{\"action\":\"commit", "len": 42}}}))
         return ""
 
     def interrupt(self):
@@ -147,7 +147,7 @@ class _FakeToolbox:
         pass
 
     def get_tool_schemas(self):
-        return [{"type": "function", "function": {"name": "wangp_generate", "description": "Generate", "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}}}}]
+        return [{"type": "function", "function": {"name": "zethus_generate", "description": "Generate", "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}}}}]
 
     def get_remote_execution_instructions(self):
         return "Use direct long-running tool calls."
@@ -159,7 +159,7 @@ class _FakeToolbox:
         return "Generate - sunset"
 
     def get_tool_display_name(self, name):
-        return name.removeprefix("wangp_").replace("_", " ").title()
+        return name.removeprefix("zethus_").replace("_", " ").title()
 
     def call(self, name, _arguments):
         return {"status": "done", "tool": name}
@@ -168,17 +168,17 @@ class _FakeToolbox:
 class RemoteLLMAdapterTests(unittest.TestCase):
     def test_local_tool_parser_keeps_xml_like_prompt_tags_inside_source(self):
         source = {"model_type": "minimax_h3", "prompt": "<Subject 1> speaks. <d>[English] Hello.</d> <action>waves</action> <wait>true</wait>"}
-        raw = "\n".join(("<tool_call>", "<function=wangp_generate>", f"<parameter=source>{json.dumps(source)}</parameter>", "</function>", "</tool_call>"))
-        self.assertEqual(extract_tool_calls(raw, {"wangp_generate": {"source", "wait"}}), [{"name": "wangp_generate", "arguments": {"source": source}}])
+        raw = "\n".join(("<tool_call>", "<function=zethus_generate>", f"<parameter=source>{json.dumps(source)}</parameter>", "</function>", "</tool_call>"))
+        self.assertEqual(extract_tool_calls(raw, {"zethus_generate": {"source", "wait"}}), [{"name": "zethus_generate", "arguments": {"source": source}}])
 
     def test_local_tool_parser_does_not_promote_unwrapped_prompt_tags(self):
-        raw = "<tool_call><function=wangp_generate><d>[English] Hello.</d><parameter=wait>true</parameter></function></tool_call>"
-        self.assertEqual(extract_tool_calls(raw, {"wangp_generate": {"source", "wait"}}), [{"name": "wangp_generate", "arguments": {"wait": True}}])
+        raw = "<tool_call><function=zethus_generate><d>[English] Hello.</d><parameter=wait>true</parameter></function></tool_call>"
+        self.assertEqual(extract_tool_calls(raw, {"zethus_generate": {"source", "wait"}}), [{"name": "zethus_generate", "arguments": {"wait": True}}])
 
     def test_local_tool_parser_accepts_known_generic_parameters_only(self):
         source = {"model_type": "minimax_h3", "prompt": "<d>[English] Hello.</d>"}
-        raw = f"<tool_call><function=wangp_generate><source>{json.dumps(source)}</source><d>wrong</d><wait>true</wait></function></tool_call>"
-        self.assertEqual(extract_tool_calls(raw, {"wangp_generate": {"source", "wait"}}), [{"name": "wangp_generate", "arguments": {"source": source, "wait": True}}])
+        raw = f"<tool_call><function=zethus_generate><source>{json.dumps(source)}</source><d>wrong</d><wait>true</wait></function></tool_call>"
+        self.assertEqual(extract_tool_calls(raw, {"zethus_generate": {"source", "wait"}}), [{"name": "zethus_generate", "arguments": {"source": source, "wait": True}}])
 
     def test_plain_text_llm_io_log_uses_readable_directions_and_numeric_token_ids(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -304,8 +304,8 @@ class RemoteLLMAdapterTests(unittest.TestCase):
         backend.close.assert_called_once()
 
     def test_codex_dynamic_tool_schema_uses_app_server_shape(self):
-        tools = [{"type": "function", "function": {"name": "wangp_generate", "description": "Generate", "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}}}}]
-        self.assertEqual(CodexBackend._dynamic_tools(tools), [{"name": "wangp_generate", "description": "Generate", "inputSchema": tools[0]["function"]["parameters"]}])
+        tools = [{"type": "function", "function": {"name": "zethus_generate", "description": "Generate", "parameters": {"type": "object", "properties": {"prompt": {"type": "string"}}}}}]
+        self.assertEqual(CodexBackend._dynamic_tools(tools), [{"name": "zethus_generate", "description": "Generate", "inputSchema": tools[0]["function"]["parameters"]}])
 
     def test_codex_auth_flow_returns_secure_browser_url(self):
         backend = CodexBackend({})
@@ -454,7 +454,7 @@ class RemoteLLMAdapterTests(unittest.TestCase):
 
         class ToolUseBlock:
             id = "tool-1"
-            name = "mcp__wangp__wangp_artifact"
+            name = "mcp__zethus__zethus_artifact"
             input = {"__unparsedToolInput": {"raw": "{\"action\":\"commit", "len": 42}}
 
         class ToolResultBlock:
@@ -579,7 +579,7 @@ class RemoteLLMAdapterTests(unittest.TestCase):
             StreamEvent({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Checking the inputs."}}),
             StreamEvent({"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}),
             StreamEvent({"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Checking inputs"}}),
-            StreamEvent({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "tool-1", "name": "mcp__wangp__wangp_generate", "input": {}}}),
+            StreamEvent({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "tool-1", "name": "mcp__zethus__zethus_generate", "input": {}}}),
             AssistantMessage([ThinkingBlock("Checking the inputs."), TextBlock("Checking inputs."), ToolUseBlock()], "tool_use"),
             StreamEvent({"type": "message_start", "message": {"id": "message-2"}}),
             StreamEvent({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
@@ -618,7 +618,7 @@ class RemoteLLMAdapterTests(unittest.TestCase):
             self.assertEqual(answer, "Done.")
             self.assertEqual([event.kind for event in events], ["reasoning_start", "reasoning_delta", "commentary_delta", "tool_request_start", "commentary_replace", "commentary_delta", "commentary_promote"])
             self.assertEqual(events[1].text, "Checking the inputs.")
-            self.assertEqual(events[3].data, {"id": "tool-1", "name": "mcp__wangp__wangp_generate"})
+            self.assertEqual(events[3].data, {"id": "tool-1", "name": "mcp__zethus__zethus_generate"})
             self.assertEqual(ClaudeSDKClient.options.kwargs["thinking"], {"type": "adaptive", "display": "summarized"})
             self.assertEqual(ClaudeSDKClient.options.kwargs["effort"], "high")
             self.assertNotIn("strict_mcp_config", ClaudeSDKClient.options.kwargs)
@@ -1159,12 +1159,12 @@ class RemoteLLMAdapterTests(unittest.TestCase):
     def test_opencode_mcp_proxy_preserves_schema_and_callback(self):
         calls = []
         schema = {"type": "object", "properties": {"prompt": {"type": "string"}, "steps": {"type": "integer"}}, "required": ["prompt"]}
-        server = build_tool_proxy([{"type": "function", "function": {"name": "wangp_generate", "description": "Generate", "parameters": schema}}], lambda name, arguments: calls.append((name, arguments)) or {"status": "done"})
-        registered = server._tool_manager.get_tool("wangp_generate")
+        server = build_tool_proxy([{"type": "function", "function": {"name": "zethus_generate", "description": "Generate", "parameters": schema}}], lambda name, arguments: calls.append((name, arguments)) or {"status": "done"})
+        registered = server._tool_manager.get_tool("zethus_generate")
         self.assertEqual(registered.parameters, schema)
-        result = asyncio.run(server._tool_manager.call_tool("wangp_generate", {"prompt": "sunset", "steps": 8}))
+        result = asyncio.run(server._tool_manager.call_tool("zethus_generate", {"prompt": "sunset", "steps": 8}))
         self.assertEqual(result, {"status": "done"})
-        self.assertEqual(calls, [("wangp_generate", {"prompt": "sunset", "steps": 8})])
+        self.assertEqual(calls, [("zethus_generate", {"prompt": "sunset", "steps": 8})])
 
     def test_temporary_image_paths_are_removed(self):
         with temporary_image_paths([Image.new("RGB", (4, 4), "red")]) as paths:
@@ -1255,7 +1255,7 @@ class RemoteLLMAdapterTests(unittest.TestCase):
             run_remote_deepy_turn({"llm_engines": {"deepy": "claude"}}, session, "write the chapter", "system", _FakeToolbox(), lambda _command, _payload=None: None)
         assistant_record = next(record for record in session.chat_transcript if record["role"] == "assistant")
         tool_record = next(block for block in assistant_record["blocks"] if block["type"] == "tool")
-        self.assertEqual(tool_record["name"], "wangp_artifact")
+        self.assertEqual(tool_record["name"], "zethus_artifact")
         self.assertEqual(tool_record["status"], "error")
         self.assertEqual(tool_record["arguments"]["__unparsedToolInput"]["raw"], "{\"action\":\"commit")
         self.assertIn("JSON parse failed", tool_record["result"]["error"])
@@ -1313,7 +1313,7 @@ class RemoteLLMAdapterTests(unittest.TestCase):
         assistant_record = next(record for record in session.chat_transcript if record["role"] == "assistant")
         context_blocks = [block for block in assistant_record["blocks"] if block["type"] == "context_summary"]
         self.assertEqual(len(context_blocks), 1)
-        self.assertIn("not exposed to WanGP", context_blocks[0]["text"])
+        self.assertIn("not exposed to Zethus", context_blocks[0]["text"])
         self.assertIn("50,000 tokens", context_blocks[0]["text"])
         self.assertEqual(session.remote_usage_stats["text"], "in 1,200 (1,000 cached) | out 80 | turn 1,280 tk")
         stats_events = [json.loads(payload)["event"]["stats"] for command, payload in sent if command == "chat_output" and json.loads(payload)["event"]["type"] == "stats"]

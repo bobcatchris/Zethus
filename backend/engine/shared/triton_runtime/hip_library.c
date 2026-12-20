@@ -1,8 +1,8 @@
-/* Runtime DLL resolution for WanGP's prebuilt Triton HIP helper.
- * Copyright (c) 2026 DeepBeepMeep. MIT license, see TRITON_LICENSE.txt.
+/* Runtime DLL resolution for Zethus's prebuilt Triton HIP helper.
+ * Copyright (c) 2026 the mmgp author. MIT license, see TRITON_LICENSE.txt.
  * Included by the build recipe; no user-specific path is compiled in.
  */
-static void *wangp_load_hip_library(void) {
+static void *zethus_load_hip_library(void) {
   PyObject *driver = PyImport_ImportModule("triton.backends.amd.driver");
   if (!driver)
     return NULL;

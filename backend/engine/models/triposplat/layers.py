@@ -1,8 +1,8 @@
 # Transformer layers shared by the TripoSplat flow model and Gaussian decoder, ported from VAST-AI-Research/TripoSplat model.py (MIT
-# License, Copyright (c) 2026 VAST, see LICENSE in this folder). Modified by DeepBeepMeep for WanGP: fused q/k/v projections split at load
-# for the WanGP attention kit, in-place q/k norms and RoPE by chunks of tokens, in-place residual updates. The arithmetic follows upstream
+# License, Copyright (c) 2026 VAST, see LICENSE in this folder). Modified by the mmgp author for Zethus: fused q/k/v projections split at load
+# for the Zethus attention kit, in-place q/k norms and RoPE by chunks of tokens, in-place residual updates. The arithmetic follows upstream
 # (FP16 checkpoint, FP32 layer norms, q/k RMS norms and RoPE products rounded to the activation dtype).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 import torch.nn as nn

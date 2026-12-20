@@ -1,9 +1,9 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from .prompts import WORLDMIRROR_DEEPY_INFOS, WORLDMIRROR_DEEPY_PROMPT_INFOS, WORLDMIRROR_INFOS, WORLDMIRROR_PROMPT_INFOS
 from .settings import CUSTOM_SETTINGS, MODEL_MODES
 
 ARCHITECTURE = "worldmirror_2"
-REPO = "DeepBeepMeep/3D"
+REPO = "the mmgp author/3D"
 PROJECT = "worldmirror"
 
 

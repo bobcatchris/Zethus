@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""MOSS centered-pixel layout editor hosted by WanGP's shared prompt helper."""
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""MOSS centered-pixel layout editor hosted by Zethus's shared prompt helper."""
 import html
 import json
 from pathlib import Path
@@ -11,13 +11,13 @@ def render_prompt_helper(model_type, model_def, prompt_id, popup_id, prompt_elem
     config = html.escape(json.dumps({'promptTarget': prompt_elem_id, 'resolutionTarget': resolution_elem_id}), quote=True)
     popup_id = html.escape(popup_id, quote=True)
     return f'''
-<div id="{popup_id}" class="wangp-model-info-popup wangp-prompt-helper-popup moss-prompt-helper-popup" role="dialog" aria-label="MOSS Image Layout Editor" data-wangp-model-info-popup data-wangp-prompt-helper-popup="1" hidden style="width:min(92vw,calc(100vw - 24px));height:min(94vh,calc(100vh - 12px));">
- <div class="wangp-model-info-card" data-moss-helper data-moss-config="{config}">
-  <div class="wangp-model-info-titlebar" data-wangp-model-info-drag>
-   <div class="wangp-model-info-heading">MOSS Image Layout Editor</div>
-   <button type="button" class="wangp-model-info-close" aria-label="Close prompt helper" data-wangp-model-info-close>&times;</button>
+<div id="{popup_id}" class="zethus-model-info-popup zethus-prompt-helper-popup moss-prompt-helper-popup" role="dialog" aria-label="MOSS Image Layout Editor" data-zethus-model-info-popup data-zethus-prompt-helper-popup="1" hidden style="width:min(92vw,calc(100vw - 24px));height:min(94vh,calc(100vh - 12px));">
+ <div class="zethus-model-info-card" data-moss-helper data-moss-config="{config}">
+  <div class="zethus-model-info-titlebar" data-zethus-model-info-drag>
+   <div class="zethus-model-info-heading">MOSS Image Layout Editor</div>
+   <button type="button" class="zethus-model-info-close" aria-label="Close prompt helper" data-zethus-model-info-close>&times;</button>
   </div>
-  <div class="wangp-model-info-content moss-helper-content">
+  <div class="zethus-model-info-content moss-helper-content">
    <div class="moss-helper-toolbar">
     <button type="button" data-action="add">Add Item</button><button type="button" data-action="delete">Delete Item</button>
     <button type="button" data-action="back">Move Back</button><button type="button" data-action="front">Move Forward</button>

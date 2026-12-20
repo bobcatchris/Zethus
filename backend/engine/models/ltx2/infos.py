@@ -71,7 +71,7 @@ Higher values can improve image quality and reference adherence, but take more t
 ## Audio Options
 
 - `Generate Video & Soundtrack based on Text Prompt`: no audio file is needed. The prompt drives both the visuals and the generated soundtrack.
-- `Generate Video based on Soundtrack and Text Prompt`: upload an Audio Prompt to guide timing, rhythm, speech, or sound events. If you leave it blank, WanGP uses null audio so the model is not driven by a real soundtrack. When the audio covers the generated window, it is normally reused as the final output audio.
+- `Generate Video based on Soundtrack and Text Prompt`: upload an Audio Prompt to guide timing, rhythm, speech, or sound events. If you leave it blank, Zethus uses null audio so the model is not driven by a real soundtrack. When the audio covers the generated window, it is normally reused as the final output audio.
 - `Generate Video based on Control Video + its Audio Track and Text Prompt`: the audio track is extracted from the Control Video and used like the soundtrack prompt. This requires a Control Video with an audio track. When that track covers the generated window, it is normally reused as the final output audio.
 - `Generate Audio based on Control Video and Text Prompt`: generates audio from a raw Control Video plus the text prompt. It requires `LTX2 Raw Format / Control Video for Ic Lora` and is not compatible with pose/depth/canny/HDR/outpainting/mask/injected-frame modes.
 - `Generate Video based on Reference Voice (ID-LoRA) and Text Prompt`: available when the ID-LoRA option is listed. Provide a reference voice/audio sample and describe the on-camera speaker and speech in the prompt.
@@ -85,7 +85,7 @@ If the Control Video or Control Audio has a shorter duration than the number of 
 
 ## Control Video & Audio Timing With Video Continuation
 
-When you use an Audio Prompt or the Control Video audio track, WanGP slices the audio per sliding window so each window receives the matching part of the soundtrack.
+When you use an Audio Prompt or the Control Video audio track, Zethus slices the audio per sliding window so each window receives the matching part of the soundtrack.
 
 Sliding Window overlap frames are used for continuity and then removed from the final stitched video. Their matching audio is also used only to help the next window start smoothly.
 
@@ -114,7 +114,7 @@ Recognized system LoRA signatures:
 - `ic-lora-ingredients`: Ingredients IC-LoRA used by the 22B Ingredients Reference Sheet process.
 - `id-lora-celebvhq`: ID-LoRA used by the reference voice workflow.
 
-To change one of these, manually select a LoRA whose filename contains the same recognized signature, then set its multipliers in the LoRAs tab. Because your selected LoRA has the recognized signature, WanGP skips the automatic default and uses your selected one instead.
+To change one of these, manually select a LoRA whose filename contains the same recognized signature, then set its multipliers in the LoRAs tab. Because your selected LoRA has the recognized signature, Zethus skips the automatic default and uses your selected one instead.
 
 Use a single number for one weight, such as `0.7`. Use `phase1;phase2` for two-phase generation, such as `0;1`, `1;0`, or `0.25;0.5`.
 
@@ -193,7 +193,7 @@ Refer to images in their displayed upload order when describing their roles. Kee
 
 ## Reference Image Preparation
 
-Subject or object references work best on a plain white background. If your non-background references are not already isolated on white, keep `Remove Background behind MSR Subjects / Objects` enabled so WanGP removes the subject background and places it on white.
+Subject or object references work best on a plain white background. If your non-background references are not already isolated on white, keep `Remove Background behind MSR Subjects / Objects` enabled so Zethus removes the subject background and places it on white.
 
 Character sheets are recommended for character references: use an image that shows the same character from several points of view, poses, or close-up/detail angles. This gives MSR more identity and clothing information than a single portrait.
 
@@ -213,7 +213,7 @@ LTX2_MSR_V2_INFOS = LTX2_MSR_INFOS + """
 
 ## **MSR Reference Video Length** (MSR V2 only)
 
-Leave this on `Auto` for normal use. WanGP automatically gives each uploaded subject enough reference space and keeps the background separate:
+Leave this on `Auto` for normal use. Zethus automatically gives each uploaded subject enough reference space and keeps the background separate:
 
 - 1 subject: `17`
 - 2 subjects: `33`

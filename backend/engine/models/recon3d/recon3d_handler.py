@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from .prompts import (DA3_DEEPY_INFOS, DA3_INFOS, DEEPY_PROMPT_INFOS, MAPANYTHING_DEEPY_INFOS, MAPANYTHING_INFOS, MOGE2_DEEPY_INFOS, MOGE2_INFOS,
                       PROMPT_INFOS)
 from .settings import CUSTOM_SETTINGS, MOGE2_MODES
@@ -84,7 +84,7 @@ class family_handler:
             return []
         from preprocessing.depth_anything_v3.assets import query_download_def
 
-        return [query_download_def(metric=False)]  # the checkpoint of WanGP's Depth Anything 3 depth preprocessor (DA3-LARGE-1.1)
+        return [query_download_def(metric=False)]  # the checkpoint of Zethus's Depth Anything 3 depth preprocessor (DA3-LARGE-1.1)
 
     @staticmethod
     def validate_generative_settings(base_model_type, model_def, inputs):

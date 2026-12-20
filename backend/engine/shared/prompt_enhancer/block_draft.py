@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Optional parallel draft checkpoints for Qwen3.8/Bonsai 27B."""
 import json
 
@@ -20,7 +20,7 @@ def ensure_block_draft_assets(process_files_def, method, variant, backend):
     if variant != "27b":
         raise ValueError("Parallel draft models require Qwen3.8-27B or Bonsai 2 27B.")
     spec = block_draft_spec(method, bonsai=backend == "gguf_ptq1")
-    process_files_def(repoId="DeepBeepMeep/Wan2.1", sourceFolderList=[spec["folder"]], fileList=[[spec["config"], spec["weights"]]])
+    process_files_def(repoId="the mmgp author/Wan2.1", sourceFolderList=[spec["folder"]], fileList=[[spec["config"], spec["weights"]]])
 
 
 def _load_draft_config(config_path):

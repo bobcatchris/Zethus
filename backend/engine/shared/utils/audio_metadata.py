@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import struct
 from typing import Optional
 import json
@@ -100,7 +100,7 @@ def read_wav_text_chunk(path: str, fourcc: bytes = b'json', encoding: str = 'utf
 
     return None
 
-def _write_mp3_text_tag(path: str, text: str, tag_key: str = "WanGP") -> None:
+def _write_mp3_text_tag(path: str, text: str, tag_key: str = "Zethus") -> None:
     try:
         from mutagen.id3 import ID3, ID3NoHeaderError, TXXX
     except Exception as exc:
@@ -117,7 +117,7 @@ def _write_mp3_text_tag(path: str, text: str, tag_key: str = "WanGP") -> None:
     tag.save(path)
 
 
-def _read_mp3_text_tag(path: str, tag_key: str = "WanGP") -> Optional[str]:
+def _read_mp3_text_tag(path: str, tag_key: str = "Zethus") -> Optional[str]:
     try:
         from mutagen.id3 import ID3, ID3NoHeaderError, TXXX, COMM
     except Exception:
@@ -146,7 +146,7 @@ def save_audio_metadata(path, configs):
     elif ext == ".flac":
         from mutagen.flac import FLAC
         audio = FLAC(path)
-        audio["WanGP"] = payload
+        audio["Zethus"] = payload
         audio.save()
     else:
         raise ValueError(f"Unsupported audio metadata format: {ext}")
@@ -160,7 +160,7 @@ def read_audio_metadata(path):
         raw = read_wav_text_chunk(path)
     elif ext == ".flac":
         from mutagen.flac import FLAC
-        values = FLAC(path).get("WanGP", [])
+        values = FLAC(path).get("Zethus", [])
         raw = values[0] if values else None
     else:
         return None
@@ -337,8 +337,8 @@ def _get_file_creation_datetime(path):
     return datetime.fromtimestamp(os.path.getmtime(path))
 
 
-def resolve_audio_creation_datetime(path, wangp_metadata=None):
-    metadata = wangp_metadata
+def resolve_audio_creation_datetime(path, zethus_metadata=None):
+    metadata = zethus_metadata
     if metadata is None:
         try:
             metadata = read_audio_metadata(path)

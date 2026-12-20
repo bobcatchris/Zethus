@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 import os
 import pickle
@@ -55,7 +55,7 @@ def patch_pretrained_tokenizer_fast(allow_paths=None):
         return
 
     cls = tuf.PreTrainedTokenizerFast
-    if getattr(cls, "_wan2gp_fast_init_patched", False):
+    if getattr(cls, "_zethus_fast_init_patched", False):
         return
 
     if _ORIG_FAST_INIT is None:
@@ -167,7 +167,7 @@ def patch_pretrained_tokenizer_fast(allow_paths=None):
             pass
 
     cls.__init__ = _patched_init
-    cls._wan2gp_fast_init_patched = True
+    cls._zethus_fast_init_patched = True
 
 
 def unpatch_pretrained_tokenizer_fast():
@@ -179,10 +179,10 @@ def unpatch_pretrained_tokenizer_fast():
     except Exception:
         return
     cls = tuf.PreTrainedTokenizerFast
-    if not getattr(cls, "_wan2gp_fast_init_patched", False):
+    if not getattr(cls, "_zethus_fast_init_patched", False):
         return
     cls.__init__ = _ORIG_FAST_INIT
-    cls._wan2gp_fast_init_patched = False
+    cls._zethus_fast_init_patched = False
 
 
 def _get_transformers_version():

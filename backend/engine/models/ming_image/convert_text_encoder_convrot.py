@@ -1,6 +1,6 @@
 """Reproduce the BailingMM2 ConvRot file from its prepared BF16 checkpoint.
 
-The initial release was generated through a temporary WanGP load-only hook;
+The initial release was generated through a temporary Zethus load-only hook;
 that hook was removed after verification.  This script keeps the conversion
 repeatable without adding conversion work to normal model loading.
 """

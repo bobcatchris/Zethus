@@ -11,9 +11,9 @@ https://github.com/black-forest-labs/flux-3-image-klein
 Revision: 458dcc00e4719f65be0d9a611d52d9cf86ba980d
 Copyright Black Forest Labs. Apache License 2.0; see LICENSE.
 Adaptations preserve the user's language, support requested display-copy authoring,
-and use WanGP's generation-context placeholders.
+and use Zethus's generation-context placeholders.
 
-Qwen3-VL components are reused from WanGP's local Transformers implementation.
+Qwen3-VL components are reused from Zethus's local Transformers implementation.
 Copyright 2025 The Qwen Team and The HuggingFace Inc. team; Apache License 2.0.
 
 Model weights have separate terms; see WEIGHTS_LICENSE.md and WEIGHTS_NOTICE.md.

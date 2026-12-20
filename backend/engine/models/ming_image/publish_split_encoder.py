@@ -14,7 +14,7 @@ from pathlib import Path
 from huggingface_hub import CommitOperationDelete, HfApi
 
 
-REPO = "DeepBeepMeep/MingImage"
+REPO = "the mmgp author/MingImage"
 NEW_FILES = tuple(
     f"{folder}/{name}_{variant}.safetensors"
     for variant in ("bf16", "int8_convrot")
@@ -38,9 +38,9 @@ OLD_FILES = tuple(
 )
 CARD_SECTION = """## Ming Image checkpoints
 
-WanGP includes Ming Image 0.1 Design for image generation and editing, and Design-Layer for decomposing a reference image into RGBA layers. Both use the same Bailing language model and vision tower. The Bailing core is in `BailingMM2-Ming-Image/` alongside its tokenizer, and the vision tower plus image projection are in `ming_image_shared/`. Each variant's connector, FFN and conditioning projections are in `ming_image/conditioning_*` or `ming_image_layer/conditioning_*`. Select matching BF16 or INT8 ConvRot files for all three encoder pieces.
+Zethus includes Ming Image 0.1 Design for image generation and editing, and Design-Layer for decomposing a reference image into RGBA layers. Both use the same Bailing language model and vision tower. The Bailing core is in `BailingMM2-Ming-Image/` alongside its tokenizer, and the vision tower plus image projection are in `ming_image_shared/`. Each variant's connector, FFN and conditioning projections are in `ming_image/conditioning_*` or `ming_image_layer/conditioning_*`. Select matching BF16 or INT8 ConvRot files for all three encoder pieces.
 
-The diffusion transformer single-file checkpoints remain at the repository root. Design and Design-Layer use their respective transformer and conditioning weights and share the VAE in `ming_image/`. WanGP downloads and loads the required pieces automatically. The vision tower is a separate MMGP model, so text-only generation does not need to load it to the GPU.
+The diffusion transformer single-file checkpoints remain at the repository root. Design and Design-Layer use their respective transformer and conditioning weights and share the VAE in `ming_image/`. Zethus downloads and loads the required pieces automatically. The vision tower is a separate MMGP model, so text-only generation does not need to load it to the GPU.
 
 Upstream checkpoints: [Design](https://huggingface.co/inclusionAI/Ming-Image-0.1-Design) and [Design-Layer](https://huggingface.co/inclusionAI/Ming-Image-0.1-Design-Layer). The released code and model assets are MIT licensed.
 """

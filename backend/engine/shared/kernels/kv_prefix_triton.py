@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Kernels of the attention kit's cached prefixes (shared.attention_kit): q8 keys / values (int8 per token, head and 32 channels with
 FP16 scales, the LM engines' q8 format) dequantized through strides into a 16-bit buffer (a head group of a prefix into the joined keys
 or values, a prefix of one batch item broadcast to all), and two attentions of the same queries over separate key sets merged in place by
@@ -14,7 +14,7 @@ from .bf16_bits import bf16_bits_to_fp32, fp32_to_bf16_bits
 from .dispatch import device_supported
 from .triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_kv_prefix", 2, "Attention")
+_TUNER = LaunchTuner("zethus_kv_prefix", 2, "Attention")
 _TUNE_TOKENS = 4096
 _RUNTIME = ["TOKENS", "DB", "DT", "DH", "SB", "ST", "SH", "OB", "OT", "OH"]
 

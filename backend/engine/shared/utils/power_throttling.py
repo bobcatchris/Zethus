@@ -1,8 +1,8 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Windows power throttling opt-out for the WanGP process.
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Windows power throttling opt-out for the Zethus process.
 
 Windows may run the processes of a minimized or background application at a reduced CPU speed (EcoQoS power throttling).
-WanGP's main thread feeds the GPU, so a throttled CPU slows down the steps where the GPU waits for it, sometimes several
+Zethus's main thread feeds the GPU, so a throttled CPU slows down the steps where the GPU waits for it, sometimes several
 times. The opt-out is a per-process setting: it changes no system configuration and ends with the process.
 """
 from __future__ import annotations

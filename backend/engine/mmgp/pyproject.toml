@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 [build-system]
 requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 name = "mmgp"
 version = "4.3.0"
 authors = [
-  { name = "deepbeepmeep", email = "deepbeepmeep@yahoo.com" },
+  { name = "mmgp-author", email = "mmgp-author@yahoo.com" },
 ]
 description = "Memory Management for the GPU Poor"
 readme = "README.md"

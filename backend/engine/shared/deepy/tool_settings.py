@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import copy
@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from shared.utils.settings_bundle import SETTINGS_BUNDLE_ATTACHMENT_KEYS, WAN_GP_SETTINGS_SUFFIXES, is_wangp_settings_filename, load_first_settings_from_queue_zip
+from shared.utils.settings_bundle import SETTINGS_BUNDLE_ATTACHMENT_KEYS, WAN_GP_SETTINGS_SUFFIXES, is_zethus_settings_filename, load_first_settings_from_queue_zip
 from shared.utils.loras_mutipliers import merge_loras_settings
 from shared.deepy.config import (
     DEEPY_DEFAULT_EDIT_IMAGE,
@@ -153,7 +153,7 @@ def _get_configured_tool_variant(tool_name: str) -> str:
 
 def _looks_like_linked_variant(value: Any) -> bool:
     text = str(value or "").strip().strip('"').replace("\\", "/")
-    if len(text) == 0 or not is_wangp_settings_filename(text):
+    if len(text) == 0 or not is_zethus_settings_filename(text):
         return False
     if text.startswith("/") or text.startswith("./") or text.startswith("../"):
         return False
@@ -340,9 +340,9 @@ def get_tool_variant_model_def(tool_name: str, variant: Any) -> dict[str, Any] |
     return dict(model_def or {}) if isinstance(model_def, dict) else None
 
 
-def resolve_wangp_settings_file(state: Any, selected_value: Any) -> Path | None:
+def resolve_zethus_settings_file(state: Any, selected_value: Any) -> Path | None:
     value = str(selected_value or "").strip()
-    if len(value) == 0 or "/" in value or "\\" in value or not is_wangp_settings_filename(value):
+    if len(value) == 0 or "/" in value or "\\" in value or not is_zethus_settings_filename(value):
         return None
     get_state_model_type = _get_main_callable("get_state_model_type")
     get_lora_dir = _get_main_callable("get_lora_dir")
@@ -359,7 +359,7 @@ def resolve_wangp_settings_file(state: Any, selected_value: Any) -> Path | None:
     return None
 
 
-def _load_wangp_settings_payload(source_path: Path) -> dict[str, Any]:
+def _load_zethus_settings_payload(source_path: Path) -> dict[str, Any]:
     source_path = Path(source_path).resolve()
     if source_path.suffix.lower() == ".zip":
         payload, source_task_count = load_first_settings_from_queue_zip(source_path, SETTINGS_BUNDLE_ATTACHMENT_KEYS)
@@ -369,7 +369,7 @@ def _load_wangp_settings_payload(source_path: Path) -> dict[str, Any]:
         with source_path.open("r", encoding="utf-8") as reader:
             payload = json.load(reader)
     if not isinstance(payload, dict):
-        raise TypeError(f"WanGP settings file '{Path(source_path).name}' must contain a JSON object.")
+        raise TypeError(f"Zethus settings file '{Path(source_path).name}' must contain a JSON object.")
     return payload
 
 
@@ -436,7 +436,7 @@ def _resolve_tool_lora_dir(tool_name: str, variant: str) -> tuple[str, Path]:
         raise ValueError(f"Deepy preset '{variant}' for tool '{tool_name}' does not define a model_type.")
     get_lora_dir = _get_main_callable("get_lora_dir")
     if not callable(get_lora_dir):
-        raise RuntimeError("WanGP get_lora_dir(model_type) is not available.")
+        raise RuntimeError("Zethus get_lora_dir(model_type) is not available.")
     return model_type, Path(get_lora_dir(model_type))
 
 
@@ -486,7 +486,7 @@ def _add_unique_flags(value: Any, flags: str) -> str:
     return text
 
 
-def validate_wangp_settings_payload_for_tool(tool_name: str, payload: dict[str, Any]) -> str | None:
+def validate_zethus_settings_payload_for_tool(tool_name: str, payload: dict[str, Any]) -> str | None:
     lookup_name = str(tool_name or "").strip()
     if lookup_name not in _TOOL_TEMPLATE_VALIDATION_ERRORS:
         return None
@@ -510,15 +510,15 @@ def validate_wangp_settings_payload_for_tool(tool_name: str, payload: dict[str, 
     return None if checks.get(lookup_name, True) else _TOOL_TEMPLATE_VALIDATION_ERRORS[lookup_name]
 
 
-def validate_wangp_settings_for_tool(tool_name: str, source_path: Path) -> str | None:
-    return validate_wangp_settings_payload_for_tool(tool_name, _load_wangp_settings_payload(source_path))
+def validate_zethus_settings_for_tool(tool_name: str, source_path: Path) -> str | None:
+    return validate_zethus_settings_payload_for_tool(tool_name, _load_zethus_settings_payload(source_path))
 
 
 def build_linked_tool_variant(state: Any, source_path: Path) -> str:
     source_file = Path(source_path).resolve()
     if not source_file.is_file() or source_file.suffix.lower() not in WAN_GP_SETTINGS_SUFFIXES:
         raise FileNotFoundError(f"Deepy source settings file not found: {source_file}")
-    payload = _load_wangp_settings_payload(source_file)
+    payload = _load_zethus_settings_payload(source_file)
     model_type = str(payload.get("model_type", "")).strip()
     if len(model_type) == 0:
         get_state_model_type = _get_main_callable("get_state_model_type")
@@ -645,8 +645,8 @@ def _load_live_tool_preset(tool_name: str, variant: str, preset_path: Path) -> d
         cached_payload = cached.get("payload", None)
         if isinstance(cached_payload, dict):
             return cached_payload
-    payload = _load_wangp_settings_payload(resolved_path)
-    eligibility_error = str(validate_wangp_settings_payload_for_tool(tool_name, payload) or "").strip()
+    payload = _load_zethus_settings_payload(resolved_path)
+    eligibility_error = str(validate_zethus_settings_payload_for_tool(tool_name, payload) or "").strip()
     _LIVE_FILE_PRESET_CACHE[cache_key] = {
         "path": str(resolved_path),
         "mtime_ns": mtime_ns,
@@ -844,7 +844,7 @@ __all__ = [
     "load_tool_preset",
     "refresh_tool_presets",
     "resolve_tool_variant",
-    "resolve_wangp_settings_file",
-    "validate_wangp_settings_for_tool",
-    "validate_wangp_settings_payload_for_tool",
+    "resolve_zethus_settings_file",
+    "validate_zethus_settings_for_tool",
+    "validate_zethus_settings_payload_for_tool",
 ]

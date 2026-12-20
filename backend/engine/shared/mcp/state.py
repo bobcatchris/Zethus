@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Small durable MCP receipts and transfer grants; never stores media bytes."""
 
 import base64
@@ -14,7 +14,7 @@ from pathlib import Path
 class MCPState:
     def __init__(self, root, scope="external"):
         identity = hashlib.sha256(f"{Path(root).resolve()}\n{scope}".encode()).hexdigest()[:24]
-        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "WanGP" / "mcp" / identity
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache")) / "Zethus" / "mcp" / identity
         base.mkdir(parents=True, exist_ok=True)
         self.path = base / "state.sqlite3"
         with self.transaction() as db:

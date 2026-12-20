@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -28,18 +28,18 @@ class OpenCodeConfigUI:
 
 
 def create_opencode_config_ui(gr, profile: dict[str, Any], *, visible: bool, lock_config: bool) -> OpenCodeConfigUI:
-    with gr.Group(visible=visible, elem_classes=["wangp-transparent-group"]) as group:
-        gr.Markdown("**OpenCode setup** — install and authenticate providers in OpenCode outside WanGP. [Provider authentication help](https://opencode.ai/docs/providers/). Provider credentials remain in OpenCode; optional server Basic Auth is read at runtime from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` and is not saved. Refresh lists only providers currently configured in OpenCode. Custom configuration below is saved verbatim, so use OpenCode authentication or environment-variable references instead of putting secrets in it.")
+    with gr.Group(visible=visible, elem_classes=["zethus-transparent-group"]) as group:
+        gr.Markdown("**OpenCode setup** — install and authenticate providers in OpenCode outside Zethus. [Provider authentication help](https://opencode.ai/docs/providers/). Provider credentials remain in OpenCode; optional server Basic Auth is read at runtime from `OPENCODE_SERVER_USERNAME` / `OPENCODE_SERVER_PASSWORD` and is not saved. Refresh lists only providers currently configured in OpenCode. Custom configuration below is saved verbatim, so use OpenCode authentication or environment-variable references instead of putting secrets in it.")
         with gr.Row():
             executable = gr.Textbox(value=profile["executable"], label="OpenCode executable")
             base_url = gr.Textbox(value=profile["base_url"], label="OpenCode server URL")
-        with gr.Row(elem_classes=["wangp-bottom-aligned-row"]):
+        with gr.Row(elem_classes=["zethus-bottom-aligned-row"]):
             provider = gr.Dropdown(choices=opencode_provider_choices(profile["model_catalog"], profile["provider"]), value=profile["provider"], allow_custom_value=True, label="OpenCode provider")
             model = gr.Dropdown(choices=opencode_model_choices(profile["model_catalog"], profile["provider"], profile["model"]), value=profile["model"], allow_custom_value=True, label="OpenCode model")
             reasoning_effort = gr.Dropdown(choices=opencode_reasoning_effort_choices(profile["model_catalog"], profile["provider"], profile["model"], profile["reasoning_effort"]), value=profile["reasoning_effort"], allow_custom_value=True, label="Reasoning effort")
             refresh = gr.Button("Refresh", min_width=80, scale=0, interactive=not lock_config)
         status = gr.Markdown()
-        config = gr.Textbox(value=profile["config"], label="OpenCode configuration (JSON / JSONC, optional)", lines=6, info="Applied through OPENCODE_CONFIG_CONTENT only when WanGP starts the local OpenCode server. Do not enter API keys or tokens here.")
+        config = gr.Textbox(value=profile["config"], label="OpenCode configuration (JSON / JSONC, optional)", lines=6, info="Applied through OPENCODE_CONFIG_CONTENT only when Zethus starts the local OpenCode server. Do not enter API keys or tokens here.")
     return OpenCodeConfigUI(group, executable, base_url, provider, model, reasoning_effort, config, refresh, status)
 
 

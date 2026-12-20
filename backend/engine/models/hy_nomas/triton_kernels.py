@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused Hy-Nomas passes, FP32 arithmetic in registers:
 - the q / k norms and MRoPE of a PixelUMM decoder head in one pass (BF16 in memory). It follows the operation order of the PyTorch path
   (PixelAttention._norm_rope_: the T and HW halves of each head normalized by their own RMSNorm, weighted, rotated by the T / H / W
@@ -16,7 +16,7 @@ from triton.language.extra import libdevice
 
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_hy_nomas_kernels", 1, "Hy-Nomas")
+_TUNER = LaunchTuner("zethus_hy_nomas_kernels", 1, "Hy-Nomas")
 _TUNE_TOKENS = 2048  # tokens of a call timed per candidate
 
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Minimal MPS forward pass test - creates WanModel with random weights and tests inference on MPS."""
 import os, sys, gc, time
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -6,7 +6,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 print("=" * 60)
-print("Wan2GP MPS Forward Pass Test (Random Weights)")
+print("Zethus MPS Forward Pass Test (Random Weights)")
 print("=" * 60)
 
 # Step 1: Apply MPS patch early

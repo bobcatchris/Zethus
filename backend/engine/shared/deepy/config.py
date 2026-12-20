@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -470,7 +470,7 @@ def parse_deepy_file_system_paths(value: Any) -> list[tuple[str, str]]:
                 raise ValueError(f"Filesystem alias may contain only letters, numbers, '_' and '-': {alias}")
             key = alias.casefold()
             if re.fullmatch(r"outputs\d*", key):
-                raise ValueError(f"Filesystem alias is reserved for WanGP output folders: {alias}")
+                raise ValueError(f"Filesystem alias is reserved for Zethus output folders: {alias}")
             if key in aliases:
                 raise ValueError(f"Filesystem alias is used more than once: {alias}")
             aliases.add(key)
@@ -767,7 +767,7 @@ def deepy_requirement_error(server_config: dict[str, Any] | None) -> str:
     deepy_engine = resolve_role_engine(runtime_config, "deepy")
     if is_remote_engine(deepy_engine):
         if normalize_deepy_type(runtime_config.get(DEEPY_TYPE_KEY, DEEPY_TYPE_DEFAULT)) != DEEPY_TYPE_PRIME:
-            return "External LLM engines require Deepy Prime because only Deepy Prime exposes WanGP's MCP tools."
+            return "External LLM engines require Deepy Prime because only Deepy Prime exposes Zethus's MCP tools."
         return ""
     try:
         enhancer_enabled = local_enhancer_id(deepy_engine, runtime_config.get("enhancer_enabled", 0))

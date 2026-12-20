@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import importlib
@@ -17,11 +17,11 @@ except Exception:  # pragma: no cover
     _torch_is_fake_tensor = None
 
 # Env toggles
-_ENV_ENABLE = "WAN2GP_QUANTO_INT8_KERNEL"
-_ENV_DEBUG = "WAN2GP_QUANTO_INT8_DEBUG"
-_ENV_NATIVE_FALLBACK_MAX_M = "WAN2GP_QUANTO_INT8_NATIVE_FALLBACK_MAX_M"
-_ENV_PROFILE_SHAPES = "WAN2GP_QUANTO_INT8_PROFILE_SHAPES"
-_ENV_PROFILE_TIME = "WAN2GP_QUANTO_INT8_PROFILE_TIME"
+_ENV_ENABLE = "ZETHUS_QUANTO_INT8_KERNEL"
+_ENV_DEBUG = "ZETHUS_QUANTO_INT8_DEBUG"
+_ENV_NATIVE_FALLBACK_MAX_M = "ZETHUS_QUANTO_INT8_NATIVE_FALLBACK_MAX_M"
+_ENV_PROFILE_SHAPES = "ZETHUS_QUANTO_INT8_PROFILE_SHAPES"
+_ENV_PROFILE_TIME = "ZETHUS_QUANTO_INT8_PROFILE_TIME"
 
 # Set before generation; restart to discard graphs recorded with the old value.
 FUSED_CONVROT_ENABLED = True
@@ -45,7 +45,7 @@ _DEBUG_OVERRIDE: Optional[bool] = None
 _PATCH_STATE = SimpleNamespace(enabled=False, orig_forward=None, orig_embedding_forward=None)
 _BASE_PATCH_STATE = SimpleNamespace(enabled=False, orig_forward=None)
 _OPS_REGISTERED = False
-_OPS_NAMESPACE = "wan2gp_int8"
+_OPS_NAMESPACE = "zethus_int8"
 _OPS_LIBS = []
 _FUSED_LAUNCH_CACHE_MAX = 4096
 _FUSED_LAUNCH_CACHE = {}
@@ -537,7 +537,7 @@ def fused_convrot_linear(input, weight, bias):
     x2d = input.reshape(-1, input.shape[-1])
     scale = _prepare_weight_scale(weight._scale, weight.shape[0], input.device)
     if torch.compiler.is_compiling():
-        out = torch.ops.wan2gp_int8.convrot_int8_mm(x2d, weight._data, scale, bias)
+        out = torch.ops.zethus_int8.convrot_int8_mm(x2d, weight._data, scale, bias)
     else:
         out = _convrot_int8_mm(x2d, weight._data, scale, bias)
     return out.reshape(*input.shape[:-1], weight.shape[0])
@@ -546,7 +546,7 @@ def fused_convrot_linear(input, weight, bias):
 def _fused_quant_scaled_mm_call(x2d: torch.Tensor, qweight: torch.Tensor, qweight_scale: torch.Tensor, output_dtype: torch.dtype) -> torch.Tensor:
     if _TRITON_MODULE is not None and not _is_compiling_graph() and not (_is_fake_tensor(x2d) or _is_fake_tensor(qweight) or _is_fake_tensor(qweight_scale)):
         return _fused_quant_scaled_mm_direct_call(x2d, qweight, qweight_scale, output_dtype)
-    return torch.ops.wan2gp_int8.fused_quant_scaled_mm(x2d, qweight, qweight_scale, _encode_dtype(output_dtype))
+    return torch.ops.zethus_int8.fused_quant_scaled_mm(x2d, qweight, qweight_scale, _encode_dtype(output_dtype))
 
 
 def _scaled_int8_mm_call(
@@ -558,7 +558,7 @@ def _scaled_int8_mm_call(
 ) -> torch.Tensor:
     if _TRITON_MODULE is not None and not _is_compiling_graph() and not ( _is_fake_tensor(a_int8) or _is_fake_tensor(b_int8) or _is_fake_tensor(a_scale) or _is_fake_tensor(b_scale)):
         return _scaled_int8_mm_direct_call(a_int8, b_int8, a_scale, b_scale, output_dtype)
-    return torch.ops.wan2gp_int8.scaled_int8_mm(a_int8, b_int8, a_scale, b_scale, _encode_dtype(output_dtype))
+    return torch.ops.zethus_int8.scaled_int8_mm(a_int8, b_int8, a_scale, b_scale, _encode_dtype(output_dtype))
 
 
 def _use_int8_kernel(input: torch.Tensor, other: torch.Tensor) -> bool:

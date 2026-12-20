@@ -32,7 +32,7 @@ class EvaluationConfig:
 
 
 def parse_config(*args, **kwargs):
-    raise RuntimeError("The upstream Magi Human CLI config parser is not used in WanGP.")
+    raise RuntimeError("The upstream Magi Human CLI config parser is not used in Zethus.")
 
 
 __all__ = [

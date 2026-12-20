@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Shared microphone upload/transcription endpoint for Gradio and Deepy web."""
 from __future__ import annotations
 
@@ -186,7 +186,7 @@ def mount_voice_routes(app, *, get_service, dependencies=None, language=None):
                 raise HTTPException(409, "Another voice recording is being prepared or transcribed. Please wait.")
             job = RecordingPreparation(key, service)
             _preparations[key] = job
-            threading.Thread(target=job.run, name="wangp-voice-prepare", daemon=True).start()
+            threading.Thread(target=job.run, name="zethus-voice-prepare", daemon=True).start()
         try:
             while not job.ready.is_set():
                 if await request.is_disconnected():
@@ -229,7 +229,7 @@ def mount_voice_routes(app, *, get_service, dependencies=None, language=None):
                 raise HTTPException(409, "This recording has already been submitted.")
             job.submitted = True
         try:
-            path = await save_upload(file, Path(tempfile.gettempdir()) / "wangp" / "deepy_voice", limit=VOICE_LIMIT, extensions={".webm", ".mp4", ".m4a", ".wav", ".ogg", ".mp3", ".flac"})
+            path = await save_upload(file, Path(tempfile.gettempdir()) / "zethus" / "deepy_voice", limit=VOICE_LIMIT, extensions={".webm", ".mp4", ".m4a", ".wav", ".ogg", ".mp3", ".flac"})
             with _preparations_lock:
                 if job.done.is_set():
                     path.unlink(missing_ok=True)
@@ -253,7 +253,7 @@ def mount_voice_routes(app, *, get_service, dependencies=None, language=None):
         if voice_mode(get_service()._deps.get_server_config()) == "disabled":
             await file.close()
             raise HTTPException(403, "Microphone transcription is disabled in Configuration.")
-        directory = Path(tempfile.gettempdir()) / "wangp" / "deepy_voice"
+        directory = Path(tempfile.gettempdir()) / "zethus" / "deepy_voice"
         path = await save_upload(file, directory, limit=VOICE_LIMIT, extensions={".webm", ".mp4", ".m4a", ".wav", ".ogg", ".mp3", ".flac"})
         try:
             text = await run_in_threadpool(transcribe_recording, path, service=get_service(), language=recording_language())

@@ -1,4 +1,4 @@
-"""Single-GPU WanGP pipeline for Ming Image Design and Design-Layer.
+"""Single-GPU Zethus pipeline for Ming Image Design and Design-Layer.
 
 Weights remain on CPU after loading; MMGP owns residency and layer offload.
 """
@@ -260,8 +260,8 @@ class MingImagePipeline:
         self.diffusion._interrupt = bool(value)
 
     def prepare_preview_payload(self, latents, preview_meta=None):
-        # WanGP builds its callback around the transformer, so convert here
-        # before calling it. The scheduler supplies [B, C, H, W]; WanGP's
+        # Zethus builds its callback around the transformer, so convert here
+        # before calling it. The scheduler supplies [B, C, H, W]; Zethus's
         # image preview expects [C, T, H, W]. Copy to CPU synchronously.
         composite = latents[0, :, 0] if latents.ndim == 5 else latents[0]
         return {"latents": composite.unsqueeze(1).detach().to(device="cpu")}

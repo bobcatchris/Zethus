@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""LoRA hub of Deepy's web toolbox: find LoRAs on Civitai and Hugging Face that fit a WanGP model, and install one into that model's LoRA folder."""
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""LoRA hub of Deepy's web toolbox: find LoRAs on Civitai and Hugging Face that fit a Zethus model, and install one into that model's LoRA folder."""
 from __future__ import annotations
 
 import json
@@ -22,7 +22,7 @@ INSTALL_MB_DEFAULT = 2048
 INSTALL_MB_MAX = 8192
 DESCRIPTION_CHARS = 300
 CIVITAI_SORT = {"downloads": "Most Downloaded", "rating": "Highest Rated", "newest": "Newest"}
-# Civitai base-model names -> (WanGP family, LoRA folder name when only part of the family shares the LoRA format, else None)
+# Civitai base-model names -> (Zethus family, LoRA folder name when only part of the family shares the LoRA format, else None)
 CIVITAI_BASE_MODELS: dict[str, tuple[str, str | None]] = {
     "Flux.1 D": ("flux", None), "Flux.1 S": ("flux", None), "Flux.1 Kontext": ("flux", None), "Flux.1 Krea": ("flux", None), "Chroma": ("flux", None),
     "Flux.2 D": ("flux2", "flux2"), "Flux.2 Klein 9B": ("flux2", "flux2_klein_9b"), "Flux.2 Klein 9B-base": ("flux2", "flux2_klein_9b"), "Flux.2 Klein 4B": ("flux2", "flux2_klein_4b"), "Flux.2 Klein 4B-base": ("flux2", "flux2_klein_4b"),
@@ -36,7 +36,7 @@ CIVITAI_BASE_MODELS: dict[str, tuple[str, str | None]] = {
     "Wan Video": ("wan", None), "Wan Video 1.3B t2v": ("wan", "wan_1.3B"), "Wan Video 14B t2v": ("wan", "wan"), "Wan Video 14B i2v 480p": ("wan", "wan_i2v"), "Wan Video 14B i2v 720p": ("wan", "wan_i2v"),
     "Wan Video 2.2 TI2V-5B": ("wan2_2", "wan_5B"), "Wan Video 2.2 T2V-A14B": ("wan2_2", "wan"), "Wan Video 2.2 I2V-A14B": ("wan2_2", "wan"),
 }
-# Hugging Face base_model ids (lower-case substrings, specific first) -> WanGP family
+# Hugging Face base_model ids (lower-case substrings, specific first) -> Zethus family
 HF_BASE_MODELS: list[tuple[str, str]] = [
     ("flux.1-kontext", "flux"), ("flux.1", "flux"), ("chroma", "flux"), ("flux.2", "flux2"), ("flux-2", "flux2"), ("flux.3", "flux3"), ("flux-3", "flux3"), ("krea-2", "krea2"), ("krea2", "krea2"),
     ("qwen-image-2.1", "qwen_image_2"), ("qwen-image-21", "qwen_image_2"), ("qwen-image", "qwen"), ("z-image", "z_image"), ("moss", "moss_image"), ("minimax-h3", "minimax_h3"), ("h3-", "minimax_h3"), ("ideogram", "ideogram4"), ("hidream", "hidream"),
@@ -48,10 +48,10 @@ HF_SEARCH_HINT = {"flux": "flux", "flux2": "flux2", "flux3": "flux3", "krea2": "
 _ID = {"type": "string", "minLength": 1, "description": "A result id from lora_search (civitai:<version id>, huggingface:<repo>[#file]) or a Civitai / Hugging Face url."}
 ACTIONS = {
     "lora_search": {
-        "description": "Find LoRAs on Civitai and Hugging Face for a WanGP model: theme or style query, compatibility with the model's LoRA format, trigger words, size and popularity.",
+        "description": "Find LoRAs on Civitai and Hugging Face for a Zethus model: theme or style query, compatibility with the model's LoRA format, trigger words, size and popularity.",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "minLength": 1, "maxLength": 200, "description": "Theme, style, subject or effect, e.g. watercolor, film noir lighting, slow dolly zoom."},
-            "model_type": {"type": "string", "description": "The WanGP model the LoRA will be used with (its model_type, or its name when that names one model family): restricts the search to its base model and marks each result compatible or not. Without it, results of every base model are returned with the WanGP families they fit."},
+            "model_type": {"type": "string", "description": "The Zethus model the LoRA will be used with (its model_type, or its name when that names one model family): restricts the search to its base model and marks each result compatible or not. Without it, results of every base model are returned with the Zethus families they fit."},
             "source": {"type": "string", "enum": ["both", "civitai", "huggingface"], "default": "both"},
             "max_results": {"type": "integer", "minimum": 1, "maximum": 20, "default": PAGE_SIZE, "description": "Results per page."},
             "page": {"type": "integer", "minimum": 1, "default": 1, "description": "Page of the same search (next_page gives the call); later pages come from the session's cache, without new requests."},
@@ -62,10 +62,10 @@ ACTIONS = {
         "example": {"action": "lora_search", "arguments": {"query": "watercolor", "model_type": "krea2_turbo"}},
     },
     "lora_install": {
-        "description": "Download a LoRA found with lora_search into the LoRA folder of a WanGP model (a zip of several files, such as a HIGH / LOW noise pair, is unpacked there), check it is safetensors and return the file names for activated_loras with its trigger words. WanGP finds installed LoRAs by file name: nothing to copy.",
+        "description": "Download a LoRA found with lora_search into the LoRA folder of a Zethus model (a zip of several files, such as a HIGH / LOW noise pair, is unpacked there), check it is safetensors and return the file names for activated_loras with its trigger words. Zethus finds installed LoRAs by file name: nothing to copy.",
         "parameters": {"type": "object", "properties": {
             "id": _ID,
-            "model_type": {"type": "string", "minLength": 1, "description": "The WanGP model whose LoRA folder receives the file; the LoRA must be made for its base model unless force is set."},
+            "model_type": {"type": "string", "minLength": 1, "description": "The Zethus model whose LoRA folder receives the file; the LoRA must be made for its base model unless force is set."},
             "name": {"type": "string", "pattern": "^[^\\\\/:*?\"<>|]{1,120}$", "description": "Optional file name (no folder); defaults to the hub's file name."},
             "max_mb": {"type": "number", "minimum": 1, "maximum": INSTALL_MB_MAX, "default": INSTALL_MB_DEFAULT},
             "force": {"type": "boolean", "default": False, "description": "Install despite a base-model mismatch, or replace a file of the same name."},
@@ -132,7 +132,7 @@ def is_safetensors(path: Path) -> bool:
 
 
 class LoraHub:
-    """http: the WebSearch of the session (paced, cookie-aware, public-host checked requests); catalog(): WanGP model metadata records;
+    """http: the WebSearch of the session (paced, cookie-aware, public-host checked requests); catalog(): Zethus model metadata records;
     lora_dir(model_type): the model's LoRA folder; civitai_key(): the configured Civitai API key or ''."""
 
     def __init__(self, http, catalog: Callable[[], list[dict]], lora_dir: Callable[[str], str], civitai_key: Callable[[], str], hf_token: Callable[[], str] = lambda: ""):
@@ -140,7 +140,7 @@ class LoraHub:
         self._records: list[dict] | None = None
         self._cache: dict[tuple, tuple[float, list[dict], list[str]]] = {}
 
-    # ---- WanGP side
+    # ---- Zethus side
     def _models(self) -> list[dict]:
         if self._records is None:
             self._records = list(self._catalog())
@@ -167,8 +167,8 @@ class LoraHub:
                 close = [item["model_type"] for item in found][:8] or difflib.get_close_matches(model_type, types, n=4, cutoff=0.5)
                 hint = f" Candidates: {', '.join(f'{key} ({types[key]})' for key in close)}." if close else ""
                 if len(folders) > 1:
-                    raise ValueError(f"{model_type} names several WanGP models whose LoRAs are not interchangeable.{hint} Ask the user which one they use, unless the conversation already says (the model of a generation they mention), then pass its model_type.")
-                raise ValueError(f"{model_type} is not one WanGP model.{hint} Pass the model_type of the model (wangp_models lookup).")
+                    raise ValueError(f"{model_type} names several Zethus models whose LoRAs are not interchangeable.{hint} Ask the user which one they use, unless the conversation already says (the model of a generation they mention), then pass its model_type.")
+                raise ValueError(f"{model_type} is not one Zethus model.{hint} Pass the model_type of the model (zethus_models lookup).")
             model_type = record["model_type"]
         try:
             folder = Path(self._lora_dir(model_type))
@@ -183,7 +183,7 @@ class LoraHub:
         return labels
 
     def _target_of(self, base_model: str, source: str) -> tuple[str | None, str | None]:
-        """(WanGP family, LoRA folder name or None) a hub base-model name maps to."""
+        """(Zethus family, LoRA folder name or None) a hub base-model name maps to."""
         if source == "civitai":
             match = CIVITAI_BASE_MODELS.get(base_model) or next((value for name, value in CIVITAI_BASE_MODELS.items() if name.lower() == base_model.lower()), None)
             return match if match else (None, None)
@@ -197,10 +197,10 @@ class LoraHub:
         return sorted(names, key=lambda name: ("i2v" in name.casefold()) != i2v)
 
     def _fits(self, base_model: str, source: str, profile: dict[str, Any] | None) -> tuple[bool | None, str]:
-        """(compatible with the profile, or None without a profile; the WanGP families the base model fits as text)."""
+        """(compatible with the profile, or None without a profile; the Zethus families the base model fits as text)."""
         family, folder = self._target_of(base_model, source)
         if family is None:
-            return (None if profile is None else False), "no WanGP model uses this base model"
+            return (None if profile is None else False), "no Zethus model uses this base model"
         fits = f"{self._family_labels().get(family, family)} models" + (f" ({folder} LoRAs)" if folder else "")
         if profile is None:
             return None, fits

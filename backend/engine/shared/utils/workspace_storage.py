@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Independent media bundles and execution-local workspace destinations."""
 import hashlib
 import json
@@ -20,8 +20,8 @@ MODES = ('shared', 'dedicated')
 OUTPUT_KEYS = ('save_path', 'image_save_path', 'audio_save_path', 'mesh_save_path')
 GALLERY_KEYS = ('current_gallery_source', 'selected_video_time', *(key for source in GALLERY_SOURCES for key in (source.files_key, source.settings_key, source.selected_key, source.last_selected_key)))
 _hosts = weakref.WeakValueDictionary()
-_execution = ContextVar('wangp_workspace', default=None)
-_background = ContextVar('wangp_workspace_background', default=None)
+_execution = ContextVar('zethus_workspace', default=None)
+_background = ContextVar('zethus_workspace_background', default=None)
 _copy_lock = threading.RLock()
 _live_lock = threading.Lock()
 _live = {}  # (host id, workspace id) -> [gallery, users] while operations record outside the visible gallery
@@ -164,7 +164,7 @@ def workspace_generation(function=None, *, headless=None):
             host = headless(state)
         if host is None:
             if task.get('workspace_id'):
-                raise ValueError('This queue needs its workspace store. Open it in WanGP with the original Workspaces Root.')
+                raise ValueError('This queue needs its workspace store. Open it in Zethus with the original Workspaces Root.')
             return None
         workspace_id = task.get('workspace_id') or host.workspace_id
         # Agent jobs record in their own workspace and leave the host's user on the one they view.
@@ -211,7 +211,7 @@ def bundle_files(path):
         companion = path.with_suffix(suffix)
         if companion != path and companion.is_file():
             files[suffix] = companion
-    ledger = path.with_name(path.name + '.wangp-files.json')
+    ledger = path.with_name(path.name + '.zethus-files.json')
     if ledger.is_file():
         suffixes = json.loads(ledger.read_text(encoding='utf-8'))
         if not isinstance(suffixes, list):
@@ -244,7 +244,7 @@ def copy_bundle(source, directory):
         while True:
             stem = source.stem + (f' ({index})' if index else '')
             targets = {suffix: directory / (stem + suffix) for suffix in files}
-            ledger = directory / (stem + source.suffix + '.wangp-files.json')
+            ledger = directory / (stem + source.suffix + '.zethus-files.json')
             existing = [target.exists() for target in targets.values()]
             companions = [suffix for suffix in files if suffix != source.suffix]
             try:

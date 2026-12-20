@@ -2,7 +2,7 @@
 # Reuses the Veda / SageAttention-derived block-sparse INT8 kernel (models/minimax_h3/veda/sparse_int8.py, see its NOTICE and
 # SAGE_LICENSE) with 64-row query tiles: VSA's tiles are the kernel's key blocks.
 """Fast VSA fine stage: INT8 QK (one scale per 64-token block and head) and FP16 PV, as SageAttention 2 does for the dense attention
-WanGP selects by default; partial tiles are masked by their valid count. The exact BF16 kernel (kernel.py) serves Preserve Precision."""
+Zethus selects by default; partial tiles are masked by their valid count. The exact BF16 kernel (kernel.py) serves Preserve Precision."""
 import torch
 
 from shared.kernels.triton_tuner import LaunchTuner

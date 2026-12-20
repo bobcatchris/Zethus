@@ -17,7 +17,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-# Modified for WanGP.
+# Modified for Zethus.
 
 import itertools
 import logging as py_logging
@@ -1096,7 +1096,7 @@ class Qwen3_5VisionAttention(nn.Module):
             )
         else:
             # Other implementations: process each chunk separately.
-            # Route through WanGP's attention dispatcher rather than the
+            # Route through Zethus's attention dispatcher rather than the
             # transformers SDPA registry. Every other Qwen3-VL vision tower in
             # this repo (models/hidream, models/ideogram4) calls pay_attention;
             # going through torch SDPA here bypasses the dispatcher and, with

@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt) */
+/* Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt) */
 
 #assistant_chat_dock {
     --dock-gap: 14px;
@@ -2000,7 +2000,7 @@
     height: 7px;
     border-radius: 50%;
     background: rgba(255, 255, 255, 0.9);
-    animation: wangp-assistant-chat-pulse 1.18s infinite ease-in-out;
+    animation: zethus-assistant-chat-pulse 1.18s infinite ease-in-out;
 }
 
 .chat__status-dots span:nth-child(2) {
@@ -2654,7 +2654,7 @@
     color: #ecf4f9 !important;
 }
 
-@keyframes wangp-assistant-chat-pulse {
+@keyframes zethus-assistant-chat-pulse {
     0%, 80%, 100% { transform: scale(0.66); opacity: 0.46; }
     40% { transform: scale(1); opacity: 1; }
 }
@@ -2880,19 +2880,19 @@
 #assistant_chat_settings_panel .chat__template-modal-titlebar .chat__web-link { color: inherit; align-self: center; }
 
 /* Shared prompt dictation controls. */
-.wangp-voice-prompt [data-testid="block-info"] { position: relative; }
-.wangp-prompt-microphone { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; flex: 0 0 18px; width: 18px; min-width: 18px; height: 16px; min-height: 0; margin: 0 0 0 4px; padding: 0; border: 0; border-radius: 0; background: transparent; color: #175a79; cursor: pointer; }
-.wangp-prompt-microphone svg { width: 14px; height: 14px; }
-.wangp-prompt-microphone[hidden], #assistant_chat_microphone[hidden] { display: none !important; }
-.wangp-prompt-microphone.is-recording { color: #ad2434; }
-#wangp-voice-dialog { width: min(340px, 90vw); padding: 22px; border: 1px solid #b9cdda; border-radius: 18px; background: white; color: #173e54; font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; }
-#wangp-voice-dialog::backdrop { background: #173e5460; }
-#wangp-voice-dialog h3 { margin: 0 0 12px; font-size: 18px; }
-#wangp-voice-dialog p { margin: 0 0 18px; }
-#wangp-voice-dialog > div { display: flex; gap: 12px; }
-#wangp-voice-dialog button { flex: 1; padding: 9px; border: 0; border-radius: 9px; background: #e5eff5; color: #173e54; cursor: pointer; }
-#wangp-voice-dialog [data-voice-stop] { background: #145675; color: white; }
-#wangp-voice-dialog button:disabled { opacity: .5; cursor: default; }
+.zethus-voice-prompt [data-testid="block-info"] { position: relative; }
+.zethus-prompt-microphone { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; flex: 0 0 18px; width: 18px; min-width: 18px; height: 16px; min-height: 0; margin: 0 0 0 4px; padding: 0; border: 0; border-radius: 0; background: transparent; color: #175a79; cursor: pointer; }
+.zethus-prompt-microphone svg { width: 14px; height: 14px; }
+.zethus-prompt-microphone[hidden], #assistant_chat_microphone[hidden] { display: none !important; }
+.zethus-prompt-microphone.is-recording { color: #ad2434; }
+#zethus-voice-dialog { width: min(340px, 90vw); padding: 22px; border: 1px solid #b9cdda; border-radius: 18px; background: white; color: #173e54; font: 14px/1.5 ui-sans-serif, system-ui, sans-serif; }
+#zethus-voice-dialog::backdrop { background: #173e5460; }
+#zethus-voice-dialog h3 { margin: 0 0 12px; font-size: 18px; }
+#zethus-voice-dialog p { margin: 0 0 18px; }
+#zethus-voice-dialog > div { display: flex; gap: 12px; }
+#zethus-voice-dialog button { flex: 1; padding: 9px; border: 0; border-radius: 9px; background: #e5eff5; color: #173e54; cursor: pointer; }
+#zethus-voice-dialog [data-voice-stop] { background: #145675; color: white; }
+#zethus-voice-dialog button:disabled { opacity: .5; cursor: default; }
 
 /* One collapsible turn; no canonical card changes. */
 .chat__compact-preference { display: flex; align-items: center; gap: 8px; padding: 10px 4px; font-size: 14px; }
@@ -2915,12 +2915,12 @@
 
 /* Identify video thumbnails without loading a video element, in both galleries. */
 .media-card:has(> .media-play), .wv-thumb:has(> .media-play) { position: relative; }
-.media-card > .media-play, .wangp-workspace-viewer .wv-thumb > .media-play { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 36px; min-width: 36px; height: 36px; padding: 0; border: 1px solid #ffffffb3; border-radius: 50%; background: #102531b3 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M8 4 21 12 8 20Z'/%3E%3C/svg%3E") center / 20px 20px no-repeat; box-shadow: 0 1px 5px #0005; cursor: pointer; touch-action: manipulation; }
+.media-card > .media-play, .zethus-workspace-viewer .wv-thumb > .media-play { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 36px; min-width: 36px; height: 36px; padding: 0; border: 1px solid #ffffffb3; border-radius: 50%; background: #102531b3 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='white' d='M8 4 21 12 8 20Z'/%3E%3C/svg%3E") center / 20px 20px no-repeat; box-shadow: 0 1px 5px #0005; cursor: pointer; touch-action: manipulation; }
 .media-card > .media-play { top: calc(var(--media-thumbnail-height) / 2); }
 .media-play:hover { filter: brightness(1.2); }
 .media-play:focus-visible { outline: 3px solid #339ec6; outline-offset: 3px; }
 
 /* A tab hiding the gallery is displayed while its full-screen viewer shows chat media. */
-.tabitem.wangp-gallery-viewer-host { display: flex !important; }
+.tabitem.zethus-gallery-viewer-host { display: flex !important; }
 /* The 3D viewer of a chat asset is only shown full screen. */
-.wangp-chat-mesh-viewer:not(:fullscreen) { display: none; }
+.zethus-chat-mesh-viewer:not(:fullscreen) { display: none; }

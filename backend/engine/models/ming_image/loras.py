@@ -4,11 +4,11 @@ from shared.utils.lora_mapping import convert_lora_keys
 
 
 def preprocess_ming_loras(model, state_dict):
-    # Include both the upstream inner names and their WanGP wrapper names so
+    # Include both the upstream inner names and their Zethus wrapper names so
     # Diffusers/PEFT and flattened Kohya adapters use the shared converter.
     inner_names = {name for name, _ in model.transformer.named_modules() if name}
     names = inner_names | {name for name, _ in model.named_modules() if name}
-    converted = convert_lora_keys(state_dict, names, target="wangp", compose_lokr=True)
+    converted = convert_lora_keys(state_dict, names, target="zethus", compose_lokr=True)
     result = {}
     for key, value in converted.items():
         if not key.startswith("diffusion_model."):

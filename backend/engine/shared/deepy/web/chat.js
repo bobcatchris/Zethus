@@ -1,8 +1,8 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
-window.__wangpAssistantChatNS = window.__wangpAssistantChatNS || {};
-window.__wangpAssistantChatPending = window.__wangpAssistantChatPending || [];
-const WAC = window.__wangpAssistantChatNS;
+window.__zethusAssistantChatNS = window.__zethusAssistantChatNS || {};
+window.__zethusAssistantChatPending = window.__zethusAssistantChatPending || [];
+const WAC = window.__zethusAssistantChatNS;
 WAC.replayDepth = Number(WAC.replayDepth || 0);
 window.WAC = WAC;
 
@@ -212,7 +212,7 @@ WAC.dropdownChoiceTexts = function (component) {
   return texts;
 };
 
-WAC.findWanGpSettingsDropdown = function () {
+WAC.findZethusSettingsDropdown = function () {
   const cfg = WAC.gradioConfig();
   const components = cfg && Array.isArray(cfg.components) ? cfg.components : [];
   let fallback = null;
@@ -230,8 +230,8 @@ WAC.findWanGpSettingsDropdown = function () {
   return fallback;
 };
 
-WAC.getWanGpSettingsSelection = function () {
-  const located = WAC.findWanGpSettingsDropdown();
+WAC.getZethusSettingsSelection = function () {
+  const located = WAC.findZethusSettingsDropdown();
   if (!located || !located.component) return { value: '', label: '' };
   const component = located.component;
   const node = located.node || WAC.componentNode(component.id);
@@ -483,7 +483,7 @@ WAC.emptyMarkup = function (mode) {
       <div class="chat__empty-grid">
         <section class="chat__empty-section"><h3>What it does for you</h3><ul>
           <li>Plan and complete multi-step projects that create, inspect, edit, and combine several pieces of media.</li>
-          <li>Choose among available WanGP models and settings according to your goal, quality preference, and source media.</li>
+          <li>Choose among available Zethus models and settings according to your goal, quality preference, and source media.</li>
           <li>Build on Gallery items or existing files, then extract, transcribe, resize, add sound, upscale, or continue generating.</li>
           <li>Extend the workflow with other connected services when they are available.</li>
         </ul></section>
@@ -509,7 +509,7 @@ WAC.emptyMarkup = function (mode) {
         <li>Generate an image, video, speech clip, or song with your preferred templates and defaults.</li>
         <li>Handle focused edits and practical media tasks without requiring a complex workflow.</li>
         <li>Refer naturally to the selected, latest, or previous Gallery item.</li>
-        <li>See each generation and completed result in the normal WanGP queue and Galleries.</li>
+        <li>See each generation and completed result in the normal Zethus queue and Galleries.</li>
       </ul></section>
       <section class="chat__empty-section chat__empty-section--examples"><h3>Try asking</h3><ul>
         <li>Generate a square album cover showing a robot jazz band.</li>
@@ -1255,7 +1255,7 @@ WAC.ensureShell = function () {
   WAC.readSessionCatalogFromHost();
   WAC.syncSessionActionTooltips();
   WAC.bindSessionPickerControls(host);
-  if (host.dataset.wangpAssistantChatMounted === 'true' && WAC.shell()) {
+  if (host.dataset.zethusAssistantChatMounted === 'true' && WAC.shell()) {
     if (WAC.replayDepth <= 0) {
       WAC.showEmptyIfNeeded();
       WAC.syncDockState();
@@ -1283,7 +1283,7 @@ WAC.ensureShell = function () {
       </button>
     </section>
   `;
-  host.dataset.wangpAssistantChatMounted = 'true';
+  host.dataset.zethusAssistantChatMounted = 'true';
   WAC.bindSessionPickerControls(host);
   WAC.hydrate();
   WAC.syncDockVisibility();
@@ -1356,7 +1356,7 @@ WAC.createMessageNode = function (message) {
 
 WAC.markSyncRequired = function (event) {
   WAC.syncRequired = true;
-  window.dispatchEvent(new CustomEvent('wangp-assistant-chat-sync-required', { detail: { chatSessionId: WAC.chatSessionId, sequence: WAC.chatSequence, event: event || null } }));
+  window.dispatchEvent(new CustomEvent('zethus-assistant-chat-sync-required', { detail: { chatSessionId: WAC.chatSessionId, sequence: WAC.chatSequence, event: event || null } }));
   if (!WAC.syncRecoveryPending) {
     WAC.syncRecoveryPending = true;
     if (!WAC.requestCanonicalSync()) WAC.syncRecoveryPending = false;
@@ -1387,7 +1387,7 @@ WAC.liveTextNode = function (blockNode) {
 WAC.safeStreamingMarkdownUrl = function (value, image) {
   const raw = String(value || '').trim().replace(/^<|>$/g, '');
   if (!raw || /^javascript:/i.test(raw) || /^data:/i.test(raw)) return '';
-  if (raw.startsWith('/wangp_api/gallery/media/') || (!image && raw.startsWith('/wangp_api/download/'))) return raw;
+  if (raw.startsWith('/zethus_api/gallery/media/') || (!image && raw.startsWith('/zethus_api/download/'))) return raw;
   try {
     const resolved = new URL(raw, document.baseURI);
     return resolved.protocol === 'http:' || resolved.protocol === 'https:' ? resolved.href : '';
@@ -1507,9 +1507,9 @@ WAC.appendStreamingInlineMarkdown = function (parent, value) {
 
 WAC.resetStreamingMarkdown = function (node) {
   node.replaceChildren();
-  delete node.__wangpStreamingArrival;
+  delete node.__zethusStreamingArrival;
   const state = { source: '', buffer: '', inFence: false, fence: '', code: null, list: null, listType: '', table: null, tableHeader: null, blockBoundary: true, tail: null };
-  node.__wangpStreamingMarkdown = state;
+  node.__zethusStreamingMarkdown = state;
   return state;
 };
 
@@ -1677,7 +1677,7 @@ WAC.renderStreamingMarkdownLine = function (node, state, line) {
 WAC.renderStreamingMarkdown = function (node, value) {
   if (!node) return;
   const text = String(value || '');
-  let state = node.__wangpStreamingMarkdown;
+  let state = node.__zethusStreamingMarkdown;
   if (state && text === state.source) return;
   if (!state || !text.startsWith(state.source)) state = WAC.resetStreamingMarkdown(node);
   const delta = text.slice(state.source.length);
@@ -1686,7 +1686,7 @@ WAC.renderStreamingMarkdown = function (node, value) {
 
 // The reveal loop supplies only new text; completed Markdown stays untouched.
 WAC.appendStreamingMarkdown = function (node, delta) {
-  const state = node.__wangpStreamingMarkdown || WAC.resetStreamingMarkdown(node);
+  const state = node.__zethusStreamingMarkdown || WAC.resetStreamingMarkdown(node);
   if (state.tablePending) {
     const pending = state.tablePending;
     state.table.body.parentNode.remove();
@@ -1760,7 +1760,7 @@ WAC.clearStreamingReveals = function (root, flush = false) {
     if (root && root !== live && !root.contains(live)) continue;
     WAC.streamingReveals.delete(live);
     if (flush && live.isConnected) {
-      WAC.appendStreamingMarkdown(live, reveal.text.slice(live.__wangpStreamingMarkdown.source.length));
+      WAC.appendStreamingMarkdown(live, reveal.text.slice(live.__zethusStreamingMarkdown.source.length));
       if (reveal.finalEvent) WAC.finalizeBlock(reveal.finalEvent);
     }
   }
@@ -1772,14 +1772,14 @@ WAC.clearStreamingReveals = function (root, flush = false) {
 
 WAC.queueStreamingReveal = function (live, text) {
   const now = performance.now();
-  const start = live.__wangpStreamingMarkdown.source.length;
+  const start = live.__zethusStreamingMarkdown.source.length;
   if (text.length <= start) return;
   const reveal = WAC.streamingReveals.get(live) || { last: now, target: start };
   reveal.text = text;
   // Learn visible throughput per block, independently of the model, action and tokenizer.
   // Coalesced events within 50 ms form one sample; empty/final events are not arrivals.
-  let arrival = live.__wangpStreamingArrival;
-  if (!arrival) arrival = live.__wangpStreamingArrival = { at: now, length: text.length, interval: 250, rate: (text.length - start) * 2, measured: false };
+  let arrival = live.__zethusStreamingArrival;
+  if (!arrival) arrival = live.__zethusStreamingArrival = { at: now, length: text.length, interval: 250, rate: (text.length - start) * 2, measured: false };
   const elapsed = now - arrival.at;
   if (!reveal.finalEvent && text.length > arrival.length && elapsed >= 50) {
     const rate = (text.length - arrival.length) * 1000 / elapsed;
@@ -1810,9 +1810,9 @@ WAC.stepStreamingReveals = function (now) {
   if (ready.length) {
     const scrollState = WAC.captureAutoscrollState();
     for (const { live, reveal, animate } of ready) {
-      const start = live.__wangpStreamingMarkdown.source.length;
+      const start = live.__zethusStreamingMarkdown.source.length;
       const remaining = reveal.text.length - reveal.target;
-      const arrival = live.__wangpStreamingArrival;
+      const arrival = live.__zethusStreamingArrival;
       const bufferSeconds = Math.max(250, arrival.interval) / 1000;
       // Keep about one arrival interval in reserve. Correct excess/deficit gradually instead
       // of consuming the entire backlog on every chunk and pausing until the next one.
@@ -1943,7 +1943,7 @@ WAC.appendBlockText = function (event) {
   const known = WAC.incrementalMessageState(event.message_id).blocks[String(event.block_id)];
   if (known) { known.text = current + suffix; known.finalized = false; }
   else WAC.rememberBlock(event, node, current + suffix, false);
-  if (!live.__wangpStreamingMarkdown) WAC.renderStreamingMarkdown(live, current);
+  if (!live.__zethusStreamingMarkdown) WAC.renderStreamingMarkdown(live, current);
   const reveal = WAC.streamingReveals.get(live);
   if (reveal) reveal.finalEvent = null;
   WAC.queueStreamingReveal(live, current + suffix);
@@ -1964,7 +1964,7 @@ WAC.replaceBlockText = function (event) {
 WAC.finalizeBlock = function (event) {
   const live = WAC.liveTextNode(WAC.blockNode(event.message_id, event.block_id));
   const reveal = WAC.streamingReveals.get(live);
-  if (reveal && WAC.shouldRevealStreamingText(live) && String(event.text || '').startsWith(live.__wangpStreamingMarkdown.source)) {
+  if (reveal && WAC.shouldRevealStreamingText(live) && String(event.text || '').startsWith(live.__zethusStreamingMarkdown.source)) {
     reveal.finalEvent = event;
     WAC.queueStreamingReveal(live, String(event.text || ''));
     const known = WAC.incrementalMessageState(event.message_id).blocks[String(event.block_id)];
@@ -2637,7 +2637,7 @@ WAC.installDockBridge = function () {
     if (document.hidden) WAC.clearStreamingReveals(null, true);
   });
   WAC.dockOpen = false;
-  try { window.localStorage.removeItem('wangp-assistant-chat-open'); } catch (_error) {}
+  try { window.localStorage.removeItem('zethus-assistant-chat-open'); } catch (_error) {}
   document.addEventListener('beforeinput', (event) => {
     const input = WAC.requestInput();
     // A pending resize has already moved the layout; keep the intent captured before it.
@@ -2857,9 +2857,9 @@ if (!WAC.init) {
 }
 
 setTimeout(() => { WAC.ensureShell(); WAC.syncDeepyTypePreview(); WAC.handleEventNodeMutation(); WAC.readEventSource(); WAC.syncDockState(); WAC.syncDockLayout(); WAC.syncComposerLayout(); }, 50);
-if (window.__wangpAssistantChatPending.length > 0) {
-  const pending = window.__wangpAssistantChatPending.slice();
-  window.__wangpAssistantChatPending.length = 0;
+if (window.__zethusAssistantChatPending.length > 0) {
+  const pending = window.__zethusAssistantChatPending.slice();
+  window.__zethusAssistantChatPending.length = 0;
   for (const payload of pending) WAC.consumePayload(payload);
 }
 window.applyAssistantChatEvent = function (payload) {

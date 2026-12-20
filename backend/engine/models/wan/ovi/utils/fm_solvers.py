@@ -1,7 +1,7 @@
 # Copied from https://github.com/huggingface/diffusers/blob/main/src/diffusers/schedulers/scheduling_dpmsolver_multistep.py
 # Convert dpm solver for flow matching
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
-# Modified for WanGP.
+# Modified for Zethus.
 
 import inspect
 import math

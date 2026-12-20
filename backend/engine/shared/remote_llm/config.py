@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import os
@@ -60,7 +60,7 @@ OPENCODE_AUTOMATIC_MODEL_LABEL = "Automatic (provider default)"
 AUTOMATIC_REASONING_EFFORT_LABEL = "Automatic (model default)"
 
 REMOTE_ENGINES = frozenset({ENGINE_CODEX, ENGINE_CLAUDE, ENGINE_OPENCODE, ENGINE_OPENAI}) | frozenset(EXTERNAL_REMOTE_ENGINES)
-# Engines that proxy WanGP's MCP tool loop (Deepy Prime). A plain chat server cannot run tools.
+# Engines that proxy Zethus's MCP tool loop (Deepy Prime). A plain chat server cannot run tools.
 TOOL_CAPABLE_ENGINES = frozenset({ENGINE_CODEX, ENGINE_CLAUDE, ENGINE_OPENCODE})
 ENGINE_LABELS = {ENGINE_CODEX: "Codex", ENGINE_CLAUDE: "Claude Code", ENGINE_OPENCODE: "OpenCode", ENGINE_OPENAI: "llama.cpp server"}
 LOCAL_ENGINE_TO_ENHANCER_ID = {
@@ -121,8 +121,8 @@ REMOTE_CAPABILITIES = EngineCapabilities(
     manages_compaction=True,
 )
 LOCAL_CAPABILITIES = EngineCapabilities(
-    execution_location="wangp_local",
-    runtime_owner="wangp",
+    execution_location="zethus_local",
+    runtime_owner="zethus",
     requires_internet=False,
     data_leaves_machine=False,
     uses_local_gpu=True,
@@ -470,7 +470,7 @@ def validate_llm_config(server_config: dict[str, Any] | None, *, deepy_enabled: 
     tool_remote_engines = {engine for engine in remote_engines if engine in TOOL_CAPABLE_ENGINES}
     if tool_remote_engines and (int(deepy_enabled or 0) != 1 or str(deepy_type or "").strip().lower() != "prime"):
         names = ", ".join(sorted(ENGINE_LABELS.get(engine, engine.title()) for engine in tool_remote_engines))
-        raise ValueError(f"{names} requires Deepy Prime because only Deepy Prime exposes WanGP's MCP tools. Select Deepy Prime before saving.")
+        raise ValueError(f"{names} requires Deepy Prime because only Deepy Prime exposes Zethus's MCP tools. Select Deepy Prime before saving.")
     if ENGINE_CODEX in remote_engines:
         from .codex_config import validate_codex_profile
         validate_codex_profile(normalized["profiles"][ENGINE_CODEX])
@@ -491,4 +491,4 @@ def privacy_warning(server_config: dict[str, Any] | None) -> str:
                         if engine in REMOTE_ENGINES and engine_capabilities(server_config, engine).data_leaves_machine})
     if not providers:
         return ""
-    return f"**Internet connection required. Prompts, attached images, uploaded media frames, and relevant WanGP tool results may be sent to {', '.join(providers)}. Privacy, retention, and processing are governed by those providers and are not guaranteed by WanGP.**"
+    return f"**Internet connection required. Prompts, attached images, uploaded media frames, and relevant Zethus tool results may be sent to {', '.join(providers)}. Privacy, retention, and processing are governed by those providers and are not guaranteed by Zethus.**"

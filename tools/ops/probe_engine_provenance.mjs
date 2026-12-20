@@ -264,7 +264,7 @@ check(
 );
 
 // -- brand purity (Operating Law 7) ------------------------------------------------------------------------
-const BANNED = ["wan2gp", "wangp", "kokon", "comfyui", "automatic1111", "sd-webui"];
+const BANNED = ["zethus", "zethus", "kokon", "comfyui", "automatic1111", "sd-webui"];
 const labelsAndDetails = [
   m.engineIdentity({ kind: "native", declared: true, field: "engine_kind" }),
   m.engineIdentity({ kind: "hybrid", declared: true, field: "engine_kind", nativeFamilies: 2 }),

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* Full workspace management is available only in the native Gradio interface. */
 (() => {
   const icons = {search:'<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>', import:'<path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6"/>', eject:'<path d="m12 3 8 11H4l8-11ZM4 20h16"/>', delete:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>', copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>', archive:'<path d="M3 3h18v5H3zM5 8v13h14V8M10 12h4"/>'};
@@ -17,7 +17,7 @@
       this.picker = picker; this.transport = transport; this.source = 'video'; this.selections = {}; this.requestId = 0;
       const button = document.createElement('button'); button.type = 'button'; button.title = button.ariaLabel = 'Explore workspace'; button.innerHTML = svg('search');
       picker.node.append(button); button.onclick = event => {event.stopPropagation(); this.open();};
-      this.dialog = document.createElement('dialog'); this.dialog.className = 'wangp-workspace-viewer'; this.dialog.ariaLabel = 'Workspace media viewer';
+      this.dialog = document.createElement('dialog'); this.dialog.className = 'zethus-workspace-viewer'; this.dialog.ariaLabel = 'Workspace media viewer';
       this.dialog.innerHTML = `<header><div class="wv-heading"><div class="wv-workspace-picker"><select data-workspace aria-label="Workspace"></select><button data-create aria-label="Add workspace" title="Add workspace">${svg('create')}</button></div></div><div class="wv-header-actions"><button data-retention aria-label="Automatic workspace archiving" title="Automatic workspace archiving">${svg('broom')}</button><button data-close aria-label="Close workspace viewer" title="Close (Esc)">${svg('close')}</button></div><div class="wv-meta"><span data-summary></span><div class="wv-storage"><strong data-storage-label></strong><code data-folder></code><button data-folder-change hidden>Change Folder</button></div></div></header>
         <div class="wv-toolbar"><div role="tablist" data-sources aria-label="Workspace media"></div><span class="wv-spacer"></span><span data-activity></span><button data-protect aria-label="Protect workspace from automatic archiving" aria-pressed="false">${svg('unlock')}</button><button data-import>${svg('import')}Import</button><button data-refresh>Refresh</button><input data-files type="file" multiple hidden></div>
         <div class="wv-selection"><span data-count></span><button data-page-select>Select page</button><button data-clear>Clear selection</button><div data-actions hidden><button data-action="eject">${svg('eject')}Eject</button><button data-action="delete">${svg('delete')}Delete files</button><button data-action="copy">${svg('copy')}Copy to workspace</button><button data-action="move">${svg('move')}Move to workspace</button><button data-action="archive">${svg('archive')}ZIP</button><button data-action="first" title="Move selected media to the oldest end">${svg('first')}Move to start</button><button data-action="last" title="Move selected media to the newest end">${svg('last')}Move to end</button></div></div>
@@ -27,8 +27,8 @@
       document.body.append(this.dialog);
       this.grid = this.dialog.querySelector('.wv-grid'); this.browser = this.dialog.querySelector('.wv-browser');
       this.info = this.dialog.querySelector('iframe'); this.preview = this.dialog.querySelector('.wv-preview');
-      this.modal = document.createElement('dialog'); this.modal.className = 'wangp-workspace-dialog';
-      this.modal.innerHTML = '<form><h2></h2><div class="wangp-workspace-body"><p></p><label data-name-label><span data-name-caption>Archive name</span><input maxlength="120" required></label><label data-target-label><span data-select-label>Target workspace</span><select required></select></label><div class="wangp-workspace-error" role="alert" hidden></div><div class="wangp-workspace-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Confirm</button></div></div></form>';
+      this.modal = document.createElement('dialog'); this.modal.className = 'zethus-workspace-dialog';
+      this.modal.innerHTML = '<form><h2></h2><div class="zethus-workspace-body"><p></p><label data-name-label><span data-name-caption>Archive name</span><input maxlength="120" required></label><label data-target-label><span data-select-label>Target workspace</span><select required></select></label><div class="zethus-workspace-error" role="alert" hidden></div><div class="zethus-workspace-actions"><button type="button" data-cancel>Cancel</button><button type="submit">Confirm</button></div></div></form>';
       document.body.append(this.modal);
       this.modal.querySelector('[data-cancel]').onclick = () => this.modal.close();
       this.modal.querySelector('form').onsubmit = event => {event.preventDefault(); this.confirm();};
@@ -39,7 +39,7 @@
       this.dialog.querySelector('[data-close]').onclick = () => this.dialog.close();
       this.dialog.querySelector('[data-extract-settings]').onclick = () => {
         if (this.busy || this.loading || this.selected.size !== 1) return;
-        window.__wangpAssistantChatNS.setBridgeValue('#wangp-workspace-extract-settings textarea', JSON.stringify({workspace: this.workspace, source: this.source, revision: this.state.revision, keys: [...this.selected], request: Date.now()}));
+        window.__zethusAssistantChatNS.setBridgeValue('#zethus-workspace-extract-settings textarea', JSON.stringify({workspace: this.workspace, source: this.source, revision: this.state.revision, keys: [...this.selected], request: Date.now()}));
         this.dialog.close();
       };
       this.dialog.querySelector('[data-workspace]').onchange = event => this.changeWorkspace(event.target.value);
@@ -77,7 +77,7 @@
       list.dataset.ids = sources.map(source => source.id).join();
       list.replaceChildren(...sources.map(source => {
         const tab = document.createElement('button'); tab.setAttribute('role', 'tab'); tab.dataset.source = source.id; tab.textContent = source.label;
-        tab.onclick = () => {if (this.source !== source.id) {this.source = source.id; this.detailKey = null; this.clearPreview(); this.info.srcdoc = WanGPMediaView.documentHtml('Select media to view its properties.'); this.load(this.pages[this.source] ?? 0);}};
+        tab.onclick = () => {if (this.source !== source.id) {this.source = source.id; this.detailKey = null; this.clearPreview(); this.info.srcdoc = ZethusMediaView.documentHtml('Select media to view its properties.'); this.load(this.pages[this.source] ?? 0);}};
         return tab;
       }));
       this.dialog.querySelector('[data-files]').accept = sources.map(source => source.accept).join(',');
@@ -103,7 +103,7 @@
     }
     renderWorkspaces() {
       const select = this.dialog.querySelector('[data-workspace]'), choices = JSON.stringify(this.picker.state.items);
-      if (this.choices !== choices) {select.replaceChildren(...this.picker.state.items.map(item => new Option(WanGPWorkspacePicker.label(item), item.id))); this.choices = choices;}
+      if (this.choices !== choices) {select.replaceChildren(...this.picker.state.items.map(item => new Option(ZethusWorkspacePicker.label(item), item.id))); this.choices = choices;}
       select.value = this.picker.state.selected;
       select.title = select.selectedOptions[0].textContent;
     }
@@ -210,8 +210,8 @@
       const thumb = document.createElement('div'); thumb.className = 'wv-thumb';
       if (!item.url) thumb.textContent = 'File missing';
       else if (item.kind === 'audio') {thumb.innerHTML = '<svg viewBox="0 0 120 70" aria-hidden="true"><path d="M12 30v10m12-24v38m12-44v50m12-37v24m12-42v60m12-50v40m12-30v20m12-38v56m12-39v22"/></svg>';}
-      else {const image = WanGPMediaView.thumbnail(item); image.draggable = false; image.onerror = () => {image.remove(); thumb.prepend(document.createTextNode('Preview unavailable'));}; thumb.append(image);}
-      if (item.url && item.kind === 'video') thumb.append(WanGPMediaView.playButton(() => {
+      else {const image = ZethusMediaView.thumbnail(item); image.draggable = false; image.onerror = () => {image.remove(); thumb.prepend(document.createTextNode('Preview unavailable'));}; thumb.append(image);}
+      if (item.url && item.kind === 'video') thumb.append(ZethusMediaView.playButton(() => {
         this.choose(item.key, {});
         this.play(item);
       }));
@@ -235,10 +235,10 @@
       this.dialog.querySelector('[data-count]').textContent = `${this.selected.size} selected`;
       this.dialog.querySelector('[data-actions]').hidden = !this.selected.size;
       this.dialog.querySelector('[data-clear]').hidden = !this.selected.size;
-      if (!this.selected.size) {this.detailRequest?.abort(); this.detailKey = null; this.clearPreview(); this.info.srcdoc = WanGPMediaView.documentHtml('Select media to view its properties.');}
+      if (!this.selected.size) {this.detailRequest?.abort(); this.detailKey = null; this.clearPreview(); this.info.srcdoc = ZethusMediaView.documentHtml('Select media to view its properties.');}
     }
     clearPreview() {
-      WanGPImageZoom.destroy(this.preview.querySelector('img'));
+      ZethusImageZoom.destroy(this.preview.querySelector('img'));
       this.preview.replaceChildren();
     }
     async showDetails(key) {
@@ -248,17 +248,17 @@
       const request = this.detailRequest = new AbortController();
       this.clearPreview();
       if (item.url) {
-        let preview = WanGPMediaView.thumbnail(item);
+        let preview = ZethusMediaView.thumbnail(item);
         if (item.kind === 'video' || item.kind === 'audio') {
           const play = document.createElement('button'); play.type = 'button'; play.className = 'wv-open';
           const label = document.createElement('span'); label.textContent = '▶ Play';
           play.append(preview, label); play.onclick = () => this.play(item); preview = play;
         }
         this.preview.append(preview, this.previewActions(item));
-        if (item.kind === 'image') WanGPImageZoom.mount(preview, {viewport: this.preview, source: new URL(item.url, location.href).href});
+        if (item.kind === 'image') ZethusImageZoom.mount(preview, {viewport: this.preview, source: new URL(item.url, location.href).href});
       }
-      this.info.srcdoc = WanGPMediaView.documentHtml('Loading media information…');
-      try {const result = await this.transport.request(this.query('workspace_viewer/info', {key}), undefined, request.signal); if (!request.signal.aborted && this.detailKey === identity) this.info.srcdoc = WanGPMediaView.documentHtml(result.html);}
+      this.info.srcdoc = ZethusMediaView.documentHtml('Loading media information…');
+      try {const result = await this.transport.request(this.query('workspace_viewer/info', {key}), undefined, request.signal); if (!request.signal.aborted && this.detailKey === identity) this.info.srcdoc = ZethusMediaView.documentHtml(result.html);}
       catch (error) {if (!request.signal.aborted && this.detailKey === identity) this.notice(error.message);}
     }
     previewActions(item) {
@@ -292,7 +292,7 @@
         return media;
       }
       if (!media.classList.contains('wv-media')) {
-        const original = WanGPMediaView.media(item); original.className = 'wv-media';
+        const original = ZethusMediaView.media(item); original.className = 'wv-media';
         media.replaceWith(original); media = original;
       }
       return media;
@@ -328,14 +328,14 @@
       if (action === 'first') return this.run('reorder', {edge: 'start'});
       this.modal.dataset.action = action;
       this.modal.querySelector('h2').textContent = {delete:'Delete files permanently',copy:'Copy to workspace',move:'Move to workspace',archive:'Download ZIP archive',retention:'Automatic workspace archiving'}[action];
-      this.modal.querySelector('p').textContent = action === 'retention' ? 'At the next WanGP startup, archive unlocked workspaces with no media additions, removals or reordering during this period. Their dedicated Deepy sessions are archived too. Media files stay in place. Opening or renaming a workspace does not reset its activity date.' : action === 'delete' ? `Permanently delete ${this.selected.size} selected media files from disk? They will also be removed from every workspace that references them. This cannot be undone.` : action === 'copy' ? 'Append the selected media to another workspace. The original files are shared, without copying them on disk.' : 'Choose the name of the ZIP to download.';
+      this.modal.querySelector('p').textContent = action === 'retention' ? 'At the next Zethus startup, archive unlocked workspaces with no media additions, removals or reordering during this period. Their dedicated Deepy sessions are archived too. Media files stay in place. Opening or renaming a workspace does not reset its activity date.' : action === 'delete' ? `Permanently delete ${this.selected.size} selected media files from disk? They will also be removed from every workspace that references them. This cannot be undone.` : action === 'copy' ? 'Append the selected media to another workspace. The original files are shared, without copying them on disk.' : 'Choose the name of the ZIP to download.';
       if (['copy', 'move'].includes(action)) this.modal.querySelector('p').textContent = 'Dedicated destinations receive independent file copies; shared destinations receive references. Original files remain on disk.' + (action === 'move' ? ' After success, remove these entries from the source gallery.' : '');
       this.modal.querySelector('[data-name-label]').hidden = action !== 'archive'; this.modal.querySelector('input').disabled = action !== 'archive';
       this.modal.querySelector('[data-name-caption]').textContent = 'Archive name'; this.modal.querySelector('input').maxLength = 120;
       this.modal.querySelector('input').value = action === 'archive' ? this.state.name + '.zip' : '';
       const target = this.modal.querySelector('select'); target.disabled = !['copy', 'move', 'retention'].includes(action); target.closest('label').hidden = target.disabled;
       this.modal.querySelector('[data-select-label]').textContent = action === 'retention' ? 'Archive after inactivity of' : 'Target workspace';
-      target.replaceChildren(...(retention ? retention.choices.map(([label, days]) => new Option(label, days)) : this.picker.state.items.filter(item => item.id !== this.workspace).map(item => new Option(WanGPWorkspacePicker.label(item), item.id))));
+      target.replaceChildren(...(retention ? retention.choices.map(([label, days]) => new Option(label, days)) : this.picker.state.items.filter(item => item.id !== this.workspace).map(item => new Option(ZethusWorkspacePicker.label(item), item.id))));
       if (retention) target.value = retention.days;
       this.modal.querySelector('[role=alert]').hidden = true;
       this.modal.querySelector('[type=submit]').textContent = action === 'retention' ? 'Save' : action === 'delete' ? 'Delete permanently' : action === 'copy' ? 'Copy' : action === 'move' ? 'Move' : 'Download';
@@ -369,7 +369,7 @@
         this.setBusy(true);
         try {
           await this.transport.request('workspace_viewer/retention', {days:Number(this.modal.querySelector('select').value)});
-          this.modal.close(); this.notice('Automatic archiving preference saved. It applies at the next WanGP startup.');
+          this.modal.close(); this.notice('Automatic archiving preference saved. It applies at the next Zethus startup.');
         } catch (error) {const node = this.modal.querySelector('[role=alert]'); node.hidden = false; node.textContent = error.message;}
         finally {button.disabled = false; this.setBusy(false);}
         return;
@@ -471,5 +471,5 @@
       };
     }
   }
-  window.WanGPWorkspaceViewer = WorkspaceViewer;
+  window.ZethusWorkspaceViewer = WorkspaceViewer;
 })();

@@ -7,7 +7,7 @@
         "modules": "ltx2_22B_edit_anything",
         "loras": "ltx2_22B_edit_anything",
         "loras_multipliers": "ltx2_22B_edit_anything",
-        "ltx2_lora_distilled": "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/ltx-2.3-22b-distilled-lora-384-1.1.safetensors"
+        "ltx2_lora_distilled": "https://huggingface.co/the mmgp author/LTX-2/resolve/main/ltx-2.3-22b-distilled-lora-384-1.1.safetensors"
     },
     "prompt": "Add a middle-aged man with curly grey hair, a beard and glasses, wearing a blue quarter-zip sweater, on the right side of the frame, standing in front of a raw cut of meat on a tray.",
     "num_inference_steps": 30,

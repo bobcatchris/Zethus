@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import argparse
@@ -82,14 +82,14 @@ def parse_wgp_args(config_filename: str, argv: Sequence[str] | None = None):
     add_arguments(parser)
     add("--deepy-voice-language", default=None, type=normalize_deepy_voice_language, help="Override the configured Whisper dictation language, e.g. fr, en or auto (default: Deepy configuration)")
     add("--ask-deepy", action="store_true", help="Start an interactive Deepy console session without launching the web UI")
-    add("--mcp", action="store_true", help="Start WanGP as an MCP server without launching the web UI")
+    add("--mcp", action="store_true", help="Start Zethus as an MCP server without launching the web UI")
     add("--mcp-webui", action=argparse.BooleanOptionalAction, default=None, help="Override Configuration > Agents MCP autostart for this launch; --mcp-webui enables it and --no-mcp-webui disables it")
     add("--mcp-transport", type=str, default="", help="MCP transport: stdio (default with --mcp), sse, or streamable-http (default with the web UI)")
     add("--mcp-host", type=str, default="", help="Optional MCP host for non-stdio transports")
     add("--mcp-port", type=server_port, default=None, help="Override the Agents configuration MCP server port for HTTP transports (default: 8000)")
-    add("--mcp-api-version", choices=("1", "2", "2.1"), default="2.1", help="WanGP MCP API version (latest: 2.1); pin 1 or 2 for earlier contracts")
+    add("--mcp-api-version", choices=("1", "2", "2.1"), default="2.1", help="Zethus MCP API version (latest: 2.1); pin 1 or 2 for earlier contracts")
     add("--mcp-async", action="store_true", help="Allow asynchronous generation/post-processing in MCP API v2/v2.1; disabled by default")
-    add("--mcp-console-output", action="store_true", help="Mirror WanGP stdout/stderr while serving MCP requests")
+    add("--mcp-console-output", action="store_true", help="Mirror Zethus stdout/stderr while serving MCP requests")
     add("--mcp-allow-read-file-system", action="store_true", help="Allow MCP agents to reference arbitrary server filesystem paths; disabled by default")
     add("--dry-run", action="store_true", help="Validate file without generating (use with --process)")
     add("--output-dir", type=str, default="", help="Override output directory for CLI processing (use with --process)")

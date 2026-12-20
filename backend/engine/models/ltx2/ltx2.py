@@ -649,7 +649,7 @@ def _build_msr_reference_video(
     if background_first:
         if not 2 <= len(ref_images) <= 5:
             raise ValueError("LTX2 MSR Background + Subjects mode requires 2 to 5 reference images, with the background image first.")
-        # WanGP uses the first K+I reference as the ratio/background anchor; MSR expects it last in the pseudo-video.
+        # Zethus uses the first K+I reference as the ratio/background anchor; MSR expects it last in the pseudo-video.
         ref_images = ref_images[1:] + ref_images[:1]
     elif not 1 <= len(ref_images) <= 4:
         raise ValueError("LTX2 MSR Subjects / Objects only mode requires 1 to 4 reference images.")
@@ -1001,9 +1001,9 @@ class LTX2:
             video_config = copy.deepcopy(_component_config(video_vae_path))
         diffusion_vae = video_config.get("vae", {}).get("_class_name") == "CausalDiffusionVAE"
         if diffusion_vae:
-            print("[WanGP][LTX2] Loading NAD Diffusion Decoder.")
+            print("[Zethus][LTX2] Loading NAD Diffusion Decoder.")
         elif self.model_def.get("ltx2_pruna_vae", False):
-            print("[WanGP][LTX2] Loading PrunaAI VAE (up to x2 faster).")
+            print("[Zethus][LTX2] Loading PrunaAI VAE (up to x2 faster).")
         video_config_vae = video_config.setdefault("vae", {})
         video_config_vae["spatial_padding_mode"] = "reflect"
         video_config_vae["encoder_spatial_padding_mode"] = "reflect"
@@ -1526,7 +1526,7 @@ class LTX2:
                 latent_stride = int(getattr(scale_factors, "time", scale_factors[0]))
         if image_mode > 0 and "V" in video_prompt_type and any(letter in video_prompt_type for letter in "PODE") and ((int(frame_num) - 1) // latent_stride + 1) <= 1:
             frame_num = latent_stride + 1
-            print(f"[WAN2GP][LTX2] Expanding image pose/depth/edge control from one latent to two latents ({frame_num} frames) to allow denoised image generation.")
+            print(f"[ZETHUS][LTX2] Expanding image pose/depth/edge control from one latent to two latents ({frame_num} frames) to allow denoised image generation.")
 
         input_video_strength = max(0.0, min(1.0, input_video_strength))
         if requested_outpaint_gamma_roundtrip:
@@ -1537,7 +1537,7 @@ class LTX2:
             for ref_image in frames_to_inject:
                 conditioning_gamma_applied = _apply_gamma_to_media(ref_image, LTX2_OUTPAINT_GAMMA) or conditioning_gamma_applied
             if conditioning_gamma_applied:
-                print("[WAN2GP][LTX2] Applying full-frame gamma preprocessing for outpainting IC-LoRA conditioning images.")
+                print("[ZETHUS][LTX2] Applying full-frame gamma preprocessing for outpainting IC-LoRA conditioning images.")
                 use_outpaint_gamma_roundtrip = True
         if "G" not in video_prompt_type:
             denoising_strength = 1.0
@@ -1552,7 +1552,7 @@ class LTX2:
         ic_lora_downscale_factor = _infer_ic_lora_downscale_factor(loras_selected)
         video_conditioning_downscale_factor = ic_lora_downscale_factor or 1
         if video_conditioning_downscale_factor > 1 and ((int(frame_num) - 1) // latent_stride + 1) <= 1:
-            print("[WAN2GP][LTX2] Disabling downscaled control conditioning for single-latent-frame generation.")
+            print("[ZETHUS][LTX2] Disabling downscaled control conditioning for single-latent-frame generation.")
             video_conditioning_downscale_factor = 1
          # merge_conditioning_and_guide = False
         has_prefix_frames = input_video is not None 
@@ -1588,7 +1588,7 @@ class LTX2:
                     control_tensor = input_frames if input_frames is not None else input_frames2
                     control_rect = None if control_tensor is None else _get_outpainting_inner_rect(control_tensor.shape[-2], control_tensor.shape[-1], outpainting_dims)
                     if control_rect is not None and _apply_gamma_to_video_rect(control_tensor, control_rect, LTX2_OUTPAINT_GAMMA):
-                        print("[WAN2GP][LTX2] Applying preserved-area gamma preprocessing for outpainting IC-LoRA control video.")
+                        print("[ZETHUS][LTX2] Applying preserved-area gamma preprocessing for outpainting IC-LoRA control video.")
                         use_outpaint_gamma_roundtrip = True
 
                 control_start_frame = prefix_frames_count
@@ -1779,7 +1779,7 @@ class LTX2:
                 waveform_sample_rate = int(waveform_sample_rate or 0)
                 input_samples = int(waveform.shape[-1])
                 if "1" not in audio_prompt_type and audio_processor.waveform_too_short_for_mel(waveform, waveform_sample_rate):
-                    print(f"[WAN2GP][LTX2] Audio conditioning is too short for mel encoding ({input_samples} samples at {waveform_sample_rate} Hz); disabling it so audio frames are denoised.")
+                    print(f"[ZETHUS][LTX2] Audio conditioning is too short for mel encoding ({input_samples} samples at {waveform_sample_rate} Hz); disabling it so audio frames are denoised.")
                     skip_audio_conditioning = True
                 if not skip_audio_conditioning:
                     audio_processor = audio_processor.to(waveform.device)

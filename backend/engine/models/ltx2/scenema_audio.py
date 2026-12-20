@@ -236,11 +236,11 @@ def _speaker_section_to_xml(section_text: str, attrs: dict, speaker: int) -> str
     return " ".join(pieces)
 
 
-def _looks_like_wangp_speaker_prompt(text: str) -> bool:
+def _looks_like_zethus_speaker_prompt(text: str) -> bool:
     return re.search(r"(?im)^\s*Speaker\s*\d+\s*(?:\{[^\n{}]*\})?\s*:", text or "") is not None
 
 
-def _parse_wangp_speaker_prompt(text: str, voice_instruction: str | None = None) -> list[_PromptBlock]:
+def _parse_zethus_speaker_prompt(text: str, voice_instruction: str | None = None) -> list[_PromptBlock]:
     header_pattern = re.compile(r"(?im)^\s*Speaker\s*(\d+)\s*(\{[^\n{}]*\})?\s*:\s*")
     matches = list(header_pattern.finditer(text or ""))
     if not matches:
@@ -297,8 +297,8 @@ def _plain_text_to_speak_xml(text: str, voice_instruction: str | None = None) ->
 
 def _prepare_prompt_blocks(text: str, voice_instruction: str | None = None) -> list[_PromptBlock]:
     raw = str(text or "").strip()
-    if _looks_like_wangp_speaker_prompt(raw):
-        blocks = _parse_wangp_speaker_prompt(raw, voice_instruction)
+    if _looks_like_zethus_speaker_prompt(raw):
+        blocks = _parse_zethus_speaker_prompt(raw, voice_instruction)
         if blocks:
             return blocks
     xml_blocks = _parse_xml_prompt_blocks(raw, voice_instruction)

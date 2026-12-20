@@ -302,7 +302,7 @@ else:
     print(f"[NOTE] all {len(advertised)} advertised checkpoints are local to {ckpts}")
 
 # -- G. one file reached through a junction is one model, not a duplicate (Z-764 / finding 66) -------------
-# The store on this host is full of junctions and links (ckpts/qwen_2_1 reaching the Wan2GP copy, download
+# The store on this host is full of junctions and links (ckpts/qwen_2_1 reaching the Zethus copy, download
 # subfolders, the restored node_modules trees). When two catalogue paths stat to the same bytes, the scan must
 # fold them into the single model they are. The fix is gateway._same_file (main.py) and the guard is the branch at
 # "_same_file(path, root / kept)". A probe that only ever saw real duplicate files would stay green with that

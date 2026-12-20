@@ -1,2 +1,2 @@
-"""Ideogram 4 WanGP integration."""
+"""Ideogram 4 Zethus integration."""
 

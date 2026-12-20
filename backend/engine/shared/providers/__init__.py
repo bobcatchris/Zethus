@@ -22,15 +22,15 @@ def load_via(spec: Optional[ProviderSpec], model_class, *args, **kwargs):
 
 
 def get_specs() -> dict:
-    """Build per-component specs from the 9 optional WANGP_* env vars.
+    """Build per-component specs from the 9 optional ZETHUS_* env vars.
 
     Components with no env config are simply absent — callers treat a missing
     spec as "load from the local checkpoint".
     """
     prefixes = {
-        "transformer": "WANGP_TRANSFORMER",
-        "text_encoder": "WANGP_T5",
-        "vae": "WANGP_VAE",
+        "transformer": "ZETHUS_TRANSFORMER",
+        "text_encoder": "ZETHUS_T5",
+        "vae": "ZETHUS_VAE",
     }
     specs = {}
     for name, prefix in prefixes.items():

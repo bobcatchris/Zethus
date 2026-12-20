@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import html
@@ -23,8 +23,8 @@ _TEMPLATE_TOOL_UI_KEY = deepy_ui_settings.TEMPLATE_TOOL_UI_KEY
 _TEMPLATE_ADD_SELECTION_ERROR = "Please Select User Settings in the Lora / Settings Dropdown Box"
 _TEMPLATE_DELETE_BUILTIN_ERROR = "You cant delete a Built in Template"
 _TEMPLATE_CAPTURE_JS = """() => {
-  const selection = window.WAC && typeof window.WAC.getWanGpSettingsSelection === 'function'
-    ? window.WAC.getWanGpSettingsSelection()
+  const selection = window.WAC && typeof window.WAC.getZethusSettingsSelection === 'function'
+    ? window.WAC.getZethusSettingsSelection()
     : { value: '', label: '' };
   return [selection.value || '', selection.label || ''];
 }"""
@@ -212,7 +212,7 @@ def _modal_context_html(label: str, value: str) -> str:
     )
 
 
-def _wangp_settings_placeholders() -> set[str]:
+def _zethus_settings_placeholders() -> set[str]:
     get_new_preset_msg = getattr(sys.modules.get("__main__"), "get_new_preset_msg", None)
     if not callable(get_new_preset_msg):
         return set()
@@ -224,11 +224,11 @@ def _wangp_settings_placeholders() -> set[str]:
     return placeholders
 
 
-def _current_wangp_settings_context_html(value: str) -> str:
+def _current_zethus_settings_context_html(value: str) -> str:
     selected = str(value or "").strip()
-    if len(selected) == 0 or selected in _wangp_settings_placeholders():
+    if len(selected) == 0 or selected in _zethus_settings_placeholders():
         return ""
-    return _modal_context_html("Current WanGP Settings", selected)
+    return _modal_context_html("Current Zethus Settings", selected)
 
 
 def _modal_message_html(message: str, *, tone: str = "info") -> str:
@@ -555,7 +555,7 @@ def bind_deepy_chat_ui(
         reset_label = "New" if effective else "Reset"
         mode_status = "Multi-session mode is active." if effective else "Single-session mode is active; Reset clears the current temporary conversation."
         if settings["restart_required"]:
-            status = "This change is not saved. Click Save Deepy Settings, then restart WanGP for it to take effect." if settings["unsaved_changes"] else "Deepy session settings are saved. Restart WanGP for this mode change to take effect."
+            status = "This change is not saved. Click Save Deepy Settings, then restart Zethus for it to take effect." if settings["unsaved_changes"] else "Deepy session settings are saved. Restart Zethus for this mode change to take effect."
         else:
             status = f"{mode_status} Changes are not saved yet; click Save Deepy Settings." if settings["unsaved_changes"] else f"{mode_status} Session settings are saved."
         return (
@@ -973,22 +973,22 @@ def bind_deepy_chat_ui(
     def open_add_template_modal(tool_name, state_value, lset_value, lset_label, current_variant):
         selected_label = str(Path(str(lset_value or "").strip()).name or str(lset_label or "").strip() or "Nothing selected").strip()
         title_html = _modal_title_html(tool_name)
-        source_path = deepy_tool_settings.resolve_wangp_settings_file(state_value, lset_value)
+        source_path = deepy_tool_settings.resolve_zethus_settings_file(state_value, lset_value)
         if source_path is None:
-            body_html = _current_wangp_settings_context_html(selected_label)
+            body_html = _current_zethus_settings_context_html(selected_label)
             body_html += _modal_message_html(_TEMPLATE_ADD_SELECTION_ERROR, tone="error")
             return _open_template_modal({}, title_html, body_html, close_visible=True)
         try:
-            validation_error = deepy_tool_settings.validate_wangp_settings_for_tool(tool_name, source_path)
+            validation_error = deepy_tool_settings.validate_zethus_settings_for_tool(tool_name, source_path)
         except Exception as exc:
             validation_error = str(exc)
         source_label = source_path.stem
         if validation_error is not None and len(str(validation_error).strip()) > 0:
-            body_html = _modal_context_html("Selected WanGP Settings", source_label)
+            body_html = _modal_context_html("Selected Zethus Settings", source_label)
             body_html += _modal_message_html(str(validation_error).strip(), tone="error")
             return _open_template_modal({}, title_html, body_html, close_visible=True)
         linked_variant = deepy_tool_settings.build_linked_tool_variant(state_value, source_path)
-        body_html = _modal_context_html("Selected WanGP Settings", source_label)
+        body_html = _modal_context_html("Selected Zethus Settings", source_label)
         body_html += _modal_message_html(f'You are about to link Tool {_tool_display_name(tool_name)} to Settings "{source_label}". Are you sure ?', tone="info")
         modal_state = {
             "action": "add",
@@ -1044,7 +1044,7 @@ def bind_deepy_chat_ui(
             dropdown_noops = tuple(gr.update() for _ in _TEMPLATE_TOOL_ORDER)
             if action == "add":
                 context_label = str(Path(str(modal_state.get("source_path", "")).strip()).name or str(modal_state.get("variant_name", "")).strip() or "Unknown").strip()
-                body_html = _modal_context_html("Selected WanGP Settings", context_label)
+                body_html = _modal_context_html("Selected Zethus Settings", context_label)
             else:
                 body_html = _modal_context_html("Selected Deepy Template", str(modal_state.get("variant_name", "")).strip() or "Unknown")
             body_html += _modal_message_html(str(exc), tone="error")
@@ -1102,8 +1102,8 @@ def bind_deepy_chat_ui(
             inputs=[gr.State(control.tool_name), state, ui.captured_lset_value, ui.captured_lset_label, control.dropdown],
             outputs=template_modal_outputs,
             js="""(toolName, stateValue, _capturedValue, _capturedLabel, currentVariant) => {
-                const selection = window.WAC && typeof window.WAC.getWanGpSettingsSelection === 'function'
-                    ? window.WAC.getWanGpSettingsSelection()
+                const selection = window.WAC && typeof window.WAC.getZethusSettingsSelection === 'function'
+                    ? window.WAC.getZethusSettingsSelection()
                     : { value: '', label: '' };
                 return [toolName, stateValue, selection.value || '', selection.label || '', currentVariant];
             }""",

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import os
@@ -20,7 +20,7 @@ def temporary_image_paths(images: Sequence[Any]) -> Iterator[list[str]]:
                 paths.append(str(Path(image).resolve()))
                 continue
             suffix = ".png"
-            handle = tempfile.NamedTemporaryFile(prefix="wangp-remote-image-", suffix=suffix, delete=False)
+            handle = tempfile.NamedTemporaryFile(prefix="zethus-remote-image-", suffix=suffix, delete=False)
             handle.close()
             save = getattr(image, "save", None)
             if not callable(save):

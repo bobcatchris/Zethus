@@ -1,6 +1,6 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/pipeline/causal_ar.py), Copyright (C) 2026 Tencent, Apache License
-# 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Hy-Nomas generation: the segments of a world are denoised one after the other (8 Euler steps of the distilled DiT, no guidance), each
 attending to the keys and values of the previous segments; after a segment, one more forward over its latents lightly re-noised writes
 its keys and values to the history (see history.py). The latents of the clip are then decoded by the PixelUMM decoder.
@@ -487,7 +487,7 @@ class model_factory:
 
     def _move_stats(self, seconds, frames, request):
         """Statistics the explorer shows (G): the whole GPU's VRAM use and load (NVML when available), this model's VRAM peak during the
-        move, the system's and WanGP's RAM, the move's timing, and in seconds of video, video frames and moves of the length chosen in
+        move, the system's and Zethus's RAM, the move's timing, and in seconds of video, video frames and moves of the length chosen in
         the viewer: what was explored (the world's own video, then the moves) and what the memory holds of it, against its size."""
         from shared.utils.stats import live_stats
         history = self.session.history

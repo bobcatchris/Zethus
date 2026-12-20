@@ -1,8 +1,8 @@
 """Inference-only Gemma 4 text model used by LTX 2.5.
 
 The architecture is derived from Hugging Face Transformers' Gemma 4 Unified
-implementation (Apache-2.0), trimmed to the causal text-encoder path WanGP
-actually uses. Keeping it local lets WanGP remain on its Transformers 4.x
+implementation (Apache-2.0), trimmed to the causal text-encoder path Zethus
+actually uses. Keeping it local lets Zethus remain on its Transformers 4.x
 runtime while loading the official LTX 2.5 Gemma 4 checkpoint.
 """
 

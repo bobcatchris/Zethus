@@ -1,6 +1,6 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/inference.py and hymm/pipeline/base.py), Copyright (C) 2026 Tencent,
-# Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """World prompts of Hy-Nomas: a JSON world description (style, perspective, subjects and timed segments with their actions) shaped
 into one text-encoder prompt per segment with the training-side rules, the segments' frame boundaries, and the token positions of
 each segment's actions in its prompt (the attention masks between actions and the text later segments may see)."""

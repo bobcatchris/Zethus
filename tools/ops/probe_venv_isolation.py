@@ -91,9 +91,9 @@ PS_PATH_FALLBACK = "$py = $onPath"
 PS_RESOLVE_LINE = "$py = $pyCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1"
 BAT_VENV_PIN = 'set "ZETHUS_PYTHON=%ENV_PATH%\\Scripts\\python.exe"'
 MACHINE_PATH = re.compile(r"[A-Za-z]:\\")
-# Another environment's DIRECTORY name, not the engine's own switch family: `WAN2GP_FP8_TRITON_CACHE` and the
-# other WGP_/WAN2GP_ knobs are this project's env vars and must not read as a foreign interpreter reference.
-FOREIGN_NAMES = ("wan2gp-env", "miniconda", "anaconda")
+# Another environment's DIRECTORY name, not the engine's own switch family: `ZETHUS_FP8_TRITON_CACHE` and the
+# other WGP_/ZETHUS_ knobs are this project's env vars and must not read as a foreign interpreter reference.
+FOREIGN_NAMES = ("zethus-env", "miniconda", "anaconda")
 
 RESOLVE_TIMEOUT_S = 180
 IDENTITY_TIMEOUT_S = 300
@@ -350,7 +350,7 @@ def gateway_checks() -> None:
 
 # ---------------------------------------------------------------------------------------------- mutants
 def mutants(bat: str, ps: str) -> None:
-    m1 = bat.replace(BAT_VENV_PIN, 'set "ZETHUS_PYTHON=G:\\1ai\\Wan2GP\\wan2gp-env\\Scripts\\python.exe"')
+    m1 = bat.replace(BAT_VENV_PIN, 'set "ZETHUS_PYTHON=G:\\1ai\\ZETHUS_REFERENCE\\zethus-env\\Scripts\\python.exe"')
     holds("MUTANT M1 run-backend.bat naming another project's interpreter turns S1 red",
           m1 != bat and bool(bat_core_problems(m1)), "; ".join(bat_core_problems(m1)) or "the mutant read green")
     m2 = ps.replace(PS_RESOLVE_LINE, "$py = (Get-Command python -ErrorAction SilentlyContinue).Source")

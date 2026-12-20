@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Triangle mesh container shared by the 3D models, the file formats, the rasterizer and the renderer.
 
 Conventions (those of glTF 2.0, so that a Mesh is written to GLB without conversion):

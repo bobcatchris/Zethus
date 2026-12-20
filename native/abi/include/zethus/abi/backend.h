@@ -731,7 +731,7 @@ typedef struct zethus_gemm_report {
  *                  operand  = x16                           when scalar is 0
  *                  operand[g * 64 + j] = bf16( sum over i < 64 of x16[g * 64 + i] * R[i][j] )      when scalar is 64, g = 0 .. 5
  *                             the sum in float32; R is the checkpoint's group rotation, kron(kron(h4, h4), h4) / 8 with
- *                             h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (WanGP's form, not the Sylvester matrix)
+ *                             h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (Zethus's form, not the Sylvester matrix)
  *                  hat[o]   = float32(bf16( sum over c < 384 of operand[c] * w[o][c] )) + x[o]        o < 128
  *                             a bf16 matmul, then the pooled mean (the first 128 features) added back in float32
  *                  scores[h, i, j] = ( sum over d < 128 of q_hat[h, i][d] * k_hat[h, j][d] ) / sqrt(128)
@@ -804,7 +804,7 @@ typedef struct zethus_gemm_report {
  *                steps 2 and 3 are identical for both scalar values.
  *                1. The rotation, applied to every group of 256 consecutive columns of the row on its own. With v the 256 values of a
  *                   group as float32 and R = kron(h4, h4, h4, h4) / 16, h4 = [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] (the
- *                   checkpoint's own rotation, WanGP's form and not the Sylvester matrix), r[j] = bf16( sum over i of v[i] * R[i][j] ).
+ *                   checkpoint's own rotation, Zethus's form and not the Sylvester matrix), r[j] = bf16( sum over i of v[i] * R[i][j] ).
  *                   The reference forms the sum with four radix-4 stages, the digit of the index in base 4 that a stage combines being
  *                   the first, second, third and fourth from the least significant. A stage takes the four values a, b, c, d that differ
  *                   in that digit (in the order of the digit) and writes, in float32,

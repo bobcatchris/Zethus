@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import gradio as gr
 import torch
@@ -7,8 +7,8 @@ from shared.utils.hf import build_hf_url
 from models.qwen.vae_variants import query_vae_files, vae_configs
 
 
-_PROJECT_REPO = "DeepBeepMeep/krea-2"
-_ENCODER_REPO = "DeepBeepMeep/Fibo2"  # the Qwen3-VL-4B encoder is shared with Fibo 2 and Flux 3: one file holds the language model and the vision tower
+_PROJECT_REPO = "the mmgp author/krea-2"
+_ENCODER_REPO = "the mmgp author/Fibo2"  # the Qwen3-VL-4B encoder is shared with Fibo 2 and Flux 3: one file holds the language model and the vision tower
 _TEXT_ENCODER_FOLDER = "Qwen3-VL-4B-Instruct"
 _TEXT_ENCODER_BF16_FILENAME = "Qwen3-VL-4B-Instruct_bf16.safetensors"
 _TEXT_ENCODER_INT8_FILENAME = "Qwen3-VL-4B-Instruct_int8_convrot.safetensors"
@@ -79,7 +79,7 @@ class family_handler:
             result.update({
                 "deepy_infos": "Text-to-image from `prompt`. Inpainting combines a Control Image, mask and prompt through the selected LanPaint method; the retained image supplies context.",
                 "deepy_prompt_infos": "Describe the finished image in natural language: subject/action, framing, setting, lighting and style. Add detail for precise composition and quote exact lettering. For inpainting, describe the desired content in the masked area within the finished scene.",
-                "infos": "Generate an image from the Text Prompt (`prompt`). In Inpainting mode, a Control Image and mask provide the surrounding context while the prompt describes the replacement content; WanGP uses the selected LanPaint method. The text, retained context and masked region jointly determine the result.",
+                "infos": "Generate an image from the Text Prompt (`prompt`). In Inpainting mode, a Control Image and mask provide the surrounding context while the prompt describes the replacement content; Zethus uses the selected LanPaint method. The text, retained context and masked region jointly determine the result.",
                 "prompt_infos": 'Describe the image you want in natural language, including subject, pose or action, framing, environment, lighting and style. Start with a short concrete idea; add detail when precise composition matters. Put literal lettering in quotes. For inpainting, describe the finished scene and the desired content inside the mask, for example: "A man in a green jacket sits at the cafe table, warm evening light."',
             })
         if edit:

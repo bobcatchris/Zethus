@@ -1,8 +1,8 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """OpenAI-compatible chat backend: local llama.cpp (llama-server), LM Studio, koboldcpp, vLLM servers.
 
 Speaks the plain `/v1/chat/completions` contract (non-streaming), which every local llama.cpp build
-exposes. Runs in a separate process from WanGP, so the enhancer leaves WanGP's VRAM/RAM budget entirely
+exposes. Runs in a separate process from Zethus, so the enhancer leaves Zethus's VRAM/RAM budget entirely
 and decodes at the server's native speed. Images are sent as base64 data URLs; if the served model has
 no vision projector (its completions come back empty or rejected), the request is retried once
 text-only, so text enhancement keeps working."""
@@ -116,7 +116,7 @@ class OpenAIBackend:
         """One blocking POST on a worker thread; poll should_stop while it runs and abandon the
         result if the user cancelled (the outer check_cancelled raises the real InterruptedError)."""
         result_box: dict[str, Any] = {}
-        worker = threading.Thread(target=lambda: result_box.update(_try(lambda: self._completions(messages, max_output_tokens))), name="wangp-openai-turn", daemon=True)
+        worker = threading.Thread(target=lambda: result_box.update(_try(lambda: self._completions(messages, max_output_tokens))), name="zethus-openai-turn", daemon=True)
         worker.start()
         while worker.is_alive():
             worker.join(timeout=0.1)
@@ -151,7 +151,7 @@ class OpenAIBackend:
                 raise
             # Most likely a text-only server (no vision projector) refusing the image parts:
             # retry once text-only so the enhancement still happens.
-            print(f"[WanGP] Remote server at {self.base_url} rejected the image input; retrying text-only (image context will be missing).")
+            print(f"[Zethus] Remote server at {self.base_url} rejected the image input; retrying text-only (image context will be missing).")
             log_llm_io("IN", self.engine, "http-retry-text-only", {"reason": str(first_error)})
             messages[1]["content"] = user_text
             payload = self._completions_with_stop(messages, 8192, should_stop)
@@ -159,7 +159,7 @@ class OpenAIBackend:
         answer = self._answer_text(payload)
         if not answer and images:
             # Some servers answer 200 with empty choices for image parts instead of erroring.
-            print(f"[WanGP] Remote server at {self.base_url} returned no text for the image input; retrying text-only (image context will be missing).")
+            print(f"[Zethus] Remote server at {self.base_url} returned no text for the image input; retrying text-only (image context will be missing).")
             messages[1]["content"] = user_text
             payload = self._completions_with_stop(messages, 8192, should_stop)
             answer = self._answer_text(payload)

@@ -1,8 +1,8 @@
 # Adapted from Alaya-EVOKE (https://github.com/AlayaLab/Evoke, evoke/modules/geometric_state/da3_cloud.py: DA3FrameBank,
 # _render_backward_multisrc_zbuf, render_cloud_batched, solve_chunk0_disparity_scale, build_single_source_warp_mono;
 # evoke/pipelines/pipeline_evoke.py: _geo_da3_ingest; evoke/dataset/online_materialize.py: _geo_resize_visibility_to_latent), Copyright
-# 2026 The Evoke Team, Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# 2026 The Evoke Team, Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The world memory of EVOKE: after every chunk, 12 of its 36 frames go through ViGeo (one stream for the world) and are stored as depth
 maps under their commanded camera poses, nothing fused. The view of the next chunk is rendered from them: for each of its 33 target
 poses the 8 stored frames whose sampled points fall most inside the target frustum, depth-scaled against the 16 most recent frames when

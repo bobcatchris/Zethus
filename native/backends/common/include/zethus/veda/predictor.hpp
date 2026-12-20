@@ -5,7 +5,7 @@
 //
 //   * a tile's pooled [3 * 128] features are rounded to bf16 and rotated in groups of
 //     `convrot_group_size(3 * 128)` = 64 by the group Hadamard `kron(kron(h4, h4), h4) * 64 ** -0.5`, where h4 is
-//     WanGP's [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] and not the Sylvester form;
+//     Zethus's [[1,1,1,-1],[1,1,-1,1],[1,-1,1,1],[-1,1,1,1]] and not the Sylvester form;
 //   * `proj_q` and `proj_k` are [128, 384] INT8 with one FP32 scale per output row: the operand the matmul sees is
 //     (INT8 x scale) rounded to bf16, the product accumulates in FP32 and its result is rounded to bf16 once, which
 //     is what a bf16 matmul does;

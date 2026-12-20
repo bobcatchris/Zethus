@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Staged SageAttention 2 quantization of q and k fused with their weighted RMSNorm and split-half RoPE: one pass over q from the
 projection output to INT8 rows and scales, two passes over k (the partial sums of its normalized, rotated rows for the mean SageAttention
 subtracts, then the quantization with that mean, the norm and rotation recomputed from the projection output). The norm reproduces the
@@ -26,7 +26,7 @@ from .triton_tuner import LaunchTuner
 LAYOUT_PER_BLOCK, LAYOUT_THREAD_Q, LAYOUT_THREAD_K, LAYOUT_WARP_Q = 0, 1, 2, 3
 SCALES_PER_BLOCK = {LAYOUT_PER_BLOCK: 1, LAYOUT_THREAD_Q: 8, LAYOUT_THREAD_K: 4, LAYOUT_WARP_Q: 4}
 PADDED_ROWS = {LAYOUT_THREAD_Q: 128}  # SageAttention sizes the per-thread q scales by 128-row blocks: the tail blocks of 32 rows beyond the tokens get the epsilon scale
-_TUNER = LaunchTuner("wan2gp_qk_quant", 3, "Attention")
+_TUNER = LaunchTuner("zethus_qk_quant", 3, "Attention")
 _LAUNCH_CONFIGS = ((1, 1), (1, 2), (2, 1))  # (num_warps, num_stages): one warp per program of 8-row steps; wider or deeper launches spill (RTX 4090: 2-10x slower)
 _TUNE_ROWS = 1 << 16
 _RUNTIME = ['SEQ', 'XB', 'XS', 'XH', 'RB', 'RS', 'OB', 'OS', 'OH', 'SB', 'SH', 'MB', 'MH', 'PB', 'PH', 'PK']  # WROW: a pointer

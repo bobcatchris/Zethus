@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Means over the token axis of attention keys (the smoothing mean SageAttention subtracts before quantizing them), as
 x.mean(dim, keepdim=True) gives them but without the partial-sum buffer of PyTorch's split reduction: its FP32 partial sums follow the
 shape (twice the keys for an image's 8k tokens, a quarter of them for a 720p video's 75k), allocated before the INT8 keys.
@@ -38,7 +38,7 @@ _TUNE_L2_MULTIPLE, _TUNE_MIN_SLICE = 4, 256 << 20  # the slice timed for keys be
 _TUNE_MIN_BYTES = 32 << 20  # smaller keys never tune (forced through Triton in tests): their timings would not represent real calls
 
 if triton is not None:
-    _TUNER = LaunchTuner("wan2gp_token_mean", 5, "Attention")
+    _TUNER = LaunchTuner("zethus_token_mean", 5, "Attention")
 
     # the strides keep Triton's divisibility specialization: always multiples of 16 elements (head widths of 16 and more times head and
     # token counts), so it never changes with the shape and gives 16-byte vector loads

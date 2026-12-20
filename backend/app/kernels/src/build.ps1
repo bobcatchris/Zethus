@@ -1,7 +1,7 @@
 param([switch]$Clean)
 $ErrorActionPreference = "Stop"
-$root = "G:\1ai\Wan2GP" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
-$sp = "$root\wan2gp-env\Lib\site-packages" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
+$root = "G:\1ai\Zethus" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
+$sp = "$root\zethus-env\Lib\site-packages" # REFERENCE_ENGINE: the build host's toolchain, not a product dependency
 $out = "$root\_diag\wmma_ext"
 $rocm = "$sp\_rocm_sdk_devel"
 $hipcc = "$rocm\bin\hipcc.exe"

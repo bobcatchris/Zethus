@@ -1,11 +1,11 @@
 """
-SCAIL checkpoint converter: SAT/DeepSpeed format → WanGP diffusers format.
+SCAIL checkpoint converter: SAT/DeepSpeed format → Zethus diffusers format.
 
 SCAIL checkpoints use:
 1. DeepSpeed format (weights in sd['module'])
 2. SAT (SwissArmyTransformer) key naming with fused QKV
 
-This converts to WanGP canonical format.
+This converts to Zethus canonical format.
 """
 
 import os
@@ -15,12 +15,12 @@ from typing import Dict, Optional
 from safetensors.torch import save_file
 
 
-def convert_sat_to_wangp(sd: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
+def convert_sat_to_zethus(sd: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]:
     """
-    Convert SAT-format state dict to WanGP diffusers format.
+    Convert SAT-format state dict to Zethus diffusers format.
 
     Key mappings:
-    SAT format → WanGP format
+    SAT format → Zethus format
     - model.diffusion_model.mixins.patch_embed.proj → patch_embedding
     - model.diffusion_model.mixins.patch_embed.proj_pose → pose_patch_embedding
     - model.diffusion_model.mixins.adaln_layer.adaLN_modulations.{i} → blocks.{i}.modulation
@@ -200,7 +200,7 @@ def convert_sat_to_wangp(sd: Dict[str, torch.Tensor]) -> Dict[str, torch.Tensor]
             new_sd[f"blocks.{block_idx}.ffn.2.{suffix}"] = v
             continue
 
-        # Post-attention layer norm (norm3 in WanGP)
+        # Post-attention layer norm (norm3 in Zethus)
         m = re.match(r"transformer\.layers\.(\d+)\.post_attention_layernorm\.(weight|bias)", key)
         if m:
             block_idx = m.group(1)
@@ -298,7 +298,7 @@ def convert_scail_checkpoint(
     cast_dtype: Optional[str] = "bf16"
 ) -> None:
     """
-    Convert SCAIL checkpoint to WanGP format.
+    Convert SCAIL checkpoint to Zethus format.
 
     Args:
         input_path: Path to SCAIL .pt checkpoint
@@ -309,8 +309,8 @@ def convert_scail_checkpoint(
     sd = load_deepspeed_checkpoint(input_path)
 
     # Convert keys
-    print("Converting SAT keys to WanGP format...")
-    new_sd = convert_sat_to_wangp(sd)
+    print("Converting SAT keys to Zethus format...")
+    new_sd = convert_sat_to_zethus(sd)
 
     # Cast dtype
     if cast_dtype:
@@ -331,7 +331,7 @@ def convert_scail_checkpoint(
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     print(f"Saving to: {output_path}")
     save_file(new_sd, output_path, metadata={
-        "format": "wangp_scail",
+        "format": "zethus_scail",
         "converted_from": "scail_sat_deepspeed",
     })
 
@@ -343,10 +343,10 @@ if __name__ == "__main__":
 
     if len(sys.argv) < 2:
         print("Usage: python convert_scail.py <input.pt> [output.safetensors]")
-        print("Example: python convert_scail.py c:/temp/scail.pt c:/temp/scail_wangp.safetensors")
+        print("Example: python convert_scail.py c:/temp/scail.pt c:/temp/scail_zethus.safetensors")
         sys.exit(1)
 
     input_path = sys.argv[1]
-    output_path = sys.argv[2] if len(sys.argv) > 2 else input_path.replace(".pt", "_wangp.safetensors")
+    output_path = sys.argv[2] if len(sys.argv) > 2 else input_path.replace(".pt", "_zethus.safetensors")
 
     convert_scail_checkpoint(input_path, output_path)

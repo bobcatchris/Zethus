@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import contextvars
@@ -112,7 +112,7 @@ _DEEPY_DOCS = {
 _DOC_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 _DOC_TOKEN_RE = re.compile(r"[a-z0-9]+")
 _SELECTED_REFERENCE_RE = re.compile(r"\b(selected|current(?:ly)?\s+selected|current\s+(?:item|media))\b", flags=re.IGNORECASE)
-_RUNTIME_UPDATE_BLOCK_RE = re.compile(r"\s*<wangp_runtime_update>.*?</wangp_runtime_update>\s*", flags=re.DOTALL | re.IGNORECASE)
+_RUNTIME_UPDATE_BLOCK_RE = re.compile(r"\s*<zethus_runtime_update>.*?</zethus_runtime_update>\s*", flags=re.DOTALL | re.IGNORECASE)
 _GENERATION_RESERVE_TOKENS = 128
 _THINKING_HEADROOM_TOKENS = 512
 _ACTIVE_TURN_COMPACTION_KEEP_STEPS = 2
@@ -975,7 +975,7 @@ def _summarize_interrupted_committed_messages(messages: list[dict[str, Any]]) ->
                 tool_name = mapped_tool_name or tool_name
                 status = str(payload.get("status", "") or "").strip()
                 identifiers = [f"{key}={payload[key]}" for key in ("job_id", "output_file", "media_id") if payload.get(key) not in (None, "")]
-            if tool_name in {"wangp_get_deepy_template_settings", "wangp_deepy_templates", "wangp_templates"} and isinstance(payload.get("settings"), dict):
+            if tool_name in {"zethus_get_deepy_template_settings", "zethus_deepy_templates", "zethus_templates"} and isinstance(payload.get("settings"), dict):
                 retained_template = {key: payload.get(key) for key in ("task", "tool_id", "template", "general_properties_active") if payload.get(key) is not None}
                 retained_template["settings"] = payload["settings"]
                 if isinstance(payload.get("general_properties"), dict):
@@ -2115,7 +2115,7 @@ class DeepyZeroTools:
             self.session,
             normalized_path,
             settings=resolved_settings,
-            source="deepy" if client_id in {str(value or "").strip() for value in list(self.session.generated_client_ids or []) if len(str(value or "").strip()) > 0} else "wangp",
+            source="deepy" if client_id in {str(value or "").strip() for value in list(self.session.generated_client_ids or []) if len(str(value or "").strip()) > 0} else "zethus",
             client_id=client_id,
         )
 
@@ -2173,7 +2173,7 @@ class DeepyZeroTools:
 
     @staticmethod
     def _get_runtime_media_source_label(record: dict[str, Any]) -> str:
-        return "Deepy" if str(record.get("source", "") or "").strip().lower() == "deepy" else "WanGP"
+        return "Deepy" if str(record.get("source", "") or "").strip().lower() == "deepy" else "Zethus"
 
     def _compact_runtime_media_payload(self, record: dict[str, Any]) -> dict[str, Any]:
         payload = {
@@ -2317,7 +2317,7 @@ class DeepyZeroTools:
             if snapshot is not None:
                 return snapshot, None
             gallery_label = f"{source_info.label} gallery"
-            return None, {"status": "error", "media_type": requested_label, "error": f"No media is currently selected in the WanGP {gallery_label}."}
+            return None, {"status": "error", "media_type": requested_label, "error": f"No media is currently selected in the Zethus {gallery_label}."}
         selected_path = str(file_list[choice] or "").strip()
         selected_settings = file_settings_list[choice] if choice < len(file_settings_list) and isinstance(file_settings_list[choice], dict) else None
         selected_client_id = str((selected_settings or {}).get("client_id", "") or "").strip()
@@ -2331,7 +2331,7 @@ class DeepyZeroTools:
             self.session,
             selected_path,
             settings=selected_settings,
-            source="deepy" if str((selected_settings or {}).get("client_id", "") or "").strip().startswith("ai_") else "wangp",
+            source="deepy" if str((selected_settings or {}).get("client_id", "") or "").strip().startswith("ai_") else "zethus",
             client_id=str((selected_settings or {}).get("client_id", "") or "").strip(),
             access="read",
         )
@@ -2354,7 +2354,7 @@ class DeepyZeroTools:
 
     def _get_all_selected_media_records(self):
         records = {source: self._get_selected_media_record_from_source(source, "all")[0] for source in self.get_processed_queue(self.gen)}
-        error = None if any(record is not None for record in records.values()) else {"status": "error", "media_type": "all", "error": "No media is currently selected in any WanGP gallery."}
+        error = None if any(record is not None for record in records.values()) else {"status": "error", "media_type": "all", "error": "No media is currently selected in any Zethus gallery."}
         return records, error
 
     def _get_selected_media_record(self, requested_media_type: str = "all") -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
@@ -2423,7 +2423,7 @@ class DeepyZeroTools:
         if not os.path.isfile(output_path):
             raise RuntimeError(f"Output file was not created: {output_path}")
         if not callable(self.record_file_metadata):
-            raise RuntimeError("WanGP direct media recording is not available.")
+            raise RuntimeError("Zethus direct media recording is not available.")
         if persist_metadata:
             self.record_file_metadata(output_path, settings, is_image, audio_only, self.gen)
         else:
@@ -2783,9 +2783,9 @@ class DeepyZeroTools:
         return {"mode": "time", "start_time": start_time, "end_time": end_time, "duration": duration, "start_frame": None, "end_frame": None, "num_frames": None}, None
 
     def _build_deepy_settings(self, prompt: str, comments: str = "", **updates: Any) -> dict[str, Any]:
-        wangp_version = str(_get_main_attribute("WanGP_version") or "").strip()
+        zethus_plugin_version = str(_get_main_attribute("zethus_version") or "").strip()
         settings = {
-            "type": f"WanGP v{wangp_version} DeepBeepMeep - Deepy" if len(wangp_version) > 0 else "WanGP DeepBeepMeep - Deepy",
+            "type": f"Zethus v{zethus_plugin_version} the mmgp author - Deepy" if len(zethus_plugin_version) > 0 else "Zethus the mmgp author - Deepy",
             "model_type": "Deepy",
             "prompt": str(prompt or "").strip(),
             "client_id": _next_ai_client_id(self.client_id_prefix),
@@ -2841,7 +2841,7 @@ class DeepyZeroTools:
 
     def _queue_generation_task(self, task: dict[str, Any], *, activity_label: str, output_label: str | None = None, gallery_media_type: str = "image") -> dict[str, Any]:
         if not isinstance(self.gen, dict):
-            raise RuntimeError("WanGP generation queue is not available.")
+            raise RuntimeError("Zethus generation queue is not available.")
         client_id = str(task.get("client_id", "") or "").strip()
         prompt = str(task.get("prompt", "") or "").strip()
         resolution = str(task.get("resolution", "") or "").strip()
@@ -2891,12 +2891,12 @@ class DeepyZeroTools:
                 queue = list(gen.get("queue", []) or [])
                 if self._queue_contains_client_id(queue, client_id):
                     if queue_wait_suspended:
-                        print(f"WanGP back in focus tool {activity_console_label} resumed")
+                        print(f"Zethus back in focus tool {activity_console_label} resumed")
                     self._set_status(f"{activity_label.capitalize()} started...", kind="tool")
                     self._update_tool_progress("running", "Running", {"status": "running", "client_id": client_id, "prompt": prompt, "resolution": resolution})
                     break
                 if not queue_wait_suspend_logged and time.time() - queue_wait_started_at >= 10:
-                    print(f"Tool {activity_console_label} suspended while waiting than WanGP Media Generator gets in focus")
+                    print(f"Tool {activity_console_label} suspended while waiting than Zethus Media Generator gets in focus")
                     queue_wait_suspend_logged = True
                     queue_wait_suspended = True
                 time.sleep(0.25)
@@ -3012,7 +3012,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Get Default Settings",
-        description="Return the effective default generation settings for one of Deepy's generation tools: the values that WanGP will use if those settings are omitted during generation, including any currently exposed extra_settings keys.",
+        description="Return the effective default generation settings for one of Deepy's generation tools: the values that Zethus will use if those settings are omitted during generation, including any currently exposed extra_settings keys.",
         parameters={
             "tool_id": {
                 "type": "string",
@@ -3196,11 +3196,11 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Generate Image",
-        description="Queue and generate an image from a text prompt inside WanGP, then wait until the output image is available.",
+        description="Queue and generate an image from a text prompt inside Zethus, then wait until the output image is available.",
         parameters={
             "prompt": {
                 "type": "string",
-                "description": "The image generation prompt to send to WanGP.",
+                "description": "The image generation prompt to send to Zethus.",
             },
             "width": {
                 "type": "integer",
@@ -3258,11 +3258,11 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Generate Video",
-        description="Queue and generate a video from a text prompt inside WanGP, optionally using a start image and an end image, then wait until the output video is available.",
+        description="Queue and generate a video from a text prompt inside Zethus, optionally using a start image and an end image, then wait until the output video is available.",
         parameters={
             "prompt": {
                 "type": "string",
-                "description": "The video generation prompt to send to WanGP.",
+                "description": "The video generation prompt to send to Zethus.",
             },
             "image_start": {
                 "type": "string",
@@ -3307,13 +3307,13 @@ class DeepyZeroTools:
             "extra_settings": copy.deepcopy(_EXTRA_SETTINGS_PARAMETER),
             "loras": {
                 "type": "array",
-                "description": "Optional list of LoRA filenames to apply. Each item must include `name` and may include `multiplier` as a number like 0.8 or a WanGP multiplier string like `0;1`. Omitted multipliers default to 1.",
+                "description": "Optional list of LoRA filenames to apply. Each item must include `name` and may include `multiplier` as a number like 0.8 or a Zethus multiplier string like `0;1`. Omitted multipliers default to 1.",
                 "required": False,
                 "items": {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "LoRA filename returned by Get Loras."},
-                        "multiplier": {"description": "Optional LoRA multiplier. Accepts a number or a WanGP multiplier string."},
+                        "multiplier": {"description": "Optional LoRA multiplier. Accepts a number or a Zethus multiplier string."},
                     },
                     "required": ["name"],
                 },
@@ -3485,11 +3485,11 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Generate Video With Speech",
-        description="Queue and generate a talking video from a text prompt, a start image, and a speech audio clip inside WanGP, then wait until the output video is available.",
+        description="Queue and generate a talking video from a text prompt, a start image, and a speech audio clip inside Zethus, then wait until the output video is available.",
         parameters={
             "prompt": {
                 "type": "string",
-                "description": "The video generation prompt to send to WanGP.",
+                "description": "The video generation prompt to send to Zethus.",
             },
             "image_start": {
                 "type": "string",
@@ -3532,13 +3532,13 @@ class DeepyZeroTools:
             "extra_settings": copy.deepcopy(_EXTRA_SETTINGS_PARAMETER),
             "loras": {
                 "type": "array",
-                "description": "Optional list of LoRA filenames to apply. Each item must include `name` and may include `multiplier` as a number like 0.8 or a WanGP multiplier string like `0;1`. Omitted multipliers default to 1.",
+                "description": "Optional list of LoRA filenames to apply. Each item must include `name` and may include `multiplier` as a number like 0.8 or a Zethus multiplier string like `0;1`. Omitted multipliers default to 1.",
                 "required": False,
                 "items": {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "LoRA filename returned by Get Loras."},
-                        "multiplier": {"description": "Optional LoRA multiplier. Accepts a number or a WanGP multiplier string."},
+                        "multiplier": {"description": "Optional LoRA multiplier. Accepts a number or a Zethus multiplier string."},
                     },
                     "required": ["name"],
                 },
@@ -3645,7 +3645,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Generate Song",
-        description="Queue and generate a song from lyrics and a music caption inside WanGP, then wait until the output audio is available.",
+        description="Queue and generate a song from lyrics and a music caption inside Zethus, then wait until the output audio is available.",
         parameters={
             "lyrics": {"type": "string", "description": "The complete lyrics, including useful structure markers such as [Verse] and [Chorus]."},
             "music_caption": {"type": "string", "description": "The musical style, instrumentation, vocal character, mood, and tempo."},
@@ -3821,7 +3821,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Edit Image",
-        description="Edit a previously resolved image using an instruction prompt inside WanGP and wait until the edited image is available.",
+        description="Edit a previously resolved image using an instruction prompt inside Zethus and wait until the edited image is available.",
         parameters={
             "media_id": {
                 "type": "string",
@@ -3913,7 +3913,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Add to Gallery",
-        description="Add existing media to WanGP Galleries without duplicates. Provide path or paths.",
+        description="Add existing media to Zethus Galleries without duplicates. Provide path or paths.",
         parameters={
             "path": {"type": "string", "description": "One media id or authorized path, including an output_file returned by another action.", "required": False},
             "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 50, "description": "Up to 50 media ids or authorized paths, including output_file values returned by other actions.", "required": False},
@@ -3994,7 +3994,7 @@ class DeepyZeroTools:
         already_present = existing_index is not None
         if existing_index is None:
             if not callable(self.record_file_metadata):
-                return {"status": "error", "path": output_path, "media_id": "", "media_type": media_type, "already_present": False, "error": "WanGP Gallery recording is unavailable."}
+                return {"status": "error", "path": output_path, "media_id": "", "media_type": media_type, "already_present": False, "error": "Zethus Gallery recording is unavailable."}
             self.record_file_metadata(output_path, settings, media_type == "image", audio_only, gen, notify_generation=False, write_metadata=False, record_notification=False)
             existing_index = next(index for index, gallery_path in enumerate(gen[path_key]) if os.path.normcase(os.path.abspath(str(gallery_path))) == os.path.normcase(output_path))
         else:
@@ -4010,7 +4010,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Create Color Frame",
-        description="Create a solid-color image with the requested width and height, rounded to the nearest multiple of 16, and add it to WanGP galleries. Use this for blank frames, color cards, transition plates, or box masks: a black frame with white boxes marks the regions to regenerate.",
+        description="Create a solid-color image with the requested width and height, rounded to the nearest multiple of 16, and add it to Zethus galleries. Use this for blank frames, color cards, transition plates, or box masks: a black frame with white boxes marks the regions to regenerate.",
         parameters={
             "width": {
                 "type": "integer",
@@ -4104,7 +4104,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Create Mask",
-        description="Create a black/white mask of the named objects in an image or video with Magic Mask (SAM3 keyword segmentation), and add it to WanGP galleries. White marks the objects; invert=true marks everything else. Use the returned media_id as image_mask or video_mask.",
+        description="Create a black/white mask of the named objects in an image or video with Magic Mask (SAM3 keyword segmentation), and add it to Zethus galleries. White marks the objects; invert=true marks everything else. Use the returned media_id as image_mask or video_mask.",
         parameters={
             "media_id": {"type": "string", "description": "Source image or video ID."},
             "keywords": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "description": "Objects to mask, e.g. [\"the woman\", \"the dog\"]."},
@@ -5252,7 +5252,7 @@ class DeepyZeroTools:
                 else:
                     self._update_audio_metadata_fields(output_path, settings)
                 label = {"copy": "Remuxed Video", "mix": "Mixed Audio", "multitrack": "Multitrack Audio", "replace": "Video With Replaced Audio"}[mode]
-                # WanGP's embedded audio metadata writer currently supports WAV and MP3.
+                # Zethus's embedded audio metadata writer currently supports WAV and MP3.
                 persist_metadata = bool(video_media) or os.path.splitext(output_path)[1].lower() in {".wav", ".mp3"}
                 media_record = self._record_direct_media(output_path, settings, is_image=False, audio_only=not bool(video_media), label=label, persist_metadata=persist_metadata)
             except Exception as exc:
@@ -5521,7 +5521,7 @@ class DeepyZeroTools:
     @assistant_tool(
         name="notify",
         display_name="Send Notification",
-        description="Send a message through WanGP's configured notification destinations.",
+        description="Send a message through Zethus's configured notification destinations.",
         parameters={"message": {"type": "string", "description": "Message."}, "title": {"type": "string", "description": "Optional title.", "required": False}},
         pause_runtime=False,
     )
@@ -5621,11 +5621,11 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Search Doc",
-        description="Search WanGP documentation by keywords and return the best matching sections.",
+        description="Search Zethus documentation by keywords and return the best matching sections.",
         parameters={
             "query": {
                 "type": "string",
-                "description": "Keywords or a short natural-language question to search for in WanGP docs.",
+                "description": "Keywords or a short natural-language question to search for in Zethus docs.",
             },
             "doc_id": {
                 "type": "string",
@@ -5692,7 +5692,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Load Doc Section",
-        description="Load one specific WanGP documentation section using the doc id and section path returned by Search Doc.",
+        description="Load one specific Zethus documentation section using the doc id and section path returned by Search Doc.",
         parameters={
             "doc_id": {
                 "type": "string",
@@ -5753,8 +5753,8 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Get Selected Media",
-        description="Return the current selected WanGP gallery media. With media_type=all, return the selections from the image/video, audio and 3D galleries. If the selected visual item is a video, also report the current player time and frame number.",
-        agent_description="Return the current selected WanGP gallery media. With media_type=all, return the selections from the image/video, audio, 3D and Worlds galleries. If the selected visual item is a video, also report the current player time and frame number.",
+        description="Return the current selected Zethus gallery media. With media_type=all, return the selections from the image/video, audio and 3D galleries. If the selected visual item is a video, also report the current player time and frame number.",
+        agent_description="Return the current selected Zethus gallery media. With media_type=all, return the selections from the image/video, audio, 3D and Worlds galleries. If the selected visual item is a video, also report the current player time and frame number.",
         parameters={
             "media_type": {
                 "type": "string",
@@ -5919,7 +5919,7 @@ class DeepyZeroTools:
 
     @assistant_tool(
         display_name="Resolve Media",
-        description="Look up previously generated WanGP media by a short reference such as 'last', 'previous', or 'selected' plus media_type, or by a short description.",
+        description="Look up previously generated Zethus media by a short reference such as 'last', 'previous', or 'selected' plus media_type, or by a short description.",
         parameters={
             "reference": {
                 "type": "string",
@@ -5973,7 +5973,7 @@ class DeepyZeroTools:
             frame_no = int(round(time_seconds * fps))
         stat = os.stat(path)
         key = hashlib.sha1(f"{os.path.abspath(path)}|{stat.st_mtime_ns}|{stat.st_size}|{frame_no}|{view}".encode("utf-8")).hexdigest()[:24]
-        output = Path(tempfile.gettempdir()) / "wangp_deepy_3d_views" / f"{key}.png"
+        output = Path(tempfile.gettempdir()) / "zethus_deepy_3d_views" / f"{key}.png"
         if not output.is_file():
             if frame_no is None and view is None:
                 ensure_preview(path)
@@ -6310,7 +6310,7 @@ class DeepyZeroTools:
     def get_tool_schemas(self) -> list[dict[str, Any]]:
         """The tools the model sees: every tool for Prime and MCP; for Deepy Zero only its direct tools (short texts) and `toolbox`."""
         schemas = self._all_tool_schemas()
-        if not self.zero_catalog or os.environ.get("WANGP_ZERO_FULL_CATALOG") == "1":  # debug comparison switch: Zero with every catalog tool in its prompt
+        if not self.zero_catalog or os.environ.get("ZETHUS_ZERO_FULL_CATALOG") == "1":  # debug comparison switch: Zero with every catalog tool in its prompt
             return schemas
         lean = []
         for schema in schemas:
@@ -7011,22 +7011,22 @@ class AssistantEngine:
         visible_content = str(user_message.get("content", "") or "").strip()
         if len(model_content) == 0:
             model_content = visible_content
-        runtime_match = re.match(r"(?is)\s*<wangp_runtime_update>\s*(.*?)\s*</wangp_runtime_update>\s*(.*)\Z", model_content)
+        runtime_match = re.match(r"(?is)\s*<zethus_runtime_update>\s*(.*?)\s*</zethus_runtime_update>\s*(.*)\Z", model_content)
         if runtime_match is not None:
             body = str(runtime_match.group(1) or "").strip()
             remainder = str(runtime_match.group(2) or "").strip()
             body_lines = [line.rstrip() for line in body.splitlines()]
             if instruction not in body:
                 body_lines.append(instruction)
-            merged_block = "\n".join(["<wangp_runtime_update>", *body_lines, "</wangp_runtime_update>"]).strip()
+            merged_block = "\n".join(["<zethus_runtime_update>", *body_lines, "</zethus_runtime_update>"]).strip()
             user_message["model_content"] = f"{merged_block}\n\n{remainder}".strip() if len(remainder) > 0 else merged_block
             return True
         runtime_block = "\n".join(
             [
-                "<wangp_runtime_update>",
-                "Hidden WanGP runtime state. This is environment metadata, not a user message.",
+                "<zethus_runtime_update>",
+                "Hidden Zethus runtime state. This is environment metadata, not a user message.",
                 instruction,
-                "</wangp_runtime_update>",
+                "</zethus_runtime_update>",
             ]
         )
         tail_content = model_content if len(model_content) > 0 else visible_content
@@ -7141,10 +7141,10 @@ class AssistantEngine:
         self.session.runtime_status_note = (
             "\n".join(
                 [
-                    "<wangp_runtime_update>",
-                    "Hidden WanGP runtime state. This is environment metadata, not a user message.",
+                    "<zethus_runtime_update>",
+                    "Hidden Zethus runtime state. This is environment metadata, not a user message.",
                     *runtime_lines,
-                    "</wangp_runtime_update>",
+                    "</zethus_runtime_update>",
                 ]
             )
             if len(runtime_lines) > 0
@@ -7160,10 +7160,10 @@ class AssistantEngine:
             runtime_note_blocks.append(
                 "\n".join(
                     [
-                        "<wangp_runtime_update>",
-                        "Hidden WanGP runtime state. This is environment metadata, not a user message.",
+                        "<zethus_runtime_update>",
+                        "Hidden Zethus runtime state. This is environment metadata, not a user message.",
                         *[str(event.get("message", "") or "").strip() for event in self.session.recorded_budget_events if len(str(event.get("message", "") or "").strip()) > 0],
-                        "</wangp_runtime_update>",
+                        "</zethus_runtime_update>",
                     ]
                 )
             )
@@ -7171,8 +7171,8 @@ class AssistantEngine:
         # Requests interrupted since the last completed turn: shown until a turn completes after seeing them.
         if len(self.session.interruption_history) > 0:
             lines = [
-                "<wangp_runtime_update>",
-                "Hidden WanGP runtime state. This is environment metadata, not a user message.",
+                "<zethus_runtime_update>",
+                "Hidden Zethus runtime state. This is environment metadata, not a user message.",
                 "Interrupted requests since the last completed answer, with their completed steps.",
             ]
             for entry in self.session.interruption_history:
@@ -7202,7 +7202,7 @@ class AssistantEngine:
                 lines.append(f"{len(entries) - len(retained_blocks)} older interrupted request(s) omitted from this runtime update.")
             for block in retained_blocks:
                 lines.extend(block)
-            lines.append("</wangp_runtime_update>")
+            lines.append("</zethus_runtime_update>")
             runtime_note_blocks.append("\n".join(lines))
         runtime_status_note = "\n\n".join([block for block in runtime_note_blocks if len(block) > 0]).strip()
         if len(runtime_status_note) == 0:
@@ -7536,7 +7536,7 @@ class AssistantEngine:
             self._emit_chat_event(assistant_chat.build_status_event(current["text"], kind="tool", session=self.session, detail=current.get("detail"), progress=current.get("progress"), sub=text))
 
     def _run_script_tool(self, tool_name: str, arguments: dict[str, Any], call: Callable[[Callable[..., None]], dict[str, Any]]) -> dict[str, Any]:
-        """A WanGP tool called by the running Python script: its own card below the script's, as if Deepy had called it, and its status
+        """A Zethus tool called by the running Python script: its own card below the script's, as if Deepy had called it, and its status
         on the status bar's second line. call(progress) runs the tool; progress(status, status_text, result) updates that card."""
         message_id = self._active_tool_context[0]
         label = self.tool_box.get_tool_transcript_label(tool_name, arguments)
@@ -9102,11 +9102,11 @@ class AssistantEngine:
         return self._record_loop_step(recent_steps, error_type, [error_call])
 
     def _append_loop_runtime_update(self, message: str) -> None:
-        runtime_update = f"<wangp_runtime_update>\n{str(message or '').strip()}\n</wangp_runtime_update>"
+        runtime_update = f"<zethus_runtime_update>\n{str(message or '').strip()}\n</zethus_runtime_update>"
         self._emit_chat_event(assistant_chat.append_reasoning(self.session, self._ensure_active_turn(), runtime_update))
 
     def _inject_loop_warning(self, thought_open: bool) -> None:
-        runtime_update = f"<wangp_runtime_update>\n{_LOOP_WARNING}\n</wangp_runtime_update>"
+        runtime_update = f"<zethus_runtime_update>\n{_LOOP_WARNING}\n</zethus_runtime_update>"
         suffix = f"{runtime_update}\n" if thought_open else f"\n\n<think>\n{runtime_update}\n"
         self.runtime._append_action_suffix(suffix)
         active_sequence = self.runtime._get_active_sequence()
@@ -9169,7 +9169,7 @@ class AssistantEngine:
             return result
         try:
             tool_policy = self.tool_box.get_tool_policy(tool_name, arguments)
-            self._set_status("Python" if tool_name == "wangp_python" else tool_label.rstrip(".…") + "...", kind="tool")  # a script's title stays on its card, its progress follows "Python"; a shortened label already ends with an ellipsis
+            self._set_status("Python" if tool_name == "zethus_python" else tool_label.rstrip(".…") + "...", kind="tool")  # a script's title stays on its card, its progress follows "Python"; a shortened label already ends with an ellipsis
             if tool_policy.get("pause_runtime", True):
                 self._pause_runtime(pause_reason=tool_policy.get("pause_reason", "tool"))
             self._active_tool_context = (message_id, tool_id)
@@ -9222,7 +9222,7 @@ class AssistantEngine:
 
     @staticmethod
     def _record_loop_step(recent_steps: list[tuple[str, tuple[tuple[str, str], ...]]], thinking_text: str, tool_calls: list[dict[str, Any]]) -> tuple[str, str]:
-        thinking_text = re.sub(r"<wangp_runtime_update>.*?</wangp_runtime_update>", " ", str(thinking_text or ""), flags=re.DOTALL | re.IGNORECASE)
+        thinking_text = re.sub(r"<zethus_runtime_update>.*?</zethus_runtime_update>", " ", str(thinking_text or ""), flags=re.DOTALL | re.IGNORECASE)
         normalized_thinking = re.sub(r"\s+", " ", thinking_text).strip()
         if not normalized_thinking:
             recent_steps.clear()

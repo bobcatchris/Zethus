@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """OBJ (+ MTL + textures), PLY and STL readers, writers and quick statistics, in Mesh conventions (see mesh.py).
 
 OBJ and PLY texture coordinates have v upwards (OpenGL); they are converted from / to the glTF convention (v' = 1 - v).
@@ -230,7 +230,7 @@ def write_obj(mesh: Mesh, name: str = "mesh") -> dict[str, bytes]:
         first = np.unique(position_index, return_index=True)[1]  # first vertex of each position
         columns.append(_numpy(mesh.colors[:, :3], np.float32)[first])
     values = np.concatenate(columns, 1)
-    text = [f"# WanGP mesh3d\nmtllib {name}.mtl\no {name}\n", _format_rows("v" + " %.9g" * values.shape[1] + "\n", values)]
+    text = [f"# Zethus mesh3d\nmtllib {name}.mtl\no {name}\n", _format_rows("v" + " %.9g" * values.shape[1] + "\n", values)]
     corner = [position_index[faces] + 1]
     if mesh.uvs is not None:
         uvs, uv_index = unique_rows(_numpy(mesh.uvs, np.float32) * np.float32([1, -1]) + np.float32([0, 1]))
@@ -243,7 +243,7 @@ def write_obj(mesh: Mesh, name: str = "mesh") -> dict[str, bytes]:
     line = "f %d//%d %d//%d %d//%d\n" if mesh.uvs is None else "f %d/%d/%d %d/%d/%d %d/%d/%d\n"
     text.append(_format_rows(line, np.stack(corner, 2).reshape(len(faces), -1)))
     files = {f"{name}.obj": "".join(text).encode("utf-8")}
-    mtl = ["# WanGP mesh3d", "newmtl material", "Ka 0 0 0", "Kd 1 1 1", "Ks 0 0 0", "d 1", "illum 1"]
+    mtl = ["# Zethus mesh3d", "newmtl material", "Ka 0 0 0", "Kd 1 1 1", "Ks 0 0 0", "d 1", "illum 1"]
     if mesh.base_color is not None:
         files[f"{name}_basecolor.png"] = encode_image(_numpy(mesh.base_color))
         mtl.append(f"map_Kd {name}_basecolor.png")
@@ -477,7 +477,7 @@ def write_ply(mesh: Mesh, name: str = "mesh") -> dict[str, bytes]:
         records[key] = values
     faces = np.empty(len(mesh.faces), np.dtype([("n", "u1"), ("vertex_indices", "<i4", (3,))]))
     faces["n"], faces["vertex_indices"] = 3, _numpy(mesh.faces, np.int32)
-    header = ["ply", "format binary_little_endian 1.0", "comment WanGP mesh3d", f"element vertex {len(vertices)}"]
+    header = ["ply", "format binary_little_endian 1.0", "comment Zethus mesh3d", f"element vertex {len(vertices)}"]
     header += [f"property {'float' if kind == '<f4' else 'uchar'} {n}" for n, kind in fields]
     header += [f"element face {len(faces)}", "property list uchar int vertex_indices", "end_header"]
     return {f"{name}.ply": ("\n".join(header) + "\n").encode("ascii") + records.tobytes() + faces.tobytes()}
@@ -528,7 +528,7 @@ def write_stl(mesh: Mesh, name: str = "mesh") -> dict[str, bytes]:
     records = np.zeros(len(corners), _STL_RECORD)
     records["normal"] = normals / np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-30)
     records["corners"] = corners
-    return {f"{name}.stl": b"WanGP mesh3d binary STL".ljust(80, b" ") + struct.pack("<I", len(records)) + records.tobytes()}
+    return {f"{name}.stl": b"Zethus mesh3d binary STL".ljust(80, b" ") + struct.pack("<I", len(records)) + records.tobytes()}
 
 
 def stl_stats(path: str) -> dict:

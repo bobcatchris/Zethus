@@ -1,7 +1,7 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
-    if (window.wangpMossLayout) return;
-    const helper = window.wangpMossLayout = {}, shared = window.wangpPromptLayout;
+    if (window.zethusMossLayout) return;
+    const helper = window.zethusMossLayout = {}, shared = window.zethusPromptLayout;
     const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
     const comments = /^\s*#/;
     const empty = caption => ({summary:{meta:[],canvas:'single',caption},items:[],bbox_coord_space:'abs_centralized',bbox_format:'yxyx'});
@@ -114,7 +114,7 @@
 
     function init(card) {
         if(card._mossLayout)return card._mossLayout;
-        const config=JSON.parse(card.dataset.mossConfig),popup=card.closest('[data-wangp-model-info-popup]');
+        const config=JSON.parse(card.dataset.mossConfig),popup=card.closest('[data-zethus-model-info-popup]');
         const canvas=card.querySelector('canvas'),ctx=canvas.getContext('2d'),wrap=canvas.parentElement;
         const raw=card.querySelector('[data-raw]'),rawInput=card.querySelector('[data-raw-input]'),grid=card.querySelector('.moss-helper-grid');
         const status=card.querySelector('[data-status]'),list=card.querySelector('.moss-helper-list');
@@ -249,19 +249,19 @@
         buttons.raw.addEventListener('click',()=>{if(!commit())return;checkpoint();rawInput.value=currentText();raw.hidden=false;grid.hidden=true;for(const key of ['add','delete','back','front','undo','redo','fit','raw'])buttons[key].disabled=true;message('The original prompt stays unchanged until Save Prompt.');});
         buttons.retry.addEventListener('click',()=>load(rawInput.value));buttons.save.addEventListener('click',save);
         card.addEventListener('keydown',event=>{
-            if(event.key==='Escape'){event.preventDefault();event.stopPropagation();window.wangpModelInfo.requestClose(popup);return;}
+            if(event.key==='Escape'){event.preventDefault();event.stopPropagation();window.zethusModelInfo.requestClose(popup);return;}
             if(event.key==='Tab'){const nodes=[...card.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),canvas[tabindex]')].filter(n=>n.getClientRects().length);const next=(nodes.indexOf(document.activeElement)+(event.shiftKey?-1:1)+nodes.length)%nodes.length;event.preventDefault();nodes[next].focus();return;}
             if(event.target!==canvas)return;
             if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='z'){event.preventDefault();restore(event.shiftKey?1:-1);}else if(event.key==='Delete'||event.key==='Backspace'){event.preventDefault();remove();}
         });
-        popup.addEventListener('wangp:model-info-before-close',event=>{
+        popup.addEventListener('zethus:model-info-before-close',event=>{
             if(!dirty())return;event.preventDefault();if(state.confirming)return;state.confirming=true;
-            window.wangpConfirm({title:'Discard Layout Changes?',message:'Save the layout to the prompt, discard your edits, or keep editing.',buttons:[{text:'Keep Editing',value:'keep',cancel:true},{text:'Discard',value:'discard',danger:true},{text:'Save Changes',value:'save',primary:true,action:save}]}).then(choice=>{state.confirming=false;if(choice==='discard')popup.hidden=true;});
+            window.zethusConfirm({title:'Discard Layout Changes?',message:'Save the layout to the prompt, discard your edits, or keep editing.',buttons:[{text:'Keep Editing',value:'keep',cancel:true},{text:'Discard',value:'discard',danger:true},{text:'Save Changes',value:'save',primary:true,action:save}]}).then(choice=>{state.confirming=false;if(choice==='discard')popup.hidden=true;});
         });
         const api={open(){state.size=shared.readResolution(config.resolutionTarget);state.baseline=field()?.value||'';state.baselineDoc='';state.source=state.baseline;load(state.baseline,true);card.querySelector('[data-resolution]').textContent=`${state.size.width} × ${state.size.height} pixels · Origin at Canvas Center`;card.querySelector('[data-bounds]').textContent=`Pixel corners relative to the canvas center, X right and Y down. Top/Bottom: ${-state.size.height/2} to ${state.size.height/2}. Left/Right: ${-state.size.width/2} to ${state.size.width/2}.`;requestAnimationFrame(draw);(raw.hidden?canvas:rawInput).focus({preventScroll:true});},draw};
         card._mossLayout=api;return api;
     }
-    document.addEventListener('wangp:model-info-opened',event=>{const card=event.target.querySelector?.('[data-moss-helper]');if(card)init(card).open();});
+    document.addEventListener('zethus:model-info-opened',event=>{const card=event.target.querySelector?.('[data-moss-helper]');if(card)init(card).open();});
     const redraw=()=>document.querySelectorAll('[data-moss-helper]').forEach(card=>card._mossLayout?.draw());
     window.addEventListener('resize',redraw);window.addEventListener('pointerup',redraw);
 })();

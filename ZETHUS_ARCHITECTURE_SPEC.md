@@ -2,14 +2,14 @@
 **High-Performance Headless Engine & Modern Studio Platform for Generative Media**  
 **Document Version:** 1.0.0  
 **Target Hardware:** AMD Radeon RX 7900 XTX (Navi 31 / gfx1100, 24 GB GDDR6, ROCm 7.13 / HIP 7.2.0, Windows 11 WDDM 3.x)  
-**Reference Source:** `G:\1ai\Wan2GP`  
+**Reference Source:** `G:\1ai\Zethus`  
 **Authors:** Parent Agent & Argon (Silicon & GPU Kernel Architecture Specialist)  
 
 ---
 
 ## 1. Architectural Philosophy & System Topology
 
-Project **Zethus** is engineered around the complete decoupling of deep learning inference from user interface presentation. The legacy monolithic Gradio architecture of Wan2GP is dismantled into a modern two-tier client/server system:
+Project **Zethus** is engineered around the complete decoupling of deep learning inference from user interface presentation. The legacy monolithic Gradio architecture of Zethus is dismantled into a modern two-tier client/server system:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -39,7 +39,7 @@ Project **Zethus** is engineered around the complete decoupling of deep learning
 │                │                           │                     │          │
 │  ┌─────────────▼───────────────────────────▼─────────────────────▼───────┐  │
 │  │                     RDNA3 SILICON KERNEL SUITE (gfx1100)              │  │
-│  │  • wangp_veda.pyd (Native Wave32 HIP Sparse Attention)                │  │
+│  │  • zethus_veda.pyd (Native Wave32 HIP Sparse Attention)                │  │
 │  │  • hip_flash.py (Native HIP FlashAttention)                           │  │
 │  │  • nvfp4_kmajor.py (Transposed K-Major GEMM @ 106 TFLOP/s)            │  │
 │  │  • rocm_tuning.py (WDDM Command Pacing & Launch Flushes)              │  │
@@ -68,7 +68,7 @@ Project **Zethus** is engineered around the complete decoupling of deep learning
 
 | Kernel Subsystem | File & Implementation | Silicon Mechanism & Performance Ceiling |
 | :--- | :--- | :--- |
-| **Native Sparse Attention** | `backend/app/kernels/wangp_veda.pyd` (`veda_sparse_rdna3.hip`) | Hand-tuned C++/HIP kernel utilizing `v_wmma_f16_16x16x16_f16` instructions with FP32 accumulators. Drops 15,055-token forward attention from 2.5s to **0.71s/step** across 50 blocks. |
+| **Native Sparse Attention** | `backend/app/kernels/zethus_veda.pyd` (`veda_sparse_rdna3.hip`) | Hand-tuned C++/HIP kernel utilizing `v_wmma_f16_16x16x16_f16` instructions with FP32 accumulators. Drops 15,055-token forward attention from 2.5s to **0.71s/step** across 50 blocks. |
 | **Native FlashAttention** | `backend/app/kernels/hip_flash.py` | Native HIP/WMMA flash attention implementation delivering **87 ms** forward passes per block without Triton compilation overhead. |
 | **K-Major Transposed Dequantization** | `backend/app/quant/nvfp4_kmajor.py` | Slices and dequantizes 4-bit NVFP4 weights directly into transposed $(K, N)$ layout in GPU SRAM/L2. Allows rocBLAS to run contiguous $x \times W_t$ GEMMs at **106 TFLOP/s** (vs 64–78 TFLOP/s for standard TN GEMMs). Total dequant overhead: **$\le 0.125\text{ s/step}$**. |
 | **WDDM Command Launch Pacer** | `backend/app/engine/rocm_pacing.py` (`rocm_tuning.py`) | Slices giant GEMM launches into **7–20 ms** execution chunks interleaved with `hipStreamQuery()` flushes. Prevents Windows 11 desktop compositor command starvation, recovering **7–12%** throughput. |
@@ -123,13 +123,13 @@ For steady-state diffusion iterations where sequence shapes remain static ($M=15
 
 ---
 
-## 5. File-by-File Surgical Extraction Map from `G:\1ai\Wan2GP`
+## 5. File-by-File Surgical Extraction Map from `G:\1ai\Zethus`
 
-When initializing the Zethus codebase, extract the core math and kernel assets from `G:\1ai\Wan2GP` using this exact mapping:
+When initializing the Zethus codebase, extract the core math and kernel assets from `G:\1ai\Zethus` using this exact mapping:
 
-| Source File in `G:\1ai\Wan2GP` | Target File in `S:\Zethus` | Extraction & Sanitization Instructions |
+| Source File in `G:\1ai\Zethus` | Target File in `S:\Zethus` | Extraction & Sanitization Instructions |
 | :--- | :--- | :--- |
-| `shared/kernels/wangp_veda.pyd` | `backend/app/kernels/wangp_veda.pyd` | Copy binary directly. Pure C++/HIP extension compiled for RDNA3. |
+| `shared/kernels/zethus_veda.pyd` | `backend/app/kernels/zethus_veda.pyd` | Copy binary directly. Pure C++/HIP extension compiled for RDNA3. |
 | `_diag/wmma_ext/veda_sparse_rdna3.hip` | `backend/app/kernels/src/veda_sparse_rdna3.hip` | Source HIP file for custom compilations. |
 | `shared/kernels/hip_flash.py` | `backend/app/kernels/hip_flash.py` | Extract standalone FlashAttention wrapper; remove any Gradio dependencies. |
 | `models/minimax_h3/nvfp4_kmajor.py` | `backend/app/quant/nvfp4_kmajor.py` | Extract K-major dequantizer; strip legacy print logs. |
@@ -159,7 +159,7 @@ S:\Zethus\
 │   │   │   ├── rocm_pacing.py       # WDDM launch pacer & stream queries
 │   │   │   └── worker.py            # Isolated execution subprocess
 │   │   ├── kernels/                 # Hardware acceleration suite
-│   │   │   ├── wangp_veda.pyd       # Native RDNA3 sparse attention
+│   │   │   ├── zethus_veda.pyd       # Native RDNA3 sparse attention
 │   │   │   ├── hip_flash.py         # Native RDNA3 FlashAttention
 │   │   │   └── elementwise.py       # Fused RMSNorm, RoPE, SwiGLU
 │   │   ├── memory/                  # VRAM management
@@ -197,7 +197,7 @@ S:\Zethus\
 
 ### Phase 1: Engine Scaffolding & Kernel Extraction
 1. Initialize the `backend/` directory structure and create virtual environment.
-2. Ingest `wangp_veda.pyd`, `hip_flash.py`, `nvfp4_kmajor.py`, and `mmgp/` from `G:\1ai\Wan2GP`.
+2. Ingest `zethus_veda.pyd`, `hip_flash.py`, `nvfp4_kmajor.py`, and `mmgp/` from `G:\1ai\Zethus`.
 3. Implement `worker.py` with `ZethusHardwareLock` and orphan process watchdog.
 4. Execute test GEMM benchmark: verify 103+ TFLOP/s dense BF16 and 0.0 MB shared VRAM.
 
@@ -215,5 +215,5 @@ S:\Zethus\
 
 ### Phase 4: Full Validation & Packaging
 1. Integrate TeaCache into the DiT scheduler and verify 30–35% step savings.
-2. Test all 5 primary presets (Krea Noct, Wan 2.2, H3 Fast8, LTX-2.5, LTX-2.3) for bit-identity against Wan2GP.
+2. Test all 5 primary presets (Krea Noct, Wan 2.2, H3 Fast8, LTX-2.5, LTX-2.3) for bit-identity against Zethus.
 3. Package root launch script (`run-zethus.bat`) launching backend and frontend concurrently.

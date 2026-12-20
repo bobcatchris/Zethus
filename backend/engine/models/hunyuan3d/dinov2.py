@@ -1,8 +1,8 @@
 # DINOv2 image encoder (Oquab et al., facebookresearch/dinov2), the architecture and parameter names of Hugging Face transformers'
-# Dinov2Model (Apache-2.0, Copyright Meta Platforms and The HuggingFace Inc. team), reimplemented for WanGP: self-attention through
+# Dinov2Model (Apache-2.0, Copyright Meta Platforms and The HuggingFace Inc. team), reimplemented for Zethus: self-attention through
 # shared.attention_kit, inference only. Hunyuan3D 2.1 conditions its shape DiT on DINOv2-L (518 px) and its paint UNet on DINOv2-giant
 # (224 px); both read last_hidden_state (the final LayerNorm output, class token first).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn.functional as F
 from torch import nn

@@ -1,4 +1,4 @@
-"""Tiny preview decoders adapted from GOvEy1nw's Wan2GP PR #2107.
+"""Tiny preview decoders adapted from GOvEy1nw's Zethus PR #2107.
 
 See LICENSES and sources.json for the upstream implementations and weights.
 """
@@ -50,7 +50,7 @@ class TinyVAE(nn.Module):
         self._convertWeightsFloatTo = None
 
     def forward(self, latents, image=False, abort_check=None, video=False, duration=None):
-        # Input is WanGP's existing C,T,H,W preview contract. Image batches
+        # Input is Zethus's existing C,T,H,W preview contract. Image batches
         # occupy T; temporal video decoders must not mix those images.
         value = latents.permute(1, 0, 2, 3).to(next(self.net.parameters()))
         video = video and not image

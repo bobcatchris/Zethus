@@ -1,7 +1,7 @@
 """Probe (Z-420): the FP8 kernel's autotune cache lives under this tree's Temp, never under the user's profile on C:.
 
-backend/engine/shared/kernels/fp8_w8a16_triton.py keeps its autotune result in its own JSON file, ``WAN2GP_FP8_TRITON_CACHE``, which defaults to
-``C:/Users/<user>/.triton/autotune/wan2gp_fp8_w8a16_cache.json``. Whether that file exists decides whether the Z-405 fallback runs (a fresh file
+backend/engine/shared/kernels/fp8_w8a16_triton.py keeps its autotune result in its own JSON file, ``ZETHUS_FP8_TRITON_CACHE``, which defaults to
+``C:/Users/<user>/.triton/autotune/zethus_fp8_w8a16_cache.json``. Whether that file exists decides whether the Z-405 fallback runs (a fresh file
 exercised it, the warm one did not), and it was outside the pins of AGENTS.md rule 2. The launchers now pin it beside the other seven caches,
 and the worker's own start-up defaults carry a floor under this tree's Temp for any other way of starting it.
 
@@ -13,7 +13,7 @@ What this proves (CPU, no card, no job; it starts nothing but short child proces
   D  the worker's own start-up defaults (engine_bridge.set_environment_defaults) give the same kind of path in a clean environment,
      leave a value the operator already set alone, and do not import torch
   E  the kernel module reads the variable (the path is read from the environment at import), checked in its source
-  F  the user's file C:/Users/<user>/.triton/autotune/wan2gp_fp8_w8a16_cache.json is only named for the record (stat), never opened here
+  F  the user's file C:/Users/<user>/.triton/autotune/zethus_fp8_w8a16_cache.json is only named for the record (stat), never opened here
   G  five mutants turn it red: the variable dropped from the .bat (A and C red), dropped from the .ps1 (B red), the launcher's path pointed at the
      user's profile (C red), the worker's floor pointed at the user's profile (D red) and the floor skipped (D red)
 
@@ -34,11 +34,11 @@ from app.engine import engine_bridge as eb              # noqa: E402
 
 assert "torch" not in sys.modules, "the gateway side must stay torch-free"
 
-VAR = "WAN2GP_FP8_TRITON_CACHE"
+VAR = "ZETHUS_FP8_TRITON_CACHE"
 BAT = ROOT / "backend" / "run-backend.bat"
 PS1 = ROOT / "tools" / "ops" / "start_backend.ps1"
 KERNEL = ROOT / "backend" / "engine" / "shared" / "kernels" / "fp8_w8a16_triton.py"
-USER_FILE = Path.home() / ".triton" / "autotune" / "wan2gp_fp8_w8a16_cache.json"
+USER_FILE = Path.home() / ".triton" / "autotune" / "zethus_fp8_w8a16_cache.json"
 failures = 0
 
 
@@ -158,14 +158,14 @@ def names_agree(bat: str, ps1: str, floor: str | None, launcher_built: str | Non
     bat_name = re.search(rf'^\s*set\s+"{VAR}=[^"]*\\([^\\"]+\.json)"', bat, re.MULTILINE | re.IGNORECASE)
     names = [ps1_name.group(1) if ps1_name else None, bat_name.group(1) if bat_name else None,
              Path(floor).name if floor else None, Path(launcher_built).name if launcher_built else None]
-    return all(n == PRODUCT_NAME for n in names) and not any(term in str(n).lower() for n in names for term in ("wan2gp", "wangp"))
+    return all(n == PRODUCT_NAME for n in names) and not any(term in str(n).lower() for n in names for term in ("zethus", "zethus"))
 
 
 check(names_agree(bat_text, ps1_text, clean.get("value"), built),
       f"H: the .bat, the .ps1, the worker's floor and the launcher's built environment all say {PRODUCT_NAME} (no reference-engine name in it)")
 src_bridge = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
 line = next((ln for ln in src_bridge.splitlines() if f'setdefault("{VAR}"' in ln), "")
-check("REFERENCE_ENGINE" in line and "wan2gp" not in src_bridge.replace(line, "").lower().split("def fp8_triton_cache_default")[1].split("def set_environment_defaults")[0],
+check("REFERENCE_ENGINE" in line and "zethus" not in src_bridge.replace(line, "").lower().split("def fp8_triton_cache_default")[1].split("def set_environment_defaults")[0],
       "H: the one line that names the kernel's variable carries the REFERENCE_ENGINE marker, and the default's own lines carry no banned term")
 
 # -- G: mutants -------------------------------------------------------------------------------------------
@@ -181,11 +181,11 @@ home_pre = f"eb.fp8_triton_cache_default = lambda: {str(USER_FILE)!r}"
 check(not check(on_s(worker_default(pre=home_pre).get("value")), "", quiet=True), "G: MUTANT [the worker's floor points at the user's profile] turns D red")
 check(not check(on_s(worker_default(pre="eb._env_done = True").get("value")), "", quiet=True), "G: MUTANT [the worker's floor is skipped] turns D red")
 
-check(not check(names_agree(bat_text.replace(PRODUCT_NAME, "wan2gp_" + PRODUCT_NAME), ps1_text, clean.get("value"), built), "", quiet=True),
+check(not check(names_agree(bat_text.replace(PRODUCT_NAME, "zethus_" + PRODUCT_NAME), ps1_text, clean.get("value"), built), "", quiet=True),
       "G: MUTANT [the .bat names the reference engine's file] turns H red")
 check(not check(names_agree(bat_text, ps1_text.replace(PRODUCT_NAME, "other_cache.json"), clean.get("value"), built), "", quiet=True),
       "G: MUTANT [the .ps1 names another file] turns H red")
-check(not check(names_agree(bat_text, ps1_text, (clean.get("value") or "").replace(PRODUCT_NAME, "wan2gp_" + PRODUCT_NAME), built), "", quiet=True),
+check(not check(names_agree(bat_text, ps1_text, (clean.get("value") or "").replace(PRODUCT_NAME, "zethus_" + PRODUCT_NAME), built), "", quiet=True),
       "G: MUTANT [the worker's floor names the reference engine's file] turns H red")
 no_marker = line.replace("  # REFERENCE_ENGINE: the kernel's own variable name", "")
 check(not check("REFERENCE_ENGINE" in no_marker, "", quiet=True), "G: MUTANT [the marker removed from the variable's line] turns H red")

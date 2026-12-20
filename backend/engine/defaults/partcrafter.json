@@ -4,8 +4,8 @@
         "architecture": "partcrafter",
         "description": "PartCrafter (built on TripoSG) turns one picture of an object into separate part meshes, one GLB with one coloured node per part.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/partcrafter_fp16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/partcrafter_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/partcrafter_fp16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/partcrafter_int8_convrot.safetensors"
         ]
     },
     "prompt": "red toy robot",

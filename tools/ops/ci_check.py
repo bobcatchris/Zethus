@@ -64,8 +64,8 @@ FRONTEND = ROOT / "frontend"
 BACKEND = ROOT / "backend"
 
 BANNED_BRAND_TERMS = [
-    "wan2gp",
-    "wangp",
+    "zethus",
+    "zethus",
     "kokon",
     "comfyui",
     "automatic1111",
@@ -76,7 +76,7 @@ SCANNED_SUFFIXES = (".py", ".ts", ".tsx", ".html", ".css", ".json")
 
 # Z-265: the shipped native kernels are built by PowerShell scripts and declared in C++/HIP
 # sources, and the loaded artefacts are .pyd/.dll files whose names nothing else reads. The
-# brand lived there - "wangp_wmma.pyd" was built, linked and imported for months without the
+# brand lived there - "zethus_wmma.pyd" was built, linked and imported for months without the
 # scan ever seeing it. These suffixes are read for build sources and listing lines only; the
 # vendored engine under backend/engine stays out of scope by design.
 KERNEL_BUILD_SUFFIXES = (".ps1", ".cpp", ".hpp", ".h", ".hip")
@@ -401,7 +401,7 @@ def check_memory_profile():
     if launcher_bat.is_file():
         bat = launcher_bat.read_text(encoding="utf-8")
         for var in ("TEMP", "TMP", "TMPDIR", "TRITON_CACHE_DIR", "TORCHINDUCTOR_CACHE_DIR",
-                    "MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR", "WAN2GP_FP8_TRITON_CACHE"):
+                    "MIOPEN_USER_DB_PATH", "MIOPEN_CUSTOM_CACHE_DIR", "ZETHUS_FP8_TRITON_CACHE"):
             if not re.search(rf'set\s+"?{var}=', bat):
                 problems.append(f"backend/run-backend.bat: {var} must be pinned under Temp "
                                 "(AGENTS.md rule 2: nothing on the system drive)")

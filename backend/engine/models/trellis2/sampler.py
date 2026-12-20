@@ -1,7 +1,7 @@
 # Flow Euler sampler with classifier-free guidance, guidance interval and CFG rescale, ported from microsoft/TRELLIS.2
 # (trellis2/pipelines/samplers/flow_euler.py, classifier_free_guidance_mixin.py, guidance_interval_mixin.py, MIT License).
 # The arithmetic keeps upstream's operation order on FP32 tensors and Python float timesteps.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 

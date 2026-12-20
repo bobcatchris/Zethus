@@ -2,7 +2,7 @@
 
 The Bailing language model and image tower are byte-identical across Design
 and Design-Layer. Each variant keeps its own connector and conditioning heads.
-Run against the configured WanGP checkpoint root after the legacy full encoder
+Run against the configured Zethus checkpoint root after the legacy full encoder
 files have been prepared there. Existing outputs are left intact on reruns.
 """
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import atexit
@@ -22,19 +22,19 @@ except Exception:  # pragma: no cover
     _TRITON_AVAILABLE = False
 
 
-_ENV_ENABLE = "WAN2GP_QUANTO_INT8_TRITON"
-_ENV_AUTOTUNE_ENABLE = "WAN2GP_QUANTO_INT8_AUTOTUNE"
-_ENV_AUTOTUNE_DEBUG = "WAN2GP_QUANTO_INT8_AUTOTUNE_DEBUG"
-_ENV_AUTOTUNE_MAX_M = "WAN2GP_QUANTO_INT8_AUTOTUNE_MAX_M"
-_ENV_AUTOTUNE_MAX_SHAPES = "WAN2GP_QUANTO_INT8_AUTOTUNE_MAX_SHAPES"
-_ENV_AUTOTUNE_WARMUP = "WAN2GP_QUANTO_INT8_AUTOTUNE_WARMUP"
-_ENV_AUTOTUNE_ITERS = "WAN2GP_QUANTO_INT8_AUTOTUNE_ITERS"
-_ENV_AUTOTUNE_MIN_SPEEDUP = "WAN2GP_QUANTO_INT8_AUTOTUNE_MIN_SPEEDUP"
-_ENV_AUTOTUNE_CACHE = "WAN2GP_QUANTO_INT8_AUTOTUNE_CACHE"
-_ENV_AUTOTUNE_VALIDATE = "WAN2GP_QUANTO_INT8_AUTOTUNE_VALIDATE"
-_ENV_AUTOTUNE_MAX_ABS_ERR = "WAN2GP_QUANTO_INT8_AUTOTUNE_MAX_ABS_ERR"
-_ENV_AUTOTUNE_MAX_REL_ERR = "WAN2GP_QUANTO_INT8_AUTOTUNE_MAX_REL_ERR"
-_ENV_AUTOTUNE_LOCK_FUSED_BLOCK_K = "WAN2GP_QUANTO_INT8_AUTOTUNE_LOCK_FUSED_BLOCK_K"
+_ENV_ENABLE = "ZETHUS_QUANTO_INT8_TRITON"
+_ENV_AUTOTUNE_ENABLE = "ZETHUS_QUANTO_INT8_AUTOTUNE"
+_ENV_AUTOTUNE_DEBUG = "ZETHUS_QUANTO_INT8_AUTOTUNE_DEBUG"
+_ENV_AUTOTUNE_MAX_M = "ZETHUS_QUANTO_INT8_AUTOTUNE_MAX_M"
+_ENV_AUTOTUNE_MAX_SHAPES = "ZETHUS_QUANTO_INT8_AUTOTUNE_MAX_SHAPES"
+_ENV_AUTOTUNE_WARMUP = "ZETHUS_QUANTO_INT8_AUTOTUNE_WARMUP"
+_ENV_AUTOTUNE_ITERS = "ZETHUS_QUANTO_INT8_AUTOTUNE_ITERS"
+_ENV_AUTOTUNE_MIN_SPEEDUP = "ZETHUS_QUANTO_INT8_AUTOTUNE_MIN_SPEEDUP"
+_ENV_AUTOTUNE_CACHE = "ZETHUS_QUANTO_INT8_AUTOTUNE_CACHE"
+_ENV_AUTOTUNE_VALIDATE = "ZETHUS_QUANTO_INT8_AUTOTUNE_VALIDATE"
+_ENV_AUTOTUNE_MAX_ABS_ERR = "ZETHUS_QUANTO_INT8_AUTOTUNE_MAX_ABS_ERR"
+_ENV_AUTOTUNE_MAX_REL_ERR = "ZETHUS_QUANTO_INT8_AUTOTUNE_MAX_REL_ERR"
+_ENV_AUTOTUNE_LOCK_FUSED_BLOCK_K = "ZETHUS_QUANTO_INT8_AUTOTUNE_LOCK_FUSED_BLOCK_K"
 _IS_AVAILABLE = {}
 _CONFIG_LEN = 5
 _CONVROT_KINDS = ("convrot", "convrot_bias")
@@ -162,7 +162,7 @@ def _autotune_debug(msg: str) -> None:
     else:
         debug_on = bool(_AUTOTUNE_DEBUG_OVERRIDE)
     if debug_on:
-        print(f"[WAN2GP][INT8][autotune] {msg}")
+        print(f"[ZETHUS][INT8][autotune] {msg}")
 
 
 def set_autotune_debug(enabled: Optional[bool] = None) -> None:
@@ -316,7 +316,7 @@ def _normalize_config(cfg) -> Optional[tuple[int, int, int, int, int]]:
 
 
 def _autotune_cache_path() -> Path:
-    default_path = str(Path.home() / ".triton" / "autotune" / "wan2gp_int8_autotune_cache.json")
+    default_path = str(Path.home() / ".triton" / "autotune" / "zethus_int8_autotune_cache.json")
     return Path(os.environ.get(_ENV_AUTOTUNE_CACHE, default_path)).expanduser()
 
 
@@ -370,7 +370,7 @@ def _device_fingerprint(device_index: int) -> str:
     triton_ver = getattr(triton, "__version__", "0.0")
     fingerprint = (
         f"{props.name}|cc={props.major}.{props.minor}|sm={props.multi_processor_count}|"
-        f"torch={torch.__version__}|triton={triton_ver}|wan2gp_int8_cache_v={_AUTOTUNE_CACHE_VERSION}"
+        f"torch={torch.__version__}|triton={triton_ver}|zethus_int8_cache_v={_AUTOTUNE_CACHE_VERSION}"
     )
     return fingerprint + ("|bench=cg-v1" if _use_cg_autotune(device_index) else "")
 

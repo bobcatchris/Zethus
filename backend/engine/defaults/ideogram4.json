@@ -4,10 +4,10 @@
         "architecture": "ideogram4",
         "description": "Ideogram v4 is a 9.3B open image model focused on typography, layout control, graphic design, and high-resolution text-to-image generation. Prompt can be basic text, but you will get better results if you use the json format. So the Magic Prompt Enhancer is a must use. If you are unlucky you will get a 'Image Blocked by Safety Filter', no way to remove this right now.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Ideogram4/resolve/main/Ideogram4_Transformer_fp8.safetensors"
+            "https://huggingface.co/the mmgp author/Ideogram4/resolve/main/Ideogram4_Transformer_fp8.safetensors"
         ],
         "URLs2": [
-            "https://huggingface.co/DeepBeepMeep/Ideogram4/resolve/main/Ideogram4_Unconditional_Transformer_fp8.safetensors"
+            "https://huggingface.co/the mmgp author/Ideogram4/resolve/main/Ideogram4_Unconditional_Transformer_fp8.safetensors"
         ],
         "image_outputs": true
     },

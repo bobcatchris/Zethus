@@ -1,6 +1,6 @@
 # Adapted from nano-vllm (https://github.com/GeeeekExplorer/nano-vllm), Copyright (c) 2025 Xingkai Yu,
-# MIT License (see docs/third_party_licenses/MIT.txt). Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# MIT License (see docs/third_party_licenses/MIT.txt). Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import gc
 import time
 import itertools
@@ -17,7 +17,7 @@ from ..utils.context import set_context, get_context, reset_context
 
 
 def _state_tensors(value, depth=0):
-    """The plain tensors held by a module attribute: a cache or state buffer, in containers or in WanGP's own state objects (a speculative
+    """The plain tensors held by a module attribute: a cache or state buffer, in containers or in Zethus's own state objects (a speculative
     replay, a static cache); weights (parameters, quantized subclasses), modules and foreign objects (configs) are not state."""
     if type(value) is torch.Tensor:
         return [value]

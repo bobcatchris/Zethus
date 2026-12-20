@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-# Modified for WanGP: stereo boundary layout, latent normalization, MMGP dtype locking,
-# and the compact encode/decode API used by the WanGP pipeline.
+# Modified for Zethus: stereo boundary layout, latent normalization, MMGP dtype locking,
+# and the compact encode/decode API used by the Zethus pipeline.
 
 import torch
 
@@ -66,7 +66,7 @@ class MiniMaxH3AudioVAE(AutoencoderKLMiniMaxH3Audio):
             self.decoder._interrupt = self._abort
 
     def encode(self, waveform):
-        # WanGP boundary: [1, stereo, samples] -> official mono-batch [stereo, 1, samples].
+        # Zethus boundary: [1, stereo, samples] -> official mono-batch [stereo, 1, samples].
         posterior = super().encode(waveform[0].unsqueeze(1), return_dict=False)[0]
         latents = posterior.mode()
         mean = self._latents_mean.view(1, -1, 1).to(latents)
@@ -74,7 +74,7 @@ class MiniMaxH3AudioVAE(AutoencoderKLMiniMaxH3Audio):
         return ((latents - mean) / std).permute(1, 0, 2).unsqueeze(0)
 
     def decode(self, latents):
-        # WanGP boundary: [1, channels, stereo, frames] -> official mono-batch.
+        # Zethus boundary: [1, channels, stereo, frames] -> official mono-batch.
         latents = latents[0].permute(1, 0, 2)
         mean = self._latents_mean.view(1, -1, 1).to(latents)
         std = self._latents_std.view(1, -1, 1).to(latents)

@@ -149,7 +149,7 @@ def install_editanything_modules(velocity_model: torch.nn.Module, module_paths, 
         block.editanything_ref_end_block = velocity_model.editanything_ref_end_block
         block.editanything_ref_context_scale = velocity_model.editanything_ref_context_scale
     velocity_model.editanything_module_loaded = True
-    print("[WAN2GP][LTX2] EditAnything reference module installed.")
+    print("[ZETHUS][LTX2] EditAnything reference module installed.")
 
 
 def build_editanything_reference_conditioning(

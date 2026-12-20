@@ -1,11 +1,11 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Weight-only NVFP4 matmul (W4A16) for GPUs without FP4 tensor cores (RTX 30xx/40xx, Hopper): each tile of packed e2m1 weights is
 decoded in registers, multiplied by its e4m3 block scale (exact in FP32: at most four significant bits) and by the per-tensor factor,
 rounded to the compute dtype exactly as NVFP4WeightTensor.dequantize() does, then multiplied with the 16-bit activations on the tensor
 cores (FP32 accumulation). The weight matrix is never materialized: same values as dequantization + matmul up to the order of the sums,
 with no activation quantization (more precise than the FP4 tensor-core path the student was trained under).
 
-Block scales are read in the stored 128x4 swizzled layout (cuBLAS / cutlass order shared by both WanGP NVFP4 layouts), so no copy of the
+Block scales are read in the stored 128x4 swizzled layout (cuBLAS / cutlass order shared by both Zethus NVFP4 layouts), so no copy of the
 weight or its scales is kept. The e4m3 scales are decoded with integer operations, so the kernel runs from sm80 (BF16 tensor cores).
 
 Launch configurations follow fp8_w8a16_triton: slots by token count, a static configuration per slot tuned once on representative rows
@@ -23,7 +23,7 @@ import triton.language as tl
 from shared.kernels.fp8_w8a16_triton import _decode_e4m3
 
 _CACHE_VERSION = 1
-_CACHE_PATH = Path(os.environ.get("WAN2GP_NVFP4_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "wan2gp_nvfp4_w4a16_cache.json")).expanduser()
+_CACHE_PATH = Path(os.environ.get("ZETHUS_NVFP4_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "zethus_nvfp4_w4a16_cache.json")).expanduser()
 # (BLOCK_M, BLOCK_N, BLOCK_K, warps, stages); the first one of each slot is its static configuration
 if torch.version.hip is not None:
     _CANDIDATES = {
@@ -40,8 +40,8 @@ else:
                   (128, 256, 64, 8, 3)],
     }
 _LARGE_MIN_TOKENS = _LARGE_TUNE_TOKENS = 4096
-_TUNING = os.environ.get("WAN2GP_NVFP4_TRITON_AUTOTUNE", "1") != "0"
-_MAX_SLOTS = int(os.environ.get("WAN2GP_NVFP4_TRITON_AUTOTUNE_MAX_SLOTS", "32"))
+_TUNING = os.environ.get("ZETHUS_NVFP4_TRITON_AUTOTUNE", "1") != "0"
+_MAX_SLOTS = int(os.environ.get("ZETHUS_NVFP4_TRITON_AUTOTUNE_MAX_SLOTS", "32"))
 _MIN_SPEEDUP = 1.02
 _lock = threading.Lock()
 _tuned = None

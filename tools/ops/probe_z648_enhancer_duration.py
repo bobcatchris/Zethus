@@ -1,4 +1,4 @@
-"""M458 Z-648: the Prompt+ writer is told the clip's length, the Wan2GP way, and only a video family is told it.
+"""M458 Z-648: the Prompt+ writer is told the clip's length, the Zethus way, and only a video family is told it.
 
 Rulings: Argon msg-467 (Z-648: enhancer duration and family methodology; fixtures for two families at two durations show
 both differences). The methodology is ZCode-2's reference, section 7 (wgp.py:6965-6966): the job's video seconds at two

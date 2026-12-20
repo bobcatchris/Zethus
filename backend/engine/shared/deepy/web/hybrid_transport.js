@@ -1,6 +1,6 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
-  const WAC = window.__wangpAssistantChatNS;
+  const WAC = window.__zethusAssistantChatNS;
   // Gradio's hidden textbox can still contain an earlier session snapshot.
   // Hybrid chat has one ordered source of truth: the shared event stream.
   WAC.readEventSource = () => {};
@@ -9,12 +9,12 @@
   let started = false;
   function boot() {
     const marker = document.querySelector('[data-deepy-hybrid]');
-    const galleryTabs = document.querySelector('#wangp-gallery-tabs [role=tablist]');
+    const galleryTabs = document.querySelector('#zethus-gallery-tabs [role=tablist]');
     if (started || !marker || !galleryTabs) return;
     started = true;
     observer.disconnect();
     const legacyInput = WAC.eventSource();
-    if (legacyInput?.__wangpAssistantEventValueObserved) delete legacyInput.value;
+    if (legacyInput?.__zethusAssistantEventValueObserved) delete legacyInput.value;
     let galleryRevision = -1, settingsRevision = -1, previewRevision = -1, noticeTimer = null, unauthorized = false;
     let restoration = null, restoredId = null;
     const base = marker.dataset.deepyHybrid;
@@ -89,21 +89,21 @@
       if (galleryDirty) requestGallery();
     };
     function generationSnapshot(state) {
-      window.WanGPGenerationState.receive(state.generation_state, true);
+      window.ZethusGenerationState.receive(state.generation_state, true);
     }
     const transport = new DeepyConnection(base, {
-      snapshot: state => {generationSnapshot(state); WAC.applyDisplaySettings(state.display_settings); renderWorkspaces(state.workspaces, true); restoring(state.restoration); WAC.consumePayload(state.chat); catalog(state); galleryRevision = settingsRevision = previewRevision = -1; refresh(state.host_view); window.WanGPFormSync.refresh(state.forms);},
+      snapshot: state => {generationSnapshot(state); WAC.applyDisplaySettings(state.display_settings); renderWorkspaces(state.workspaces, true); restoring(state.restoration); WAC.consumePayload(state.chat); catalog(state); galleryRevision = settingsRevision = previewRevision = -1; refresh(state.host_view); window.ZethusFormSync.refresh(state.forms);},
       event: event => {
-        if (event.type === 'snapshot') {generationSnapshot(event.data); WAC.applyDisplaySettings(event.data.display_settings); renderWorkspaces(event.data.workspaces); restoring(event.data.restoration); WAC.consumePayload(event.data.chat); catalog(event.data); refresh(event.data.host_view); window.WanGPFormSync.refresh(event.data.forms);}
+        if (event.type === 'snapshot') {generationSnapshot(event.data); WAC.applyDisplaySettings(event.data.display_settings); renderWorkspaces(event.data.workspaces); restoring(event.data.restoration); WAC.consumePayload(event.data.chat); catalog(event.data); refresh(event.data.host_view); window.ZethusFormSync.refresh(event.data.forms);}
         else if (event.type === 'workspaces') {renderWorkspaces(event.data); viewer.invalidate();}
-        else if (event.type === 'forms') window.WanGPFormSync.refresh(event.data);
+        else if (event.type === 'forms') window.ZethusFormSync.refresh(event.data);
         else if (event.type === 'display_settings') WAC.applyDisplaySettings(event.data);
         else if (event.type === 'voice_config') WAC.setVoiceMode?.(event.data.mode);
         else if (event.type === 'restoration') restoring(event.data);
         else if (event.type === 'chat') WAC.consumePayload(event.data);
         else if (event.type === 'host_view') refresh(event.data);
         else if (event.type === 'sessions') catalog(event.data);
-        else if (event.type === 'generation_state') window.WanGPGenerationState.receive(event.data);
+        else if (event.type === 'generation_state') window.ZethusGenerationState.receive(event.data);
         else if (event.type === 'error') showError(event.data);
       },
       connection: connected => {if (connected) unauthorized = false; notice(connected ? '' : unauthorized ? 'Sign in to the Web app, then return here.' : 'Connection to server lost. Reconnecting…', true);},
@@ -124,21 +124,21 @@
     });
     // The native Gradio info event stacks messages without reusing the error bridge's callback.
     const workspaceInfo = message => galleryTabs.dispatchEvent(new CustomEvent('gradio', {bubbles: true, detail: {event: 'info', data: message}}));
-    const workspaces = new WanGPWorkspacePicker(galleryTabs, (path, payload) => transport.request(path, payload), notice, {info: workspaceInfo});
+    const workspaces = new ZethusWorkspacePicker(galleryTabs, (path, payload) => transport.request(path, payload), notice, {info: workspaceInfo});
     let sessionWorkspaces = null;
     function syncSessionWorkspaces() {
       const host = document.querySelector('#deepy-session-workspaces');
       if (!host) return;
       if (sessionWorkspaces?.node.parentNode !== host) {
         sessionWorkspaces?.dialog.remove();
-        sessionWorkspaces = new WanGPWorkspacePicker(host, (path, payload) => transport.request(path, payload), notice, {deepy: true, management: false});
+        sessionWorkspaces = new ZethusWorkspacePicker(host, (path, payload) => transport.request(path, payload), notice, {deepy: true, management: false});
       }
       sessionWorkspaces.render(workspaces.state, true);
     }
     // Gradio mounts this field when its Sessions tab becomes visible.
     new MutationObserver(syncSessionWorkspaces).observe(document.querySelector('#assistant_chat_settings_panel'), {childList: true, subtree: true});
     function renderWorkspaces(state, reset = false) {workspaces.render(state, reset); syncSessionWorkspaces();}
-    const viewer = new WanGPWorkspaceViewer(workspaces, transport);
+    const viewer = new ZethusWorkspaceViewer(workspaces, transport);
     WAC.queuedRequestAction = (action, message_id, text) => {control('queued', {action, message_id, text}); return true;};
     WAC.stopBridgeTargets = () => [{click: () => control('stop')}];
     WAC.pauseBridgeTargets = () => [{click: () => control('pause')}];
@@ -157,9 +157,9 @@
       const scroll = WAC.captureAutoscrollState(), restore = () => WAC.scheduleComposerLayout(scroll);
       const query = new URLSearchParams({url: link.getAttribute('href')});
       const opened = kind === '3d'
-        ? transport.request('media/mesh-viewer?' + query).then(result => window.WanGPGallerySelection.viewMesh(result.html, restore))
+        ? transport.request('media/mesh-viewer?' + query).then(result => window.ZethusGallerySelection.viewMesh(result.html, restore))
         : transport.request('media/locate?' + query).then(item => {
-          if (!item || !window.WanGPGallerySelection.view(item, restore)) window.open(link.href, '_blank', 'noopener');
+          if (!item || !window.ZethusGallerySelection.view(item, restore)) window.open(link.href, '_blank', 'noopener');
         });
       opened.catch(error => showError(error.notification || error.message));
       return true;

@@ -24,7 +24,7 @@
 // to bf16 on the host exactly as DEQUANT_INT8 would (the int8 value times its row's float32 scale, rounded once) and kept on the device
 // from the layer's first use on.
 //
-// The predictor is the checkpoint "wangp-h3-veda-v1" (minimax_h3_t2va_veda_predictor_int8_convrot.safetensors): 50 layers of 56 heads,
+// The predictor is the checkpoint "zethus-h3-veda-v1" (minimax_h3_t2va_veda_predictor_int8_convrot.safetensors): 50 layers of 56 heads,
 // each with a proj_q and a proj_k of INT8 [128, 384] and one FP32 scale per output row, the tile plans as JSON metadata, and the budgets of
 // the selection (the keep ratio of the generated and of the reference block). tau, the Sol-Attn schedule, is not Veda's: begin_step takes
 // it and ignores it.
@@ -57,7 +57,7 @@ namespace zethus::h3 {
 
 // ------------------------------------------------------------------------------------------------------ the predictor checkpoint
 
-inline constexpr std::string_view kVedaPredictorFormat = "wangp-h3-veda-v1";
+inline constexpr std::string_view kVedaPredictorFormat = "zethus-h3-veda-v1";
 inline constexpr std::uint32_t kVedaHeadDim = 128;
 inline constexpr std::uint32_t kVedaFeatures = 3 * kVedaHeadDim;  // a pooled tile: mean | maximum | minimum of 128 channels
 

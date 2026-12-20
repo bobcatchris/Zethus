@@ -951,7 +951,7 @@ struct Ph3VideoVaeImpl final : Ph3VideoVae {
       return decode_device(latent, latent_height, latent_width, cancel);
     }
 
-    // The still is one latent frame decoded to one image (the ComfyUI PH3ImageDecoder's geometry); the WanGP
+    // The still is one latent frame decoded to one image (the ComfyUI PH3ImageDecoder's geometry); the Zethus
     // seventeen-repeat recipe this file once ran is not this checkpoint's.
     const std::uint32_t out_t = latent_frames;
     Volume encoded;

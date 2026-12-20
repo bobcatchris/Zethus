@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import os
 import re
 import warnings
@@ -14,7 +14,7 @@ from .ltx2_handler import _GEMMA_FILENAME, _GEMMA_FOLDER, _GEMMA_QUANTO_FILENAME
 from .prompt_enhancer import DRAMABOX_DIALOGUE_PROMPT, DRAMABOX_SPEECH_PROMPT, SCENEMA_DIALOGUE_PROMPT, SCENEMA_SPEECH_PROMPT
 
 
-SCENEMA_REPO_ID = "DeepBeepMeep/LTX-2"
+SCENEMA_REPO_ID = "the mmgp author/LTX-2"
 SCENEMA_ASSET_DIR = ""
 SCENEMA_MAIN_FILENAME = "scenema-audio-transformer_bf16.safetensors"
 SCENEMA_QUANT_FILENAME = "scenema-audio-transformer_quanto_bf16_int8.safetensors"
@@ -91,8 +91,8 @@ LTX_AUDIO_TTS_TOKENIZER_FILES = [
     "tokenizer_config.json",
 ]
 SCENEMA_INFOS = """
-## WanGP Speech Format
-For one speaker, write normal text and put one performance cue in square brackets before each sentence. WanGP converts each `[cue]` into a Scenema `<action>` block.
+## Zethus Speech Format
+For one speaker, write normal text and put one performance cue in square brackets before each sentence. Zethus converts each `[cue]` into a Scenema `<action>` block.
 
 ```text
 [Soft, close to the microphone] The lights are already on, so we can start whenever you are ready.
@@ -101,7 +101,7 @@ For one speaker, write normal text and put one performance cue in square bracket
 
 Plain speech uses only the text and action cues. Use Scenema XML when a single-speaker prompt also needs explicit `voice`, `gender`, `scene`, `shot`, or `language` properties.
 
-## WanGP Dialogue Format
+## Zethus Dialogue Format
 
 Use `Speaker N:` blocks for dialogue. Every new speaker block becomes its own audio chunk.
 
@@ -261,8 +261,8 @@ def _get_scenema_model_def():
         "compile": False,
         "text_encoder_folder": _GEMMA_FOLDER,
         "text_encoder_URLs": [
-            build_hf_url("DeepBeepMeep/LTX-2", _GEMMA_FOLDER, _GEMMA_FILENAME),
-            build_hf_url("DeepBeepMeep/LTX-2", _GEMMA_FOLDER, _GEMMA_QUANTO_FILENAME),
+            build_hf_url("the mmgp author/LTX-2", _GEMMA_FOLDER, _GEMMA_FILENAME),
+            build_hf_url("the mmgp author/LTX-2", _GEMMA_FOLDER, _GEMMA_QUANTO_FILENAME),
         ],
         "dtype": "bf16",
     }
@@ -330,8 +330,8 @@ def _get_dramabox_model_def():
         "compile": False,
         "text_encoder_folder": _GEMMA_FOLDER,
         "text_encoder_URLs": [
-            build_hf_url("DeepBeepMeep/LTX-2", _GEMMA_FOLDER, _GEMMA_FILENAME),
-            build_hf_url("DeepBeepMeep/LTX-2", _GEMMA_FOLDER, _GEMMA_QUANTO_FILENAME),
+            build_hf_url("the mmgp author/LTX-2", _GEMMA_FOLDER, _GEMMA_FILENAME),
+            build_hf_url("the mmgp author/LTX-2", _GEMMA_FOLDER, _GEMMA_QUANTO_FILENAME),
         ],
         "dtype": "bf16",
     }
@@ -345,7 +345,7 @@ def _get_scenema_download_def():
             "fileList": [[LTX23_AUDIO_VAE_FILENAME, LTX23_VOCODER_FILENAME, LTX23_TEXT_EMBEDDING_PROJECTION_FILENAME, LTX23_EMBEDDINGS_CONNECTOR_FILENAME]],
         },
         {
-            "repoId": "DeepBeepMeep/LTX-2",
+            "repoId": "the mmgp author/LTX-2",
             "sourceFolderList": [_GEMMA_FOLDER],
             "fileList": [LTX_AUDIO_TTS_TOKENIZER_FILES],
         },
@@ -366,7 +366,7 @@ def _get_dramabox_download_def():
             "fileList": [[LTX23_AUDIO_VAE_FILENAME, LTX23_VOCODER_FILENAME, LTX23_TEXT_EMBEDDING_PROJECTION_FILENAME, LTX23_EMBEDDINGS_CONNECTOR_FILENAME]],
         },
         {
-            "repoId": "DeepBeepMeep/LTX-2",
+            "repoId": "the mmgp author/LTX-2",
             "sourceFolderList": [_GEMMA_FOLDER],
             "fileList": [LTX_AUDIO_TTS_TOKENIZER_FILES],
         },

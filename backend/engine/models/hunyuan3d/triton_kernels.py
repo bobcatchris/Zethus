@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Triton kernels of the Hunyuan3D 2.1 paint stage, bit-identical to the PyTorch paths they replace:
 - rope_: the 3D RoPE of the multiview attention (paint_unet._rope_rows) in place, one pass over q or k instead of the FP32 copy, the
   rotated copy and the products of the PyTorch path; the same FP32 operations, each rounded as there (no fused multiply-add).
@@ -18,7 +18,7 @@ import triton.language as tl
 
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_hunyuan3d_kernels", 3, "Hunyuan3D")
+_TUNER = LaunchTuner("zethus_hunyuan3d_kernels", 3, "Hunyuan3D")
 _TUNE_ROWS = 1 << 16  # rows (tokens x heads) of a scratch tuning run of the RoPE; calls with fewer rows use the static configuration
 _TUNE_PIXELS = 1 << 17  # pixels of a scratch tuning run of the ESRGAN kernels
 

@@ -1,5 +1,5 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
-# Modified for WanGP.
+# Modified for Zethus.
 from easydict import EasyDict
 
 from .shared_config import wan_shared_cfg

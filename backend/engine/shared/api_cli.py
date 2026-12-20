@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import contextlib
 import inspect
 import sys
@@ -59,7 +59,7 @@ def run_cli_job(session, job: SessionJob, tasks: list[dict[str, Any]]) -> None:
                     stream.output_queue.push("worker_exit", None)
                     worker_done.set()
 
-            worker_thread = threading.Thread(target=worker, daemon=True, name="wangp-session-worker")
+            worker_thread = threading.Thread(target=worker, daemon=True, name="zethus-session-worker")
             worker_thread.start()
 
             while True:

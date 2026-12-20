@@ -15,7 +15,7 @@
     "cfg_star_switch": 0,
     "self_refiner_setting": 0,
     "activated_loras": [
-        "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/ltx-2.5-22b-distilled-lora-450_bf16.safetensors"
+        "https://huggingface.co/the mmgp author/LTX-2/resolve/main/ltx-2.5-22b-distilled-lora-450_bf16.safetensors"
     ],
     "loras_multipliers": "0.2",
     "settings_version": 2.56,

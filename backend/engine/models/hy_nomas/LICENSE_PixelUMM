@@ -1,5 +1,5 @@
 The PixelUMM decoder weights used by Hy-Nomas (tencent/Hy-Nomas VAE/PixelUMM_FT, fine-tuned from nvidia/PixelUMM, and the FP8
-file WanGP derives from it) are licensed under the NVIDIA One-Way Noncommercial License, reproduced below from
+file Zethus derives from it) are licensed under the NVIDIA One-Way Noncommercial License, reproduced below from
 https://developer.download.nvidia.com/licenses/NVIDIA-OneWay-Noncommercial-License-22Mar2022.pdf (the license named by
 https://huggingface.co/nvidia/PixelUMM). Their use is limited to non-commercial research or evaluation purposes.
 

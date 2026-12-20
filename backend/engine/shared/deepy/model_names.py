@@ -1,11 +1,11 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Light model lookup: WanGP model types found from the words a user names a model with."""
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Light model lookup: Zethus model types found from the words a user names a model with."""
 from __future__ import annotations
 
 import re
 from typing import Any
 
-_TO = re.compile(r"(?<=\w)[\s_-]*\bto\b[\s_-]*(?=\w)")  # "text to video", "text-to-video" -> "text2video", as WanGP names write it
+_TO = re.compile(r"(?<=\w)[\s_-]*\bto\b[\s_-]*(?=\w)")  # "text to video", "text-to-video" -> "text2video", as Zethus names write it
 
 
 def _normalize(text: str) -> str:

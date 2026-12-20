@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-BANNED = ("wan2gp", "wangp", "kokon", "comfyui", "automatic1111", "sd-webui")
+BANNED = ("zethus", "zethus", "kokon", "comfyui", "automatic1111", "sd-webui")
 
 
 def load_scan_module(tree: Path):
@@ -95,8 +95,8 @@ def main(argv):
     try:
         fake_app = scratch / "backend" / "app" / "kernels" / "src"
         fake_app.mkdir(parents=True)
-        (fake_app / "build.ps1").write_text('$x = "out\\' + "wangp" + '_wmma.pyd"\n', encoding="utf-8")
-        (scratch / "backend" / "app" / "kernels" / "wangp_wmma.pyd").write_bytes(b"MZ")
+        (fake_app / "build.ps1").write_text('$x = "out\\' + "zethus" + '_wmma.pyd"\n', encoding="utf-8")
+        (scratch / "backend" / "app" / "kernels" / "zethus_wmma.pyd").write_bytes(b"MZ")
         (scratch / "frontend" / "src").mkdir(parents=True)
         mut = load_scan_module(tree)
         mut.ROOT = scratch
@@ -104,8 +104,8 @@ def main(argv):
         mut.FRONTEND = scratch / "frontend"
         caught = scan(mut)
         names = {n for _, _, _, n in caught}
-        check("the mutant .ps1 line is caught by name", any("wangp_wmma.pyd" in l for _, _, _, l in caught))
-        check("the mutant binary file name is caught", any("wangp_wmma.pyd" == l for _, _, _, l in caught))
+        check("the mutant .ps1 line is caught by name", any("zethus_wmma.pyd" in l for _, _, _, l in caught))
+        check("the mutant binary file name is caught", any("zethus_wmma.pyd" == l for _, _, _, l in caught))
         check("the mutant produces at least two violations", len(caught) >= 2, f"{len(caught)}")
     finally:
         shutil.rmtree(scratch, ignore_errors=True)

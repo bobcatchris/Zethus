@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Derived from FastVideo's fastvideo-kernel Triton block-sparse attention (hao-ai-lab/FastVideo, Apache-2.0), itself from the
-# OpenAI Triton fused attention tutorial; adapted to WanGP's seq-major tiled layout, per-row index lists and launch tuning.
+# OpenAI Triton fused attention tutorial; adapted to Zethus's seq-major tiled layout, per-row index lists and launch tuning.
 """Exact BF16 block-sparse attention over 64-token tiles: every query tile attends the key tiles of its index list.
 
 Flash-attention forward with FP32 online softmax and FP32 accumulation, probabilities in BF16 for the PV product (as the dense

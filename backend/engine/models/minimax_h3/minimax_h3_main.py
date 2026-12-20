@@ -124,7 +124,7 @@ def probe_h3_checkpoint(filename):
     if rank != ADALN_CURVE_DIM:
         print(
             f"MiniMax H3 pruned checkpoint '{checkpoint_path}' uses non-official AdaLN rank {rank}; the official rank is {ADALN_CURVE_DIM}. "
-            "This file may be incompatible with MiniMax H3 LoRAs. Delete it and retry so WanGP can automatically download the official replacement."
+            "This file may be incompatible with MiniMax H3 LoRAs. Delete it and retry so Zethus can automatically download the official replacement."
         )
     return {"compressed_modulation": True, "adaln_curve_grid": int(table.shape[0]), "time_embed_dim": rank, "adaln_dtype": table.dtype,
             "hybrid_ref2va_blocks": hybrid_ref2va_blocks, "separate_qkv": separate_qkv}

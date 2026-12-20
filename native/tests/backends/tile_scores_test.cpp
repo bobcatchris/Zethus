@@ -171,7 +171,7 @@ double rel_l2(const std::vector<float>& got, const std::vector<float>& want) {
   return norm == 0.0 ? std::sqrt(diff) : std::sqrt(diff / norm);
 }
 
-// The 64 x 64 group rotation as the header writes it: kron(kron(h4, h4), h4) / 8 with WanGP's h4, built from the Kronecker
+// The 64 x 64 group rotation as the header writes it: kron(kron(h4, h4), h4) / 8 with Zethus's h4, built from the Kronecker
 // product's own index rule (an entry of kron(A, B) is A[i / n][j / n] * B[i % n][j % n]) and not from the predictor's construction.
 std::vector<double> rotation_matrix() {
   static constexpr int h4[4][4] = {{1, 1, 1, -1}, {1, 1, -1, 1}, {1, -1, 1, 1}, {-1, 1, 1, 1}};

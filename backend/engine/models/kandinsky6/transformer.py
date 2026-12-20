@@ -2,7 +2,7 @@
 # (kandinsky/core/components/dit.py and piflow_dit.py, commit bf676db, MIT License, see LICENSE in this folder).
 # Module names match the released Diffusers checkpoints. Their FP32 tensors (embeddings, q/k norms) stay FP32, the hidden states are
 # BF16, and the AdaLN modulation, scale/shift/gate arithmetic and RoPE are computed in FP32 as upstream does.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

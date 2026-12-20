@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Notify ASGI when Uvicorn closes HTTP on EOF, before buffered writes drain."""
 import anyio
 from starlette.responses import FileResponse
@@ -31,7 +31,7 @@ def install_http_disconnect_patch():
     from uvicorn.protocols.http.h11_impl import H11Protocol
 
     original = H11Protocol.eof_received
-    if getattr(original, '_wangp_disconnect_patch', False):
+    if getattr(original, '_zethus_disconnect_patch', False):
         return
 
     def eof_received(self):
@@ -44,5 +44,5 @@ def install_http_disconnect_patch():
             self.flow.resume_writing()
         return keep_open
 
-    eof_received._wangp_disconnect_patch = True
+    eof_received._zethus_disconnect_patch = True
     H11Protocol.eof_received = eof_received

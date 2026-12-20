@@ -61,7 +61,7 @@ from shared.utils.self_refiner import create_self_refiner_handler, normalize_sel
 from shared.utils.text_encoder_cache import TextEncoderCache
 
 device = get_device()
-_BENCH_TRANSFORMER_ENV = "WAN2GP_LTX2_BENCH_TRANSFORMER"
+_BENCH_TRANSFORMER_ENV = "ZETHUS_LTX2_BENCH_TRANSFORMER"
 LTX25_UPSAMPLER_INJECT_FIRST_FRAME = False
 # Tiles evaluated per transformer call (joint pass): each block's weights are streamed once per group.
 # The group only adds one hidden state per tile, bounded by this share of free VRAM; outputs are identical.
@@ -920,7 +920,7 @@ class DistilledPipeline:
         if bench_transformer:
             stage1_transformer_ms, stage1_transformer_calls = transformer.consume()
             print(
-                "[WAN2GP][LTX2][bench] transformer pass1: "
+                "[ZETHUS][LTX2][bench] transformer pass1: "
                 f"{stage1_transformer_ms / 1000.0:.3f}s ({stage1_transformer_calls} calls)"
             )
         if video_state is None or (not skip_audio and audio_state is None):
@@ -936,7 +936,7 @@ class DistilledPipeline:
         if skip_stage_2:
             if bench_transformer:
                 print(
-                    "[WAN2GP][LTX2][bench] transformer total: "
+                    "[ZETHUS][LTX2][bench] transformer total: "
                     f"{stage1_transformer_ms / 1000.0:.3f}s ({stage1_transformer_calls} calls)"
                 )
             torch.cuda.synchronize()
@@ -1157,11 +1157,11 @@ class DistilledPipeline:
             total_transformer_ms = stage1_transformer_ms + stage2_transformer_ms
             total_transformer_calls = stage1_transformer_calls + stage2_transformer_calls
             print(
-                "[WAN2GP][LTX2][bench] transformer pass2: "
+                "[ZETHUS][LTX2][bench] transformer pass2: "
                 f"{stage2_transformer_ms / 1000.0:.3f}s ({stage2_transformer_calls} calls)"
             )
             print(
-                "[WAN2GP][LTX2][bench] transformer total: "
+                "[ZETHUS][LTX2][bench] transformer total: "
                 f"{total_transformer_ms / 1000.0:.3f}s ({total_transformer_calls} calls)"
             )
         if video_state is None or (not skip_audio and audio_state is None):

@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Visual inspection for external MCP clients: images for the client's own vision model (view_media), or answers from WanGP's Visual Inspector."""
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Visual inspection for external MCP clients: images for the client's own vision model (view_media), or answers from Zethus's Visual Inspector."""
 
 import base64
 import io
@@ -11,7 +11,7 @@ from mcp.types import ImageContent
 from shared.deepy import video_tools, vision
 from shared.utils.utils import get_video_info
 
-INSPECTION_MODE_KEY, INSPECTION_MODES = "mcp_visual_inspection", ("agent", "wangp", "both")
+INSPECTION_MODE_KEY, INSPECTION_MODES = "mcp_visual_inspection", ("agent", "zethus", "both")
 VIEW_MAX_IMAGES, VIEW_MAX_EDGE, VIEW_MAX_PIXELS = 32, 1024, 8 << 20
 SHEET_LABEL_HEIGHT = 22
 

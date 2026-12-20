@@ -1,4 +1,4 @@
-// Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 // Weight-only INT8: preserve activation precision and accumulate in FP32.
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
@@ -203,9 +203,9 @@ void launch(const void* xp, const int8_t* w, const float* s, const void* bp, voi
 #define API extern "C" __attribute__((visibility("default")))
 #endif
 
-API int wangp_int8_abi() { return 3; }
+API int zethus_int8_abi() { return 3; }
 
-API int wangp_int8_linear(const void* x, const int8_t* w, const float* s, const void* bias, void* y,
+API int zethus_int8_linear(const void* x, const int8_t* w, const float* s, const void* bias, void* y,
                           int m, int n, int k, int64_t sx, int dtype, int sm, cudaStream_t stream) {
     if (!m || !n) return 0;
     if (dtype == 0) launch<__half>(x, w, s, bias, y, m, n, k, sx, sm, stream);
@@ -220,7 +220,7 @@ template<class T> void launch_rotation(const void* x, void* y, int m, int k, int
     else rotate<T, 16><<<dim3(k / 16, m), 16, 0, stream>>>(static_cast<const T*>(x), static_cast<T*>(y), k, sx);
 }
 
-API int wangp_int8_rotate(const void* x, void* y, int m, int k, int64_t sx, int dtype, int group, cudaStream_t stream) {
+API int zethus_int8_rotate(const void* x, void* y, int m, int k, int64_t sx, int dtype, int group, cudaStream_t stream) {
     if (!m) return 0;
     if (dtype == 0) launch_rotation<__half>(x, y, m, k, sx, group, stream);
     else if (dtype == 1) launch_rotation<__nv_bfloat16>(x, y, m, k, sx, group, stream);

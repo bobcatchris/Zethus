@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Veda block-sparse attention in bf16, written for AMD RDNA3 (gfx11) Triton.
 
 `sparse_int8.attend` quantises Q and K to INT8 and runs `tl.dot` on INT8 operands, which RDNA3 has no fast path for from Triton (the dot

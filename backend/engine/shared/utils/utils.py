@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import argparse
 import math
 import os
@@ -153,7 +153,7 @@ def to_rgb_tensor(value, device="cpu", dtype=torch.float):
 
 def guide_to_float(video, memory_format=torch.preserve_format):
     """A control video in [-1, 1]. Models declaring model_def "uint8_guides" may receive uint8 control videos (0-255): they are converted
-    with the operations WanGP applies to float guides, so the values are identical (the divisor is a tensor: CUDA divides by a scalar
+    with the operations Zethus applies to float guides, so the values are identical (the divisor is a tensor: CUDA divides by a scalar
     through its reciprocal, which changes some values). Float videos are returned as they are."""
     if video is None or video.dtype != torch.uint8:
         return video
@@ -170,7 +170,7 @@ def guide_to_dtype(video, dtype, chunk_frames=16):
     return output
 
 def guide_mask_to_float(mask, memory_format=torch.preserve_format):
-    """A control mask in [0, 1]: uint8 masks (0 / 255, model_def "uint8_guides") as WanGP's float masks; float masks are returned as they are."""
+    """A control mask in [0, 1]: uint8 masks (0 / 255, model_def "uint8_guides") as Zethus's float masks; float masks are returned as they are."""
     if mask is None or mask.dtype != torch.uint8:
         return mask
     return mask.to(torch.float32, memory_format=memory_format).div_(torch.tensor(255.0, device=mask.device))

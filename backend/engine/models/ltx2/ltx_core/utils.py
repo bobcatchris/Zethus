@@ -4,7 +4,7 @@ import torch
 
 
 def rms_norm(x: torch.Tensor, weight: torch.Tensor | None = None, eps: float = 1e-6, in_place = False) -> torch.Tensor:
-    # deepbeepmeep RMS Norm
+    # mmgp-author RMS Norm
     if in_place:
         scale = torch.linalg.vector_norm(x, ord=2, dim=-1, keepdim=True, dtype=torch.float32)
         scale.square_().div_(x.shape[-1]).add_(eps).rsqrt_()

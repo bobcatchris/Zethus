@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """H3 decoder inference fusions. Preserve the eager path's dtype boundaries."""
 import torch
 import triton
@@ -7,7 +7,7 @@ from shared.kernels import libdevice_rn as libdevice
 
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_h3_vae_kernels", 5, "H3 VAE")
+_TUNER = LaunchTuner("zethus_h3_vae_kernels", 5, "H3 VAE")
 
 
 @triton.jit(do_not_specialize=['ROWS', 'TOKENS', 'HEADS', 'SB', 'ST', 'SH', 'CB', 'CT'], do_not_specialize_on_alignment=['ROWS', 'TOKENS', 'HEADS', 'SB', 'ST', 'SH', 'CB', 'CT'])

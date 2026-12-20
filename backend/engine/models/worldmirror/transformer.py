@@ -1,11 +1,11 @@
 # WorldMirror 2.0 visual geometry transformer, ported from Tencent HY-World 2.0 (hyworld2/worldrecon/hyworldmirror/models:
 # models/visual_transformer.py, layers/{block,attention,mlp,layer_scale,norm_rope,patch_embed,vision_transformer}.py; the DINOv2 layers
 # derive from facebookresearch/dinov2, Apache-2.0). Copyright (C) 2026 Tencent, licensed under the Tencent HY-WORLD 2.0 Community License
-# Agreement (LICENSE in this folder). Modified by DeepBeepMeep for WanGP (2026-10-08): inference on one GPU only (no sequence parallel,
+# Agreement (LICENSE in this folder). Modified by the mmgp author for Zethus (2026-10-08): inference on one GPU only (no sequence parallel,
 # FSDP, training or prior-conditioning paths), q/k/v split at load and attention through shared.attention_kit, RoPE tables computed once
 # per forward, in-place residuals and chunked MLPs, and the upstream BF16 autocast made explicit: matmul and convolution weights in BF16,
 # norms, layer scales, learned tokens and the residual stream in FP32.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

@@ -108,11 +108,11 @@ def main() -> int:
           "manifest contains latent_upscaler component (bf16)")
 
     # 2. Junction resolution
-    # Checkpoints resolve via workspace ckpts or G:\1ai\Wan2GP\ckpts
+    # Checkpoints resolve via workspace ckpts or G:\1ai\Zethus\ckpts
     candidate_roots = [
         ROOT / "ckpts",
         Path("S:/Zethus/ckpts"),
-        Path("G:/1ai/Wan2GP/ckpts"),
+        Path("G:/1ai/Zethus/ckpts"),
     ]
     resolved_file = None
     for r in candidate_roots:

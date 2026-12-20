@@ -1,11 +1,11 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Common eligibility and family ordering for activation kernels.
 
 Dispatch never caches tensors, modules, bound methods or shape-specific choices.
 An operation supplies only the implementations that satisfy its arithmetic and
 layout contract; the existing user policy orders those implementations.
 
-Device eligibility lives here, once: a WanGP-owned kernel runs on every NVIDIA GPU
+Device eligibility lives here, once: a Zethus-owned kernel runs on every NVIDIA GPU
 whose instructions its arithmetic needs (DTYPE_FLOORS), not only where it was first
 timed. Triton compiles each kernel for the running GPU; the kernels carry no
 architecture-specific code, and their precision against PyTorch was measured per
@@ -26,7 +26,7 @@ from . import kernel_policy
 _announced = set()
 
 # NVIDIA compute capability from which a kernel computing in this dtype runs: BF16 conversions are native instructions from Ampere
-# (Triton emulates nothing below), FP16 and FP32 from Turing, the oldest architecture WanGP supports.
+# (Triton emulates nothing below), FP16 and FP32 from Turing, the oldest architecture Zethus supports.
 DTYPE_FLOORS = {torch.bfloat16: (8, 0), torch.float16: (7, 5), torch.float32: (7, 5)}
 # GeForce Blackwell: ptxas lowers a packed f32x2 multiply followed by an add to one FMA even with enable_fp_fusion=False, so an
 # elementwise kernel written to reproduce PyTorch's separate roundings rounds once less there (specs/3D_OPT_ROUND3_20261009.md); on
@@ -43,7 +43,7 @@ def capability(device_index):
 
 
 def device_supported(device, dtype, *, capability_floor=None, hip=False):
-    """Whether a WanGP kernel computing in dtype runs on device: NVIDIA GPUs from the dtype's floor, or from the kernel's own
+    """Whether a Zethus kernel computing in dtype runs on device: NVIDIA GPUs from the dtype's floor, or from the kernel's own
     `capability_floor` when it states one (its arithmetic, e.g. a BF16 kernel reading bits on Turing); HIP devices only when the
     operation admits them."""
     if device.type != "cuda":
@@ -82,12 +82,12 @@ def take(x_list):
 
 
 def choose(operation=None, *, wgpkernels=False, kitchen=False, triton=False, owned_triton=False):
-    # WanGP-owned Triton implementations occupy the WanGP slot unless a native
+    # Zethus-owned Triton implementations occupy the Zethus slot unless a native
     # implementation exists. Disabled concerns INT8 linears, not these fusions.
     family = kernel_policy.first({"wgpkernels": wgpkernels or owned_triton,
                                   "kitchen": kitchen, "triton": triton or owned_triton})
     if operation is not None and not torch.compiler.is_compiling():
-        implementation = "WanGP Triton" if family == "wgpkernels" and not wgpkernels else family or "pytorch"
+        implementation = "Zethus Triton" if family == "wgpkernels" and not wgpkernels else family or "pytorch"
         key = operation, implementation, kernel_policy.precision
         if key not in _announced:
             _announced.add(key)
@@ -96,7 +96,7 @@ def choose(operation=None, *, wgpkernels=False, kitchen=False, triton=False, own
 
 
 def cuda_inference(x, *, dtypes=(torch.bfloat16,), approximate=False, capability_floor=None, hip=False):
-    """Whether a WanGP kernel may replace the PyTorch path for x: no autograd (inference mode, or grad disabled as wgp.py runs every
+    """Whether a Zethus kernel may replace the PyTorch path for x: no autograd (inference mode, or grad disabled as wgp.py runs every
     generation: the kernels never touch autograd, and pipelines under no_grad alone, such as Flux, Qwen Image and Wan, were running
     the PyTorch paths while their blocks measured the kernels under inference mode), no compilation, a CUDA tensor of one of dtypes
     on a device the kernel supports (device_supported), and the user's precision policy when the kernel is approximate (a bool,

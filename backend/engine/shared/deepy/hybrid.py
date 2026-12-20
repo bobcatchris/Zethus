@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """One persistent Deepy service shared by Gradio and the standalone browser client."""
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from shared.deepy.runtime import GenerationRuntime
 from shared.deepy.service import DeepyService
 from shared.utils.gallery_sources import GALLERY_SOURCES, SOURCES, STRIP_SOURCES, VIDEO
 from shared.utils.generation_state import pause_state, set_generation_state
-from shared.gradio.progress import ProgressUpdates, WangpProgress
+from shared.gradio.progress import ProgressUpdates, ZethusProgress
 
 
 class SharedState(dict):
@@ -71,7 +71,7 @@ class HybridService(DeepyService):
         self._progress_event = None
         self._generation_status = state['gen'].get('status')
         super().__init__(deps, state=state, gallery_factory=lambda deps, state: GradioGallery(deps, state, self.host_changed))
-        self._progress_bar = WangpProgress(on_change=self._generation_updates.changed)
+        self._progress_bar = ZethusProgress(on_change=self._generation_updates.changed)
         state.service = self
         state['gen']['state_change_callback'] = self.generation_state_changed
         self._publish_generation_view(force=True)
@@ -113,7 +113,7 @@ class HybridService(DeepyService):
             if command not in {'progress', 'status', 'download'}:
                 return
             if self._progress_event is None:
-                self._progress_bar = WangpProgress(on_change=self._generation_updates.changed)
+                self._progress_bar = ZethusProgress(on_change=self._generation_updates.changed)
             self._progress_event = {'type': command, 'data': data}
             if command == 'progress':
                 self._progress_bar(*data)
@@ -271,7 +271,7 @@ class HybridService(DeepyService):
         with self._mutation_lock:
             if self._queue_worker is None and self._state['gen']['queue']:
                 self._queue_updates = (None, None, None)
-                self._queue_worker = threading.Thread(target=self._run_generation, name='WanGP generation service', daemon=True)
+                self._queue_worker = threading.Thread(target=self._run_generation, name='Zethus generation service', daemon=True)
                 self._queue_worker.start()
             return self._queue_worker
 
@@ -400,7 +400,7 @@ def launch_gradio(demo, service, args, **kwargs):
     if args.mcp_webui is None:
         args.mcp_webui = service._deps.get_server_config().get('mcp_webui', False)
     host, port, cert, key, https_port, auth = server_options(args)
-    print("WanGP web authentication disabled." if auth.gate is None else "WanGP web authentication enabled.")
+    print("Zethus web authentication disabled." if auth.gate is None else "Zethus web authentication enabled.")
     scheme = 'https' if cert and https_port is None else 'http'
     print(f"Deepy Web app: {scheme}://{host}:{port}/deepy/")
     if args.mcp_webui:
@@ -415,7 +415,7 @@ def launch_gradio(demo, service, args, **kwargs):
         async with service.lifespan(app, auth=auth, voice_language=args.deepy_voice_language, https_port=https_port):
             # Agents start after the saved queue has been restored.
             if args.mcp_webui:
-                threading.Thread(target=mcp_server.run, name='WanGP MCP server', daemon=True).start()
+                threading.Thread(target=mcp_server.run, name='Zethus MCP server', daemon=True).start()
             yield
 
     from starlette.middleware import Middleware

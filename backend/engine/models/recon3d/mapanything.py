@@ -1,5 +1,5 @@
 # MapAnything metric multi-view reconstruction (Keetha et al., facebookresearch/map-anything, Apache-2.0, see LICENSE_MapAnything; its
-# modules come from castacks/UniCeption, BSD-3-Clause, see LICENSE_UniCeption): inference port for WanGP of mapanything/models/
+# modules come from castacks/UniCeption, BSD-3-Clause, see LICENSE_UniCeption): inference port for Zethus of mapanything/models/
 # mapanything/model.py (image-only inputs) with the UniCeption DINOv2 encoder, alternating-attention transformer, pose, MLP and adaptor
 # heads, and of mapanything/utils (image preprocessing, output post-processing). Modified: no optional geometric inputs (their
 # encoders are not loaded), the DPT feature head is a reimplementation of the original DPT design (Ranftl et al., MIT) rather than the

@@ -1,10 +1,10 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Maintainer recipe: rebuild only CUDA/HIP helpers from official wheels, never Triton.
 
 Run with CPython 3.11 (CUDA) or 3.12 (HIP), MSVC x64 and Windows SDK;
 HIP also takes --clang-cl pointing to ROCm's clang-cl.exe:
   python rebuild.py --backend cuda --wheel PATH --msvc TOOLSET_ROOT --sdk SDK_ROOT --output BUILD_DIR
-Normal WanGP users do not run this script or need these build tools.
+Normal Zethus users do not run this script or need these build tools.
 The output directory must be new. Review its binary hash and validate both releases
 before replacing the bundled binary and updating manifest.json.
 """
@@ -27,7 +27,7 @@ def prepare_source(source, backend):
     source = source.replace(b'static const char *hipLibSearchPaths[] = {"/*py_libhip_search_path*/"};', b'#include "hip_library.c"')
     start = source.index(b"  void *lib;", source.index(b"bool initSymbolTable()"))
     end = source.index(b"  int hipVersion = checkDriverVersion(lib);", start)
-    return source[:start] + b"  void *lib = wangp_load_hip_library();\n  if (!lib)\n    return false;\n\n" + source[end:]
+    return source[:start] + b"  void *lib = zethus_load_hip_library();\n  if (!lib)\n    return false;\n\n" + source[end:]
 
 
 def main():

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,12 +24,12 @@ class OpenAIConfigUI:
 
 
 def create_openai_config_ui(gr, profile: dict[str, Any], *, visible: bool, lock_config: bool) -> OpenAIConfigUI:
-    with gr.Group(visible=visible, elem_classes=["wangp-transparent-group"]) as group:
-        gr.Markdown("**llama.cpp / OpenAI-compatible server** — point this at a running `llama-server` (llama.cpp), LM Studio, koboldcpp, or any OpenAI-compatible chat endpoint. WanGP never starts it; launch it yourself, e.g. `llama-server -m <model.gguf> --port 8080 -ngl 99`. AMD ships validated Windows HIP builds at [rocm.docs.amd.com](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/advanced/advancedrad/windows/llm/llamacpp.html). Image-aware enhancement additionally needs a vision projector (mmproj) loaded server-side; without one, enhancement automatically falls back to text-only. For a thinking model, add `\"enable_thinking\": false` to this profile in `wgp_config.json` to skip hidden reasoning and make enhancement much faster.")
+    with gr.Group(visible=visible, elem_classes=["zethus-transparent-group"]) as group:
+        gr.Markdown("**llama.cpp / OpenAI-compatible server** — point this at a running `llama-server` (llama.cpp), LM Studio, koboldcpp, or any OpenAI-compatible chat endpoint. Zethus never starts it; launch it yourself, e.g. `llama-server -m <model.gguf> --port 8080 -ngl 99`. AMD ships validated Windows HIP builds at [rocm.docs.amd.com](https://rocm.docs.amd.com/projects/radeon-ryzen/en/latest/docs/advanced/advancedrad/windows/llm/llamacpp.html). Image-aware enhancement additionally needs a vision projector (mmproj) loaded server-side; without one, enhancement automatically falls back to text-only. For a thinking model, add `\"enable_thinking\": false` to this profile in `wgp_config.json` to skip hidden reasoning and make enhancement much faster.")
         with gr.Row():
             base_url = gr.Textbox(value=profile["base_url"], label="Server URL (OpenAI-compatible)")
             model = gr.Textbox(value=profile["model"], label="Model name (as served, e.g. the GGUF file name)")
-        with gr.Row(elem_classes=["wangp-bottom-aligned-row"]):
+        with gr.Row(elem_classes=["zethus-bottom-aligned-row"]):
             api_key = gr.Textbox(value=profile["api_key"], label="API key (only for authenticated servers)", type="password")
             refresh = gr.Button("Test / Refresh", min_width=80, scale=0, interactive=not lock_config)
         status = gr.Markdown()

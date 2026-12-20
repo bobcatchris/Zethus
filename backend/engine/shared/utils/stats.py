@@ -89,7 +89,7 @@ gpu_backend = init_gpu_backend()
 
 
 def live_stats():
-    """The whole GPU's VRAM use and load (when a GPU backend is available), the system's and WanGP's RAM, in GB."""
+    """The whole GPU's VRAM use and load (when a GPU backend is available), the system's and Zethus's RAM, in GB."""
     ram = psutil.virtual_memory()
     stats = {"ram_used_gb": round((ram.total - ram.available) / 2**30, 1), "ram_total_gb": round(ram.total / 2**30, 1),
              "process_ram_gb": round(psutil.Process().memory_info().rss / 2**30, 1)}
@@ -102,7 +102,7 @@ class SystemStatsApp:
     def __init__(self):
         self.running = True
         self.html, self.last_disk_io = self.get_system_stats(True, psutil.disk_io_counters())
-        self.worker = threading.Thread(target=self.sample, name='wangp-system-stats', daemon=True)
+        self.worker = threading.Thread(target=self.sample, name='zethus-system-stats', daemon=True)
         self.worker.start()
         atexit.register(self.cleanup)
 
@@ -158,7 +158,7 @@ class SystemStatsApp:
         stats_html = f"""
         <style>
         /* Gradio dims pending HTML even when progress is hidden. */
-        #wangp-system-stats .html-container {{
+        #zethus-system-stats .html-container {{
             opacity: 1;
             transition: none;
         }}
@@ -259,7 +259,7 @@ class SystemStatsApp:
         return stats_html, last_disk_io
 
     def get_gradio_element(self):
-        self.system_stats_display = gr.HTML(self.html, elem_id="wangp-system-stats")
+        self.system_stats_display = gr.HTML(self.html, elem_id="zethus-system-stats")
         return self.system_stats_display
 
     def setup_events(self, main, state):

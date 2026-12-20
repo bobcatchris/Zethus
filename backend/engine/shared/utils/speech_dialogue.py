@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
-"""Speaker labels shared by WanGP speech pipelines; model-specific cues stay opaque."""
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
+"""Speaker labels shared by Zethus speech pipelines; model-specific cues stay opaque."""
 import re
 
 

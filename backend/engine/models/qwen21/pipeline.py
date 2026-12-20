@@ -1,4 +1,4 @@
-"""Qwen Image 2.1 generation with WanGP progress and MMGP-owned residency."""
+"""Qwen Image 2.1 generation with Zethus progress and MMGP-owned residency."""
 import json
 import math
 import hashlib
@@ -213,7 +213,7 @@ class Qwen21Pipeline(QwenImage21Pipeline):
         if sample_solver == "qwen21_turbo" and sampling_steps != len(QwenImage21TurboScheduler.sample_sigmas):
             # The turbo schedule IS the 8 released sigmas: snap instead of erroring (the UI does
             # not force the step count when this solver is selected).
-            print(f"[WanGP] Qwen Image 2.1 Turbo scheduler runs its 8 released sigmas ({sampling_steps} steps requested).")
+            print(f"[Zethus] Qwen Image 2.1 Turbo scheduler runs its 8 released sigmas ({sampling_steps} steps requested).")
             sampling_steps = len(QwenImage21TurboScheduler.sample_sigmas)
         device = torch.device("cuda")
         output_channels = 4 if (custom_settings or {}).get("rgba", "Disabled") == "Enabled" else 3
@@ -309,7 +309,7 @@ class Qwen21Pipeline(QwenImage21Pipeline):
             if turbo and sampling_steps != len(QwenImage21TurboScheduler.sample_sigmas):
                 # The turbo schedule IS the 8 released sigmas: any other requested step count
                 # is replaced by it instead of erroring (the UI does not force the step count).
-                print(f"[WanGP] Qwen Image 2.1 Turbo scheduler runs its 8 released sigmas ({sampling_steps} steps requested).")
+                print(f"[Zethus] Qwen Image 2.1 Turbo scheduler runs its 8 released sigmas ({sampling_steps} steps requested).")
                 sampling_steps = len(QwenImage21TurboScheduler.sample_sigmas)
             if loras_slists is not None:
                 from shared.utils.loras_mutipliers import update_loras_slists

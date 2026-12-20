@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Waypoint-1.5 DiT (Overworld, weights Apache-2.0), written for WanGP from the Waypoint-1.5 paper, the released configuration and the
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Waypoint-1.5 DiT (Overworld, weights Apache-2.0), written for Zethus from the Waypoint-1.5 paper, the released configuration and the
 checkpoint layout: a frame-causal transformer that denoises one latent frame (16x32 tokens at 512x1024) at a time.
 
 - Conditioning: sigma -> 512 Fourier features (sqrt(2) [sin, cos] of 1000 sigma f, f = 10000^-k/255) -> FP32 SiLU MLP; two condition heads

@@ -4,8 +4,8 @@
         "architecture": "fibo2_dev",
         "description": "Unified text-to-image, reference editing and masked editing with natural-language or structured Fibo captions.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Fibo2/resolve/main/Fibo_2.0_Dev_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Fibo2/resolve/main/Fibo_2.0_Dev_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Fibo2/resolve/main/Fibo_2.0_Dev_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Fibo2/resolve/main/Fibo_2.0_Dev_int8_convrot.safetensors"
         ]
     },
     "prompt": "A red ceramic teapot on a wooden table beside a window, soft morning light, realistic product photograph.",

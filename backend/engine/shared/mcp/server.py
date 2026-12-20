@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""MCP server adapter for WanGP's in-process API."""
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""MCP server adapter for Zethus's in-process API."""
 
 import argparse
 import contextlib
@@ -32,9 +32,9 @@ if TYPE_CHECKING:
 
 
 _MAX_STORED_EVENTS = 500
-_TIMING_LOG = logging.getLogger("wangp.mcp.timing")
-_REQUEST_ID = contextvars.ContextVar("wangp_mcp_request_id", default="inprocess")
-_REQUEST_TIMING = contextvars.ContextVar("wangp_mcp_request_timing", default=None)
+_TIMING_LOG = logging.getLogger("zethus.mcp.timing")
+_REQUEST_ID = contextvars.ContextVar("zethus_mcp_request_id", default="inprocess")
+_REQUEST_TIMING = contextvars.ContextVar("zethus_mcp_request_timing", default=None)
 _MEDIA_TRANSFER_TTL_SECONDS = 600
 _MAX_UPLOAD_BYTES = 8 * 1024**3
 mimetypes.add_type("model/gltf-binary", ".glb")  # 3D outputs; Python's table lacks the glTF types
@@ -49,9 +49,9 @@ _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", "
 _AUDIO_EXTENSIONS = {".wav", ".mp3", ".aac", ".m4a", ".flac", ".ogg", ".opus"}
 _VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 _MESH_EXTENSIONS = set(MESH_EXTENSIONS)  # every mesh format the loader reads; the 3D gallery itself stores GLB and splat PLY
-_AGENT_GUIDE_PATH = Path(__file__).resolve().parents[2] / "wangp-agent" / "SKILL.md"
-_AGENT_INSTRUCTIONS_HEADER = ("WanGP MCP API 2.1: generate and edit images, video, audio and 3D assets with WanGP's models, post-processing and media tools. "
-                              "These instructions are also readable as wangp://guides/agent; wangp://guides/workflows indexes workflow sections to read on demand.")
+_AGENT_GUIDE_PATH = Path(__file__).resolve().parents[2] / "zethus-agent" / "SKILL.md"
+_AGENT_INSTRUCTIONS_HEADER = ("Zethus MCP API 2.1: generate and edit images, video, audio and 3D assets with Zethus's models, post-processing and media tools. "
+                              "These instructions are also readable as zethus://guides/agent; zethus://guides/workflows indexes workflow sections to read on demand.")
 _AGENT_SKILLS_DIR = Path(__file__).resolve().parents[1] / "deepy" / "skills"
 _DOCS_DIR = Path(__file__).resolve().parents[2] / "docs"
 _DEEPY_VISUAL_TOOL_IDS = {"gen_image", "edit_image", "gen_video", "gen_video_with_speech", "gen_video_with_refs"}
@@ -138,10 +138,10 @@ def _register_documentation_resources(mcp, file_access_policy=None, long_text_ac
         return read_document
 
     for path in sorted(_DOCS_DIR.glob("*.md")):
-        resource_uri = f"wangp://docs/{path.stem.casefold()}"
+        resource_uri = f"zethus://docs/{path.stem.casefold()}"
         read_document = document_reader(path)
         read_document.__name__ = f"read_{path.stem.casefold()}_documentation"
-        description = "WanGP generation settings: model selection, prompts, output dimensions, sampling and guidance, media inputs, acceleration and caching, post-processing, sliding windows, LoRAs, flags, and model API metadata." if path.stem.casefold() == "settings" else f"WanGP {path.stem} documentation."
+        description = "Zethus generation settings: model selection, prompts, output dimensions, sampling and guidance, media inputs, acceleration and caching, post-processing, sliding windows, LoRAs, flags, and model API metadata." if path.stem.casefold() == "settings" else f"Zethus {path.stem} documentation."
         if api_version != "1":
             scope = next((line.removeprefix("> Applies to: ").strip() for line in read_document().splitlines() if line.startswith("> Applies to: ")), "")
             if scope:
@@ -156,7 +156,7 @@ def _register_documentation_resources(mcp, file_access_policy=None, long_text_ac
             continue
         if skill_name in ("web-research", "lora-search") and not web_search_enabled():
             continue
-        resource_uri = f"wangp://skills/{skill_name}"
+        resource_uri = f"zethus://skills/{skill_name}"
         read_skill = document_reader(path)
         read_skill.__name__ = f"read_{skill_name.replace('-', '_')}_skill"
         description = skill_metadata(read_skill(), skill_name)["description"]
@@ -164,20 +164,20 @@ def _register_documentation_resources(mcp, file_access_policy=None, long_text_ac
 
     from shared.utils.plugins import get_deepy_plugin_skill, get_deepy_plugin_skills
     plugin_skills = get_deepy_plugin_skills()
-    for skill in plugin_skills:  # the enabled plugins' general skills are listed with WanGP's own
+    for skill in plugin_skills:  # the enabled plugins' general skills are listed with Zethus's own
         if skill.routing:
             read_skill = document_reader(Path(skill.path))
             read_skill.__name__ = f"read_{skill.name.replace('-', '_')}_skill"
             mcp.resource(skill.uri, name=skill.name, title=skill.name.replace("-", " ").title(), description=skill.description, mime_type="text/markdown")(read_skill)
     if any(not skill.routing for skill in plugin_skills):
-        @mcp.resource("wangp://skills/{plugin}/{name}", name="plugin_toolbox_skill", description="A skill of an enabled plugin's toolbox: the toolbox discovery (wangp_plugins with plugin) names them.", mime_type="text/markdown")
+        @mcp.resource("zethus://skills/{plugin}/{name}", name="plugin_toolbox_skill", description="A skill of an enabled plugin's toolbox: the toolbox discovery (zethus_plugins with plugin) names them.", mime_type="text/markdown")
         def read_plugin_toolbox_skill(plugin: str, name: str) -> str:
-            skill = get_deepy_plugin_skill(f"wangp://skills/{plugin}/{name}")
+            skill = get_deepy_plugin_skill(f"zethus://skills/{plugin}/{name}")
             if skill is None:
-                raise ValueError(f"Unknown plugin skill: wangp://skills/{plugin}/{name}.")
+                raise ValueError(f"Unknown plugin skill: zethus://skills/{plugin}/{name}.")
             return Path(skill.path).read_text(encoding="utf-8")
 
-    @mcp.resource("wangp://docs/settings/prompt-flags", name="prompt_flags", title="WanGP Prompt-Type Flags", description="Exact image_prompt_type, video_prompt_type, and audio_prompt_type flag definitions.", mime_type="text/markdown")
+    @mcp.resource("zethus://docs/settings/prompt-flags", name="prompt_flags", title="Zethus Prompt-Type Flags", description="Exact image_prompt_type, video_prompt_type, and audio_prompt_type flag definitions.", mime_type="text/markdown")
     def read_prompt_flags() -> str:
         return _read_markdown_section(_DOCS_DIR / "SETTINGS.md", "### `image_prompt_type`", "### `prompt_enhancer`")
 
@@ -216,7 +216,7 @@ def _artifact_to_dict(artifact: Any) -> dict[str, Any]:
 
 
 def _error_to_dict(error: Any) -> dict[str, Any]:
-    lora_hint = " Compare each URL with the template's activated_loras or wangp_model(action=\"loras\"): a mistyped name cannot be downloaded." if "Loras files could not be downloaded" in str(error.message) else ""
+    lora_hint = " Compare each URL with the template's activated_loras or zethus_model(action=\"loras\"): a mistyped name cannot be downloaded." if "Loras files could not be downloaded" in str(error.message) else ""
     return {
         "message": error.message + lora_hint,
         "task_index": error.task_index,
@@ -347,7 +347,7 @@ def _prune_deleted_gallery_files(session, source: Path, assistant_session) -> bo
 
 
 def _gallery_records(session, media_type: str = "all", limit: int = 50, *, viewed: bool = False) -> list[dict[str, Any]]:
-    """viewed registers only the selection of the gallery shown in WanGP: the user's, for an agent recording elsewhere."""
+    """viewed registers only the selection of the gallery shown in Zethus: the user's, for an agent recording elsewhere."""
     requested_type = str(media_type or "all").strip().lower()
     if requested_type not in {"all", "image", "video", "audio", "3d", "world"}:
         raise ValueError("media_type must be all, image, video, audio, 3d, or world")
@@ -469,7 +469,7 @@ def _compact_gallery_record(record: dict[str, Any]) -> dict[str, Any]:
         "filename": Path(str(record.get("path", "") or "")).name,
         # Media made by a media tool describe the operation, also once post-processed; they keep their source's prompt in their settings.
         "description": summarize_prompt(settings.get("comments") or prompt, media_type),
-        "source": "MCP" if client_id.startswith(("ai_mcp", "mcp_")) else "Deepy" if client_id.startswith("ai") else "WanGP",
+        "source": "MCP" if client_id.startswith(("ai_mcp", "mcp_")) else "Deepy" if client_id.startswith("ai") else "Zethus",
         "selected": bool(record.get("selected", False)),
         "in_gallery": bool(record.get("in_gallery", False)),
     }
@@ -505,7 +505,7 @@ def _gallery_item(session, media_id: str) -> dict[str, Any]:
         known = [identifier for record in _gallery_history(session).values() for identifier in record["settings"]["gallery_media_ids"]]
     known = [identifier for identifier in known if identifier != lookup]  # an id whose file is gone has no alternative
     close = sorted({identifier for identifier in known if identifier.startswith(lookup)}) or difflib.get_close_matches(lookup, known, n=2, cutoff=0.9)  # a truncated or mistyped id
-    raise KeyError(f"Unknown WanGP media_id: {media_id}" + (f". Did you mean {' or '.join(close[:2])}?" if close and len(lookup) > 8 else ""))
+    raise KeyError(f"Unknown Zethus media_id: {media_id}" + (f". Did you mean {' or '.join(close[:2])}?" if close and len(lookup) > 8 else ""))
 
 
 def resolve_gallery_media_path(session, media_id: str) -> str:
@@ -527,7 +527,7 @@ def _media_settings(session, *, media_id: str | None = None, path: str | None = 
         raise ValueError("Provide exactly one of media_id or path.")
     if media_id:
         if not _is_media_id(media_id):
-            raise ValueError("media_id must be returned by wangp_list_gallery.")
+            raise ValueError("media_id must be returned by zethus_list_gallery.")
         record = _gallery_item(session, media_id)
         resolved_path = _resolve_existing_path(record["path"], "Gallery media")
         settings = record.get("settings") if isinstance(record.get("settings"), dict) else {}
@@ -535,7 +535,7 @@ def _media_settings(session, *, media_id: str | None = None, path: str | None = 
             settings = _extract_media_settings(session, resolved_path)
         return {"status": "done", "source": "gallery", "media_id": media_id, "media_type": record["media_type"], "filename": Path(resolved_path).name, **_reusable_media_settings(settings)}
     if not allow_read_file_system:
-        raise PermissionError("Direct filesystem paths are disabled for this MCP server. Use a media_id returned by wangp_list_gallery.")
+        raise PermissionError("Direct filesystem paths are disabled for this MCP server. Use a media_id returned by zethus_list_gallery.")
     if _is_media_id(path):
         raise ValueError("Use media_id, not path, for Gallery media.")
     resolved_path = str(file_access_policy.require_read(path, file=True)) if file_access_policy is not None else _resolve_existing_path(path, "media path")
@@ -775,7 +775,7 @@ def _resolve_mcp_media_reference(session, value: Any, label: str, allow_read_fil
         path = _gallery_item(session, reference)["path"]
         return _resolve_existing_path(path, label)
     if not allow_read_file_system:
-        raise PermissionError(f"Direct filesystem paths are disabled for this MCP server. Use a media_id returned by wangp_list_gallery for {label}, or restart with filesystem reads enabled.")
+        raise PermissionError(f"Direct filesystem paths are disabled for this MCP server. Use a media_id returned by zethus_list_gallery for {label}, or restart with filesystem reads enabled.")
     return str(file_access_policy.require_read(reference, file=True)) if file_access_policy is not None else _resolve_existing_path(reference, label)
 
 
@@ -784,7 +784,7 @@ def _resolve_mcp_media_input(session, media_id: str | None, path: str | None, al
     if bool(media_id) == bool(path):
         raise ValueError("Provide exactly one of media_id or path.")
     if media_id and not _is_media_id(media_id):
-        raise ValueError("media_id must be returned by wangp_list_gallery.")
+        raise ValueError("media_id must be returned by zethus_list_gallery.")
     if path and _is_media_id(path):
         raise ValueError("Use media_id, not path, for Gallery media.")
     return _resolve_mcp_media_reference(session, media_id or path, "media_id" if media_id else "path", allow_read_file_system, file_access_policy)
@@ -898,7 +898,7 @@ def _resolve_generation_media(session, source: dict[str, Any] | list[dict[str, A
                 lora_text = str(lora or "").strip()
                 lora_path = Path(lora_text)
                 if lora_path.is_absolute() or ".." in lora_text.replace("\\", "/").split("/") or lora_text.lower().startswith("file:"):
-                    raise PermissionError("Direct filesystem paths are disabled for activated_loras. Use identifiers returned by wangp_list_loras.")
+                    raise PermissionError("Direct filesystem paths are disabled for activated_loras. Use identifiers returned by zethus_list_loras.")
         elif file_access_policy is not None:
             for lora in settings.get("activated_loras", []) or []:
                 lora_text = str(lora or "").strip()
@@ -1003,7 +1003,7 @@ class _MediaTransferStore:
             self._cleanup()
             self._uploads[token] = {"created": time.time(), "filename": safe_name, "gallery": gallery}
         route = "gallery" if gallery else "files"
-        return {"upload_url": f"/wangp_api/{route}/upload/{token}", "method": "PUT", "filename": safe_name, "expires_in_seconds": _MEDIA_TRANSFER_TTL_SECONDS, "max_bytes": _MAX_UPLOAD_BYTES}
+        return {"upload_url": f"/zethus_api/{route}/upload/{token}", "method": "PUT", "filename": safe_name, "expires_in_seconds": _MEDIA_TRANSFER_TTL_SECONDS, "max_bytes": _MAX_UPLOAD_BYTES}
 
     def consume_upload(self, token: str) -> dict[str, Any] | None:
         with self._lock:
@@ -1017,7 +1017,7 @@ class _MediaTransferStore:
         with self._lock:
             self._cleanup()
             self._downloads[token] = {"created": time.time(), "media_id": record["media_id"]}
-        return {"media_id": record["media_id"], "download_url": f"/wangp_api/gallery/download/{token}", "filename": Path(path).name, "media_type": record["media_type"], "size": Path(path).stat().st_size, "expires_in_seconds": _MEDIA_TRANSFER_TTL_SECONDS}
+        return {"media_id": record["media_id"], "download_url": f"/zethus_api/gallery/download/{token}", "filename": Path(path).name, "media_type": record["media_type"], "size": Path(path).stat().st_size, "expires_in_seconds": _MEDIA_TRANSFER_TTL_SECONDS}
 
     def consume_download(self, token: str) -> dict[str, Any] | None:
         with self._lock:
@@ -1049,11 +1049,11 @@ class _MediaTransferStore:
         size = Path(path).stat().st_size
         result = {"status": "done", "path": self.policy.virtualize_path(path), "filename": Path(path).name, "size_bytes": size, "mime_type": mimetypes.guess_type(path)[0] or "application/octet-stream", "expires_in_seconds": _MEDIA_TRANSFER_TTL_SECONDS}
         # The ordinary resource is bounded; large files remain readable in exact byte ranges over stdio.
-        result.update(resource_uri=f"wangp://files/{token}/0/{min(size, 8 * 1024**2)}", resource_chunk_bytes=8 * 1024**2)
+        result.update(resource_uri=f"zethus://files/{token}/0/{min(size, 8 * 1024**2)}", resource_chunk_bytes=8 * 1024**2)
         if size > 8 * 1024**2:
-            result["continuation"] = f"Read wangp://files/{token}/<offset>/<length> until size_bytes; length is at most 8388608 bytes. Offsets and lengths count decoded bytes."
+            result["continuation"] = f"Read zethus://files/{token}/<offset>/<length> until size_bytes; length is at most 8388608 bytes. Offsets and lengths count decoded bytes."
         if self.http:
-            result.update(download_url=f"/wangp_api/files/download/{token}", method="GET")
+            result.update(download_url=f"/zethus_api/files/download/{token}", method="GET")
         return result
 
     def read_file_range(self, token: str, offset: int, length: int) -> bytes:
@@ -1094,7 +1094,7 @@ def _mcp_postprocessing_processes(media_type: str, allow_read_file_system: bool 
             replacement = _POSTPROCESS_PATH_PARAMETERS.get(original_name)
             if replacement is None:
                 if parameter.get("media_type") == "image":
-                    parameter["description"] = str(parameter.get("description", "") or "").rstrip() + (" Values may be Gallery media IDs or authorized existing image paths." if allow_read_file_system else " Values must be Gallery media IDs returned by wangp_list_gallery.")
+                    parameter["description"] = str(parameter.get("description", "") or "").rstrip() + (" Values may be Gallery media IDs or authorized existing image paths." if allow_read_file_system else " Values must be Gallery media IDs returned by zethus_list_gallery.")
                 continue
             parameter["name"] = replacement
             parameter["description"] = "Media ID for the required audio file" + (" or an authorized existing server path." if allow_read_file_system else ". Direct filesystem paths are disabled for this server.")
@@ -1165,7 +1165,7 @@ def _build_default_toolbox(session, assistant_session=None, *, native_inspection
         session._state["assistant_session"] = assistant_session
     toolbox = DeepyZeroTools(session._state["gen"], runtime.module.get_processed_queue, lambda *_args, **_kwargs: None, session=assistant_session, get_output_filepath=runtime.module.get_output_filepath, record_file_metadata=runtime.module.record_file_metadata, get_server_config=lambda: runtime.module.server_config)
     toolbox.client_id_prefix = client_id_prefix
-    if native_inspection:  # external agents: WanGP's Visual Inspector answers, or the agent views images itself (view_media)
+    if native_inspection:  # external agents: Zethus's Visual Inspector answers, or the agent views images itself (view_media)
         from .media import bind_visual_inspector
 
         bind_visual_inspector(toolbox, runtime, session._state)
@@ -1193,12 +1193,12 @@ def _toolbox_discovery(toolbox, allow_read_file_system: bool = False) -> list[di
             if isinstance(parameter, dict):
                 plural = parameter.get("type") == "array"
                 maximum = int(parameter.get("maxItems", 0) or 0)
-                plural_description = f"One to {maximum} media IDs returned by wangp_list_gallery" if maximum > 0 else "Media IDs returned by wangp_list_gallery"
-                parameter["description"] = f"{plural_description if plural else 'A media ID returned by wangp_list_gallery'}" + (" or authorized existing server paths." if allow_read_file_system and plural else " or an authorized existing server path." if allow_read_file_system else ". Direct filesystem paths are disabled for this server.")
+                plural_description = f"One to {maximum} media IDs returned by zethus_list_gallery" if maximum > 0 else "Media IDs returned by zethus_list_gallery"
+                parameter["description"] = f"{plural_description if plural else 'A media ID returned by zethus_list_gallery'}" + (" or authorized existing server paths." if allow_read_file_system and plural else " or an authorized existing server path." if allow_read_file_system else ". Direct filesystem paths are disabled for this server.")
         if name == "inspect_media":
             nested_media_id = function.get("parameters", {}).get("properties", {}).get("media_inputs", {}).get("items", {}).get("properties", {}).get("media_id")
             if isinstance(nested_media_id, dict):
-                nested_media_id["description"] = "A media ID returned by wangp_list_gallery or an authorized existing server path." if allow_read_file_system else "A media ID returned by wangp_list_gallery. Direct filesystem paths are disabled for this server."
+                nested_media_id["description"] = "A media ID returned by zethus_list_gallery or an authorized existing server path." if allow_read_file_system else "A media ID returned by zethus_list_gallery. Direct filesystem paths are disabled for this server."
         actions.append(function)
     return sorted(actions, key=lambda action: str(action.get("name", "")))
 
@@ -1344,7 +1344,7 @@ def _run_io_action(session, file_access_policy, action: str, arguments: dict[str
         return file_access_policy.virtualize_result(filesystem.unzip_file(file_access_policy, source, destination=arguments.get("destination", ""), overwrite=arguments.get("overwrite", False), source_authorized=True))
     if action == "download":
         if not downloads_enabled:
-            raise RuntimeError("Direct WanGP downloads are unavailable for this MCP transport.")
+            raise RuntimeError("Direct Zethus downloads are unavailable for this MCP transport.")
         path, _gallery = _resolve_io_source(session, file_access_policy, arguments["source"], file=True)
         from shared.gradio.downloads import register_file_download
         return file_access_policy.virtualize_result({"status": "done", "path": path, "filename": Path(path).name, "size_bytes": Path(path).stat().st_size, "download": register_file_download(path), "error": ""})
@@ -1389,7 +1389,7 @@ class _JobRecord:
         self.result: dict[str, Any] | None = None
         self._lock = threading.Lock()
         self._done = threading.Event()
-        self._watcher = threading.Thread(target=self._watch, daemon=True, name=f"wangp-mcp-job-{job_id}")
+        self._watcher = threading.Thread(target=self._watch, daemon=True, name=f"zethus-mcp-job-{job_id}")
 
     def start(self) -> None:
         self._watcher.start()
@@ -1400,7 +1400,7 @@ class _JobRecord:
 
     def wait(self, timeout: float | None = None) -> None:
         if not self._done.wait(timeout):
-            raise TimeoutError("WanGP job result timed out")
+            raise TimeoutError("Zethus job result timed out")
 
     def _watch(self) -> None:
         for event in self.job.events.iter(timeout=0.2):
@@ -1493,7 +1493,7 @@ class _ToolJob:
         self.error: str | None = None
         self._cancel, self._progress = cancel, progress  # a plugin action stops on cancel and reports its progress there
         self._done = threading.Event()
-        threading.Thread(target=self._run, args=(run,), daemon=True, name=f"wangp-mcp-tool-{self.job_id}").start()
+        threading.Thread(target=self._run, args=(run,), daemon=True, name=f"zethus-mcp-tool-{self.job_id}").start()
 
     @property
     def job(self):  # polled like a generation's SessionJob
@@ -1577,7 +1577,7 @@ class _JobStore:
                 saved = self.state.get_job(job_id)
                 if saved is not None:
                     return RecoveredJob(saved, self._session, self._owner)
-            raise KeyError(f"Unknown WanGP job_id: {job_id}. Jobs are not kept across a WanGP restart: the outputs of finished jobs are in the Gallery (wangp_list_gallery); submit unfinished ones again.")
+            raise KeyError(f"Unknown Zethus job_id: {job_id}. Jobs are not kept across a Zethus restart: the outputs of finished jobs are in the Gallery (zethus_list_gallery); submit unfinished ones again.")
         return record
 
     def once(self, request_id, payload, submit):
@@ -1643,7 +1643,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
     try:
         from mcp.server.fastmcp import FastMCP
     except Exception as exc:
-        raise RuntimeError("WanGP MCP server requires the 'mcp' Python package. Install project requirements or run `pip install mcp`.") from exc
+        raise RuntimeError("Zethus MCP server requires the 'mcp' Python package. Install project requirements or run `pip install mcp`.") from exc
 
     jobs = _JobStore(session)
     agent_instructions = None
@@ -1656,9 +1656,9 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         if not compact_model_tools:  # Prime already carries these rules in its system prompt
             from shared.deepy import load_agent_instructions
             agent_instructions = "\n\n".join(part for part in (_AGENT_INSTRUCTIONS_HEADER, load_agent_instructions(), plugin_instructions) if part)
-        mcp = SkillMCP("WanGP", instructions=agent_instructions, skills_root=session._root / "user_skills", **dict(settings or {}))
+        mcp = SkillMCP("Zethus", instructions=agent_instructions, skills_root=session._root / "user_skills", **dict(settings or {}))
     else:
-        mcp = FastMCP("WanGP", **dict(settings or {}))
+        mcp = FastMCP("Zethus", **dict(settings or {}))
     default_job_event_limit = max(0, min(int(default_job_event_limit), _MAX_STORED_EVENTS))
     if file_access_policy is None:
         from shared.deepy.filesystem import build_file_access_policy
@@ -1680,10 +1680,10 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
     if api_version == "2.1":
         from .transfers import ResumableTransfers
         transfer_store = ResumableTransfers(session, file_access_policy, jobs.state, http=http_media_transfer)
-    mcp._wangp_file_store = transfer_store if api_version == "2.1" else None
-    mcp._wangp_file_policy = file_access_policy
-    mcp._wangp_api_version = api_version
-    jobs.file_store = mcp._wangp_file_store
+    mcp._zethus_file_store = transfer_store if api_version == "2.1" else None
+    mcp._zethus_file_policy = file_access_policy
+    mcp._zethus_api_version = api_version
+    jobs.file_store = mcp._zethus_file_store
     toolbox_instance = toolbox
     if api_version == "2.1" and toolbox_instance is not None:
         toolbox_instance.file_access_policy_override = file_access_policy
@@ -1696,10 +1696,10 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return register
 
     if http_media_transfer:
-        @mcp.custom_route("/wangp_api/gallery/upload/{token}", methods=["PUT"], include_in_schema=False)
+        @mcp.custom_route("/zethus_api/gallery/upload/{token}", methods=["PUT"], include_in_schema=False)
         async def upload_gallery_media(request):
             if api_version == "2.1":
-                store = mcp._wangp_agents.transfer_store(request.path_params['token']) if hasattr(mcp, '_wangp_agents') else transfer_store
+                store = mcp._zethus_agents.transfer_store(request.path_params['token']) if hasattr(mcp, '_zethus_agents') else transfer_store
                 return await store.http_upload(request)
             from starlette.responses import JSONResponse
 
@@ -1733,10 +1733,10 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
                 return JSONResponse({"error": str(exc)}, status_code=413 if size > _MAX_UPLOAD_BYTES else 400)
             return JSONResponse({"status": "uploaded", "size": size, **record})
 
-        @mcp.custom_route("/wangp_api/gallery/download/{token}", methods=["GET"], include_in_schema=False)
+        @mcp.custom_route("/zethus_api/gallery/download/{token}", methods=["GET"], include_in_schema=False)
         async def download_gallery_media(request):
             if api_version == "2.1":
-                store = mcp._wangp_agents.transfer_store(request.path_params['token']) if hasattr(mcp, '_wangp_agents') else transfer_store
+                store = mcp._zethus_agents.transfer_store(request.path_params['token']) if hasattr(mcp, '_zethus_agents') else transfer_store
                 return await store.http_download(request)
             from starlette.responses import FileResponse, JSONResponse
 
@@ -1747,37 +1747,37 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
             return FileResponse(path, filename=Path(path).name, media_type=mimetypes.guess_type(path)[0] or "application/octet-stream")
 
         if api_version == "2.1":
-            mcp.custom_route("/wangp_api/files/upload/{token}", methods=["PUT", "GET"], include_in_schema=False)(upload_gallery_media)
-            mcp.custom_route("/wangp_api/files/download/{token}", methods=["GET"], include_in_schema=False)(download_gallery_media)
+            mcp.custom_route("/zethus_api/files/upload/{token}", methods=["PUT", "GET"], include_in_schema=False)(upload_gallery_media)
+            mcp.custom_route("/zethus_api/files/download/{token}", methods=["GET"], include_in_schema=False)(download_gallery_media)
 
     if api_version == "2.1":
-        @mcp.resource("wangp://files/{token}/{offset}/{length}", name="file_bytes", description="Read exact byte ranges from an authorized download. Use the URI from create_file_download; length is at most 8388608 decoded bytes.", mime_type="application/octet-stream")
+        @mcp.resource("zethus://files/{token}/{offset}/{length}", name="file_bytes", description="Read exact byte ranges from an authorized download. Use the URI from create_file_download; length is at most 8388608 decoded bytes.", mime_type="application/octet-stream")
         def read_file_bytes(token: str, offset: int, length: int) -> bytes:
-            store = mcp._wangp_agents.transfer_store(token) if hasattr(mcp, '_wangp_agents') else transfer_store
+            store = mcp._zethus_agents.transfer_store(token) if hasattr(mcp, '_zethus_agents') else transfer_store
             return store.read_file_range(token, offset, length)
 
         @api_tool()
-        def wangp_create_file_download(source: str, include_sha256: bool = False) -> dict[str, Any]:
+        def zethus_create_file_download(source: str, include_sha256: bool = False) -> dict[str, Any]:
             """Download any authorized file or Gallery ID. HTTP servers return a URL; all transports support the returned binary MCP resource, with byte ranges for large files."""
             return transfer_store.create_file_download(source, include_sha256=include_sha256)
 
         @api_tool()
-        def wangp_create_file_upload(filename: str, size_bytes: int | None = None, sha256: str | None = None) -> dict[str, Any]:
+        def zethus_create_file_upload(filename: str, size_bytes: int | None = None, sha256: str | None = None) -> dict[str, Any]:
             """Create a resumable upload to the workspace. Supply size_bytes and optional SHA-256; use upload_chunk/get_upload/finish_upload on every transport, or HTTP PUT with Upload-Offset. Tokens survive restarts for 24 hours."""
             return transfer_store.create_upload(filename, gallery=False, size_bytes=size_bytes, sha256=sha256)
 
         @api_tool()
-        def wangp_upload_chunk(token: str, offset: int, data_base64: str) -> dict[str, Any]:
+        def zethus_upload_chunk(token: str, offset: int, data_base64: str) -> dict[str, Any]:
             """Commit up to 8 MiB of decoded bytes at offset. Identical chunk retries are safe; an overlap with different bytes is rejected."""
             return transfer_store.upload_chunk(token, offset, data_base64)
 
         @api_tool()
-        def wangp_get_upload(token: str) -> dict[str, Any]:
+        def zethus_get_upload(token: str) -> dict[str, Any]:
             """Read the durable upload offset after reconnect/restart, or retrieve the completed file path."""
             return transfer_store.get_upload(token)
 
         @api_tool()
-        def wangp_finish_upload(token: str) -> dict[str, Any]:
+        def zethus_finish_upload(token: str) -> dict[str, Any]:
             """Verify declared size and optional SHA-256, then publish the upload by atomic rename. Safe to repeat."""
             return transfer_store.finish_upload(token)
 
@@ -1790,16 +1790,16 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return toolbox_instance
 
     if agent_instructions:
-        @mcp.resource("wangp://guides/agent", name="agent", title="WanGP agent instructions", description="Tool-calling conventions, model choice concepts and rules, settings layering, prompt separators, media input roles, Gallery and workspace use; also sent as the server instructions.", mime_type="text/markdown")
+        @mcp.resource("zethus://guides/agent", name="agent", title="Zethus agent instructions", description="Tool-calling conventions, model choice concepts and rules, settings layering, prompt separators, media input roles, Gallery and workspace use; also sent as the server instructions.", mime_type="text/markdown")
         def agent_guide() -> str:
             return agent_instructions
 
-    @mcp.prompt(name="wangp_agent", title="WanGP Agent Guide", description="Instructions for discovering WanGP models, building settings, running jobs, and handling media" + (": the server instructions, for clients that do not show them." if agent_instructions else "."))
-    def wangp_agent_prompt() -> str:
+    @mcp.prompt(name="zethus_agent", title="Zethus Agent Guide", description="Instructions for discovering Zethus models, building settings, running jobs, and handling media" + (": the server instructions, for clients that do not show them." if agent_instructions else "."))
+    def zethus_agent_prompt() -> str:
         if agent_instructions:
             return agent_instructions
         if api_version != "1":
-            guide = f"WanGP MCP API {api_version}. Use toolbox descriptions to choose a domain. Use declared shortcuts and known call recipes directly; otherwise discover actions, read the selected contract, then execute. Reuse known contracts. Specialized workflows are available in wangp://guides/workflows."
+            guide = f"Zethus MCP API {api_version}. Use toolbox descriptions to choose a domain. Use declared shortcuts and known call recipes directly; otherwise discover actions, read the selected contract, then execute. Reuse known contracts. Specialized workflows are available in zethus://guides/workflows."
             return f"{guide}\n\n{plugin_instructions}" if plugin_instructions else guide
         return _AGENT_GUIDE_PATH.read_text(encoding="utf-8")
 
@@ -1807,7 +1807,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return function if compact_model_tools or api_version != "1" else mcp.tool()(function)
 
     @api_tool()
-    def wangp_models(query: str = "", filters: dict[str, Any] | None = None, limit: int = 10, offset: int = 0) -> dict[str, Any]:
+    def zethus_models(query: str = "", filters: dict[str, Any] | None = None, limit: int = 10, offset: int = 0) -> dict[str, Any]:
         """Search compact models; filters accepts family, base_model_type, finetune, model_type, main_output, inputs, or name."""
 
         filters = dict(filters or {})
@@ -1822,7 +1822,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return {"models": page, "total": len(matches), "returned": len(page), "offset": offset, "has_more": offset + len(page) < len(matches)}
 
     @api_tool()
-    def wangp_model(model_type: str, view: Literal["schema", "definition", "defaults"] = "schema", property: str | None = None) -> dict[str, Any]:
+    def zethus_model(model_type: str, view: Literal["schema", "definition", "defaults"] = "schema", property: str | None = None) -> dict[str, Any]:
         """Return one model's compact schema, definition, or generation defaults. Compact servers preview root strings longer than 256 characters; repeat view='definition' with the property named in the suffix to retrieve its full value."""
 
         if property is not None and view != "definition":
@@ -1838,13 +1838,13 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return result
 
     @legacy_model_tool
-    def wangp_list_models(family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, model_type: str | None = None, main_output: str | None = None, inputs: str | None = None, name: str | None = None, query: str | None = None, limit: int = 10, offset: int = 0, include_availability: bool = False) -> list[dict[str, Any]]:
+    def zethus_list_models(family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, model_type: str | None = None, main_output: str | None = None, inputs: str | None = None, name: str | None = None, query: str | None = None, limit: int = 10, offset: int = 0, include_availability: bool = False) -> list[dict[str, Any]]:
         """List at most 10 compact model records. All string filters accept case-insensitive * and ? globs; query searches names, ids, families, and descriptions. For generation without a user-specified model, use the corresponding default template instead of browsing."""
 
         return _compact_model_metadata(session.list_model_metadata(family=family, base_model_type=base_model_type, finetune=finetune, model_type=model_type, main_output=main_output, inputs=inputs, name=name, query=query, limit=max(1, min(int(limit), 10)), offset=max(0, int(offset)), include_availability=include_availability))
 
     @legacy_model_tool
-    def wangp_search_models(query: str, family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, main_output: str | None = None, inputs: str | None = None, limit: int = 10, offset: int = 0, include_availability: bool = False) -> dict[str, Any]:
+    def zethus_search_models(query: str, family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, main_output: str | None = None, inputs: str | None = None, limit: int = 10, offset: int = 0, include_availability: bool = False) -> dict[str, Any]:
         """Search models by user-facing name, model id, architecture, family, or description and return a bounded page with totals. Other string filters accept * and ? globs."""
 
         if not str(query or "").strip():
@@ -1856,43 +1856,43 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return {"matches": page, "total_matches": len(matches), "returned": len(page), "offset": offset, "has_more": offset + len(page) < len(matches)}
 
     @legacy_model_tool
-    def wangp_list_model_defs(family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, model_type: str | None = None, main_output: str | None = None, inputs: str | None = None, name: str | None = None, query: str | None = None, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
-        """List a bounded page of full WanGP model definitions. String filters accept * and ? globs. Prefer search, then fetch one selected model."""
+    def zethus_list_model_defs(family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, model_type: str | None = None, main_output: str | None = None, inputs: str | None = None, name: str | None = None, query: str | None = None, limit: int = 10, offset: int = 0) -> list[dict[str, Any]]:
+        """List a bounded page of full Zethus model definitions. String filters accept * and ? globs. Prefer search, then fetch one selected model."""
 
         return session.list_model_defs(family=family, base_model_type=base_model_type, finetune=finetune, model_type=model_type, main_output=main_output, inputs=inputs, name=name, query=query, limit=max(1, min(int(limit), 20)), offset=max(0, int(offset)))
 
     @legacy_model_tool
-    def wangp_get_model(model_type: str) -> dict[str, Any] | None:
-        """Return one WanGP model definition with parameter declarations and capabilities. Embedded default values are omitted. Do not call this after a template query unless a required parameter remains absent from both template settings and the compact schema."""
+    def zethus_get_model(model_type: str) -> dict[str, Any] | None:
+        """Return one Zethus model definition with parameter declarations and capabilities. Embedded default values are omitted. Do not call this after a template query unless a required parameter remains absent from both template settings and the compact schema."""
 
         return _mcp_model_definition(session.get_model_def(model_type))
 
     @legacy_model_tool
-    def wangp_get_model_metadata(model_type: str, include_availability: bool = False) -> dict[str, Any] | None:
+    def zethus_get_model_metadata(model_type: str, include_availability: bool = False) -> dict[str, Any] | None:
         """Return one compact model metadata record."""
 
         return session.get_model_metadata(model_type, include_availability=include_availability)
 
     @legacy_model_tool
-    def wangp_get_model_availability(model_type: str) -> dict[str, Any]:
+    def zethus_get_model_availability(model_type: str) -> dict[str, Any]:
         """Return local file availability for one model using the same status as the UI model selector."""
 
         return session.get_model_availability(model_type)
 
     @legacy_model_tool
-    def wangp_list_model_availability(family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, model_type: str | None = None, main_output: str | None = None, inputs: str | None = None, name: str | None = None, query: str | None = None, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+    def zethus_list_model_availability(family: str | None = None, base_model_type: str | None = None, finetune: str | None = None, model_type: str | None = None, main_output: str | None = None, inputs: str | None = None, name: str | None = None, query: str | None = None, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
         """List a bounded page of local model-file availability records using the model discovery filters."""
 
         return session.list_model_availability(family=family, base_model_type=base_model_type, finetune=finetune, model_type=model_type, main_output=main_output, inputs=inputs, name=name, query=query, limit=max(1, min(int(limit), 50)), offset=max(0, int(offset)))
 
     @legacy_model_tool
-    def wangp_get_default_settings(model_type: str) -> dict[str, Any]:
-        """Return pristine model defaults generated from WanGP and the model handler, filtered to relevant fields and without fixed metadata such as type or settings version. User-saved UI defaults are not included. Do not call this after a template query because template settings already include these model defaults."""
+    def zethus_get_default_settings(model_type: str) -> dict[str, Any]:
+        """Return pristine model defaults generated from Zethus and the model handler, filtered to relevant fields and without fixed metadata such as type or settings version. User-saved UI defaults are not included. Do not call this after a template query because template settings already include these model defaults."""
 
         return _deepy_task_settings(session, session.get_exported_default_settings(model_type), model_type)
 
     @api_tool()
-    def wangp_model_settings(model_type: str, setting_id: str | None = None) -> dict[str, Any]:
+    def zethus_model_settings(model_type: str, setting_id: str | None = None) -> dict[str, Any]:
         """List saved settings, accelerator profiles and presets for a model, or return one by id."""
 
         result = session.get_model_settings(model_type, setting_id, include_selection=True) if api_version != "1" else session.get_model_settings(model_type, setting_id)
@@ -1901,20 +1901,20 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return result
 
     @api_tool()
-    def wangp_list_loras(model_type: str, name: str | None = None) -> dict[str, Any]:
+    def zethus_list_loras(model_type: str, name: str | None = None) -> dict[str, Any]:
         """Recursively list locally available LoRAs for a model. Optional name accepts a case-insensitive * and ? glob over each subfolder-relative identifier. Returned identifiers can be copied directly into activated_loras and paired with loras_multipliers."""
 
         return session.list_loras(model_type, name=name)
 
     @legacy_model_tool
-    def wangp_get_model_schema(model_type: str) -> dict[str, Any] | None:
-        """Return a compact capability and usage summary for one model. After a template query, call this only to verify a required capability or limit that the template does not establish. Use wangp_get_default_settings only for raw non-template generation requests."""
+    def zethus_get_model_schema(model_type: str) -> dict[str, Any] | None:
+        """Return a compact capability and usage summary for one model. After a template query, call this only to verify a required capability or limit that the template does not establish. Use zethus_get_default_settings only for raw non-template generation requests."""
 
         return session.get_model_schema(model_type)
 
     @api_tool()
-    def wangp_list_gallery(media_type: str = "all", limit: int = 50, selected_only: bool = False) -> list[dict[str, Any]]:
-        """List compact summaries of current and remembered session Gallery media, including actual video resolution, frame count, FPS, and duration from WanGP's cached media probe. Set selected_only to return only live UI selections. Use media_id with wangp_get_media_settings only when full generation settings are needed."""
+    def zethus_list_gallery(media_type: str = "all", limit: int = 50, selected_only: bool = False) -> list[dict[str, Any]]:
+        """List compact summaries of current and remembered session Gallery media, including actual video resolution, frame count, FPS, and duration from Zethus's cached media probe. Set selected_only to return only live UI selections. Use media_id with zethus_get_media_settings only when full generation settings are needed."""
 
         records = _gallery_records(session, media_type=media_type, limit=500 if selected_only else limit)
         if selected_only:
@@ -1922,7 +1922,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return [_compact_gallery_record(record) for record in records[-max(1, min(int(limit), 500)):]]
 
     @api_tool()
-    def wangp_get_media_settings(media_id: str | None = None, path: str | None = None) -> dict[str, Any]:
+    def zethus_get_media_settings(media_id: str | None = None, path: str | None = None) -> dict[str, Any]:
         """Return generation settings for one media file. Provide exactly one input: media_id for Gallery media, or path for a server file when filesystem reads are enabled."""
 
         return _media_settings(session, media_id=media_id, path=path, allow_read_file_system=allow_read_file_system, file_access_policy=file_access_policy)
@@ -1947,7 +1947,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
             return deepy_long_text.append_text(file_access_policy, file_path, text)
 
     @api_tool()
-    def wangp_io(action: str | None = None, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    def zethus_io(action: str | None = None, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """Discover or run filesystem utilities. Use @alias/path; plain paths use video outputs. Omit action for actions; pass action alone for its schema."""
 
         from shared.deepy.filesystem import available_io_actions
@@ -1966,8 +1966,8 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return _run_io_action(session, file_access_policy, action_name, copy.deepcopy(arguments), io_downloads)
 
     @api_tool()
-    def wangp_notify(message: str, title: str = "Deepy notification") -> dict[str, Any]:
-        """Send a message through WanGP's configured notification destinations."""
+    def zethus_notify(message: str, title: str = "Deepy notification") -> dict[str, Any]:
+        """Send a message through Zethus's configured notification destinations."""
 
         from shared.notifications import send_notification
 
@@ -1978,25 +1978,25 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
 
     if http_media_transfer:
         @api_tool()
-        def wangp_create_gallery_upload(filename: str) -> dict[str, Any]:
-            """Create a short-lived HTTP PUT URL for uploading image, video, or audio media. A successful upload registers and selects the media in the appropriate WanGP Gallery."""
+        def zethus_create_gallery_upload(filename: str) -> dict[str, Any]:
+            """Create a short-lived HTTP PUT URL for uploading image, video, or audio media. A successful upload registers and selects the media in the appropriate Zethus Gallery."""
 
             return transfer_store.create_upload(filename)
 
         @api_tool()
-        def wangp_create_gallery_download(media_id: str) -> dict[str, Any]:
+        def zethus_create_gallery_download(media_id: str) -> dict[str, Any]:
             """Create a short-lived HTTP GET URL for downloading one Gallery item. Only registered Gallery media can be downloaded."""
 
             return transfer_store.create_download(media_id)
 
     @api_tool()
-    def wangp_list_deepy_templates(tool_id: str | None = None) -> list[dict[str, Any]]:
+    def zethus_list_deepy_templates(tool_id: str | None = None) -> list[dict[str, Any]]:
         """List settings templates available in Deepy's Template Settings section. The current default for every tool is marked explicitly."""
 
         return _deepy_template_catalog(session, tool_id=tool_id)
 
     @api_tool()
-    def wangp_get_deepy_template_settings(tool_id: str, template: str) -> dict[str, Any]:
+    def zethus_get_deepy_template_settings(tool_id: str, template: str) -> dict[str, Any]:
         """Return merged, migrated, model-filtered, non-conflicting settings for a Deepy template. For any generation task or derived subtask without a user-specified model, call this with template='default' before model discovery and use the result directly. If general_properties is returned, apply those values after settings."""
 
         return _deepy_template_settings(session, tool_id, template)
@@ -2030,7 +2030,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return task, {"source_path": source_path, "media_type": media_type, "process": process_id, "process_label": process_def["label"], "parameters": normalized_parameters}
 
     @api_tool()
-    def wangp_postprocess(media_id: str | None = None, path: str | None = None, process: str | None = None, parameters: dict[str, Any] | None = None) -> dict[str, Any]:
+    def zethus_postprocess(media_id: str | None = None, path: str | None = None, process: str | None = None, parameters: dict[str, Any] | None = None) -> dict[str, Any]:
         """Discover or run compatible post-processing. Provide exactly one input: media_id for Gallery media, or path for a server file when filesystem reads are enabled. Omit process for discovery."""
 
         task, details = prepare_postprocess(media_id, path, process, parameters)
@@ -2041,8 +2041,8 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return snapshot
 
     @api_tool()
-    def wangp_toolbox(action: str | None = None, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Discover or run WanGP media utilities. Omit action for a compact action list; pass action without arguments for its schema; then pass arguments to execute. Media arguments accept media IDs returned by wangp_list_gallery; direct server paths require startup permission."""
+    def zethus_toolbox(action: str | None = None, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Discover or run Zethus media utilities. Omit action for a compact action list; pass action without arguments for its schema; then pass arguments to execute. Media arguments accept media IDs returned by zethus_list_gallery; direct server paths require startup permission."""
 
         sandbox_toolbox = get_toolbox()
         action_name = str(action or "").strip()
@@ -2056,7 +2056,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
             raise ValueError(f"Unknown toolbox action '{action_name}'. Call without action to discover available actions.")
         action_defs = [candidate for candidate in actions if candidate["name"] == action_name]
         if not action_defs:
-            raise ValueError(f"Toolbox action '{action_name}' is unavailable in this WanGP runtime.")
+            raise ValueError(f"Toolbox action '{action_name}' is unavailable in this Zethus runtime.")
         if arguments is None:
             return {"status": "schema", "action": action_defs[0]}
         resolved_arguments = _resolve_toolbox_arguments(session, sandbox_toolbox, action_name, copy.deepcopy(arguments), allow_read_file_system, file_access_policy)
@@ -2088,7 +2088,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
                         break
                 if not isinstance(settings, dict):
                     raise ValueError(f"{path} must be a settings object. Nothing was submitted.")
-                defaults_call = f' See wangp_model(model_type="{settings.get("model_type") or "<model_type>"}", action="defaults", arguments={{}}) for setting names and value formats.'
+                defaults_call = f' See zethus_model(model_type="{settings.get("model_type") or "<model_type>"}", action="defaults", arguments={{}}) for setting names and value formats.'
                 nested = [key for key, value in settings.items() if isinstance(value, dict) and key != "custom_settings" or key == "resolution" and not isinstance(value, str)]
                 if nested:
                     expected = f'must be a "WIDTHxHEIGHT" string such as "1280x720", not {json.dumps(settings["resolution"])}' if nested[0] == "resolution" else "must be a single value, not an object; only custom_settings holds nested values"
@@ -2101,14 +2101,14 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
                     template_hint = "" if api_version == "1" else ', or the settings must name a template ("template": "<task>")'
                     raise ValueError(f"{path}.{model_key} must be a non-empty string for generation{template_hint}. Nothing was submitted.")
                 if session.get_model_metadata(model_type.strip()) is None:
-                    template_call = 'wangp_templates(task="...", template="default")' if api_version == "2.1" else 'wangp_deepy_templates(tool_id="...")'
+                    template_call = 'zethus_templates(task="...", template="default")' if api_version == "2.1" else 'zethus_deepy_templates(tool_id="...")'
                     known = [str(item.get("model_type") or "") for item in session.list_model_defs()]
                     close = [name for name in known if name.startswith(model_type.strip())][:3] or difflib.get_close_matches(model_type.strip(), known, n=3, cutoff=0.5)
-                    raise ValueError(f'{path}.{model_key}: unknown model {model_type.strip()!r}.' + (f" Closest model types: {', '.join(close)}." if close else "") + f' Use {template_call} for the configured default model, or wangp_models(query="...") to find one. Nothing was submitted.')
+                    raise ValueError(f'{path}.{model_key}: unknown model {model_type.strip()!r}.' + (f" Closest model types: {', '.join(close)}." if close else "") + f' Use {template_call} for the configured default model, or zethus_models(query="...") to find one. Nothing was submitted.')
                 unknown_error = settings_error(settings)
                 if unknown_error:
                     if "accelerator profile" in unknown_error:
-                        defaults_call = f' Profiles: wangp_model(model_type="{model_type.strip()}", action="saved_settings", arguments={{}}).'
+                        defaults_call = f' Profiles: zethus_model(model_type="{model_type.strip()}", action="saved_settings", arguments={{}}).'
                     raise ValueError(f"{path}: {unknown_error}{defaults_call} Nothing was submitted.")
                 _validate_generation_media(session, settings, model_type.strip(), path)
                 custom_settings = settings.get("custom_settings")
@@ -2122,7 +2122,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
                     model_def = session.get_model_def(model_type.strip())
                     if not model_def.get("prompt_optional"):
                         meaning = model_def.get("prompt_description")
-                        raise ValueError(f"{path}.prompt is empty; give the complete prompt{f' (for this model: {meaning})' if meaning else ''}, otherwise WanGP uses the model's default prompt. Nothing was submitted.")
+                        raise ValueError(f"{path}.prompt is empty; give the complete prompt{f' (for this model: {meaning})' if meaning else ''}, otherwise Zethus uses the model's default prompt. Nothing was submitted.")
                     settings["prompt"] = ""  # it names the files only: empty rather than the model's default prompt
                 properties = _deepy_general_properties(session)
                 outputs = (session.get_model_metadata(model_type.strip()) or {}).get("main_output", [])
@@ -2139,7 +2139,7 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
                 if api_version == "2.1":
                     from .preflight import validate_declared_settings
                     validate_declared_settings(session, settings, lambda value, key: _resolve_mcp_media_value(session, value, key, allow_read_file_system, file_access_policy))
-                # Agents write final prompts: WanGP's automatic enhancer mode must not rewrite them through a template's or model default's enhancer
+                # Agents write final prompts: Zethus's automatic enhancer mode must not rewrite them through a template's or model default's enhancer
                 if compact_model_tools or api_version != "1" and "prompt_enhancer" not in settings and session.get_default_settings(model_type.strip()).get("prompt_enhancer"):
                     settings["prompt_enhancer"] = ""
         if api_version != "1" or long_text_active:
@@ -2147,8 +2147,8 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return _resolve_generation_media(session, resolved_source, allow_read_file_system, file_access_policy)
 
     @api_tool()
-    def wangp_generate(source: dict[str, Any] | list[dict[str, Any]], wait: bool = False, timeout_s: float | None = None, event_limit: int | None = None) -> dict[str, Any]:
-        """Start a WanGP generation from a settings dict, task dict, or task list."""
+    def zethus_generate(source: dict[str, Any] | list[dict[str, Any]], wait: bool = False, timeout_s: float | None = None, event_limit: int | None = None) -> dict[str, Any]:
+        """Start a Zethus generation from a settings dict, task dict, or task list."""
 
         record = jobs.submit(prepare_generation(source))
         if wait:
@@ -2156,14 +2156,14 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
         return record.snapshot(event_limit=default_job_event_limit if event_limit is None else event_limit)
 
     @api_tool()
-    def wangp_get_job(job_id: str, event_limit: int | None = None) -> dict[str, Any]:
-        """Poll a WanGP generation job."""
+    def zethus_get_job(job_id: str, event_limit: int | None = None) -> dict[str, Any]:
+        """Poll a Zethus generation job."""
 
         return jobs.get(job_id).snapshot(event_limit=default_job_event_limit if event_limit is None else event_limit)
 
     @api_tool()
-    def wangp_cancel_job(job_id: str, event_limit: int | None = None) -> dict[str, Any]:
-        """Request cancellation of a WanGP generation job."""
+    def zethus_cancel_job(job_id: str, event_limit: int | None = None) -> dict[str, Any]:
+        """Request cancellation of a Zethus generation job."""
 
         record = jobs.get(job_id)
         if not isinstance(record, _JobRecord):
@@ -2175,18 +2175,18 @@ def build_server_for_session(session, settings: dict[str, Any] | None = None, to
     if api_version == "2.1":
         from .preflight import preflight
 
-        def wangp_validate(settings=None, media=None, process=None, parameters=None, detail="summary"):
+        def zethus_validate(settings=None, media=None, process=None, parameters=None, detail="summary"):
             return preflight(session, prepare_generation, prepare_postprocess, settings, media, process, parameters, detail)
 
-        implementations["wangp_validate"] = wangp_validate
+        implementations["zethus_validate"] = zethus_validate
 
     if api_version != "1":
         from .v2 import register_v2
         if api_version == "2.1" and python_sandbox is None and hasattr(toolbox, "publish_sandbox_media"):
             python_sandbox = _build_python_sandbox(session, toolbox, file_access_policy, lambda name, arguments: call_tool_inline(mcp, name, arguments))
-        mcp._wangp_python_sandbox = python_sandbox
-        mcp._wangp_web_search = _build_web_search(session, file_access_policy) if api_version == "2.1" else None
-        register_v2(mcp, session, implementations, jobs, file_access_policy, get_toolbox, downloads=io_downloads, allow_async=allow_async, defer_wait=defer_wait, deepy_help=compact_model_tools, extended=api_version == "2.1", python_sandbox=python_sandbox, web_search=mcp._wangp_web_search)
+        mcp._zethus_python_sandbox = python_sandbox
+        mcp._zethus_web_search = _build_web_search(session, file_access_policy) if api_version == "2.1" else None
+        register_v2(mcp, session, implementations, jobs, file_access_policy, get_toolbox, downloads=io_downloads, allow_async=allow_async, defer_wait=defer_wait, deepy_help=compact_model_tools, extended=api_version == "2.1", python_sandbox=python_sandbox, web_search=mcp._zethus_web_search)
 
     from shared.utils.plugins import get_deepy_prime_plugin_tools
 
@@ -2206,7 +2206,7 @@ def build_inprocess_server(session, toolbox=None, default_job_event_limit: int =
 
 
 def _build_web_search(session, file_access_policy):
-    """The session's web toolbox (wangp_web_search) when the configuration enables it: downloads and cookies live in the web folder of the agent's documents workspace (without a workspace, search and open only); LoRA search and installation use the session's model catalog and LoRA folders."""
+    """The session's web toolbox (zethus_web_search) when the configuration enables it: downloads and cookies live in the web folder of the agent's documents workspace (without a workspace, search and open only); LoRA search and installation use the session's model catalog and LoRA folders."""
     from shared.deepy.config import get_civitai_api_key, get_huggingface_token
     from shared.deepy.web_search import WebSearch, enabled
 
@@ -2236,7 +2236,7 @@ def call_tool_inline(mcp, name: str, arguments: dict[str, Any]) -> dict[str, Any
 
 
 def _build_python_sandbox(session, toolbox, file_access_policy, call_tool=None):
-    """The session's Python sandbox (toolbox wangp_python) when the configuration enables it: its folder lies in the agent's documents workspace; call_tool(name, arguments) serves scripts' WanGP tool calls."""
+    """The session's Python sandbox (toolbox zethus_python) when the configuration enables it: its folder lies in the agent's documents workspace; call_tool(name, arguments) serves scripts' Zethus tool calls."""
     from shared.deepy import media_registry
     from shared.deepy.config import DEEPY_PYTHON_SANDBOX_DEFAULT, DEEPY_PYTHON_SANDBOX_KEY, get_deepy_config_value, normalize_deepy_python_sandbox
     from shared.deepy.python_sandbox import PythonSandbox
@@ -2279,7 +2279,7 @@ def _in_thread(function):
         request = context.request if context is not None else None
         # Stateful MCP sessions dispatch from a long-lived task. Use the actual
         # message's HTTP request, not that task's inherited initialization context.
-        request_id, timing = request.scope.get("wangp_mcp_timing", ("-", None)) if request is not None else (_REQUEST_ID.get(), _REQUEST_TIMING.get())
+        request_id, timing = request.scope.get("zethus_mcp_timing", ("-", None)) if request is not None else (_REQUEST_ID.get(), _REQUEST_TIMING.get())
 
         def invoke():
             started = time.perf_counter()
@@ -2299,7 +2299,7 @@ def _in_thread(function):
 def build_webui_server(service, args):
     """MCP v2 for the web UI process: agent jobs join the shared queue, gallery and progress shown on every page."""
     import uvicorn
-    from shared.api import WanGPSession
+    from shared.api import ZethusSession
     from shared.authentication.oauth import mcp_authorization
     from shared.authentication.tls import tls_options
     from shared.deepy.engine import AssistantSessionState
@@ -2311,7 +2311,7 @@ def build_webui_server(service, args):
     config = service._deps.get_server_config()
     port = server_port(args.mcp_port if args.mcp_port is not None else config.get('mcp_port', DEFAULT_PORT))
     cert, key, _ = tls_options(args, port)  # --https-port only redirects the web UI port
-    session = WanGPSession(webui_state=service._state, console_output=False, console_isatty=False, webui_append=True)
+    session = ZethusSession(webui_state=service._state, console_output=False, console_isatty=False, webui_append=True)
     session._gradio_webui_context = {"load_queue": service.load_inline_queue}
     # The toolbox gets its own media registry: Deepy's chat session is not shared with external agents.
     server = build_server_for_session(session, _http_settings(transport, args.mcp_host.strip() or None, port, oauth), toolbox=_build_default_toolbox(session, AssistantSessionState(), native_inspection=str(args.mcp_api_version) == "2.1", client_id_prefix="ai_mcp"), allow_read_file_system=args.mcp_allow_read_file_system, file_access_policy=_external_file_policy(session, args.mcp_allow_read_file_system) if str(args.mcp_api_version) == "2.1" else None, http_media_transfer=True, api_version=args.mcp_api_version, allow_async=True)
@@ -2331,7 +2331,7 @@ def build_webui_server(service, args):
         token = _REQUEST_ID.set(request_id)
         timing = {}
         timing_token = _REQUEST_TIMING.set(timing)
-        scope = {**scope, "wangp_mcp_timing": (request_id, timing)}
+        scope = {**scope, "zethus_mcp_timing": (request_id, timing)}
         started = time.perf_counter()
         arrived_at = time.time()
         first_response = None
@@ -2341,7 +2341,7 @@ def build_webui_server(service, args):
             if message["type"] == "http.response.start":
                 first_response = time.perf_counter()
                 metrics = {**timing, "mcp": (first_response - started) * 1000}
-                message = {**message, "headers": [*message.get("headers", []), (b"x-wangp-request-id", request_id.encode("ascii")), (b"server-timing", ", ".join(f"{name};dur={duration:.1f}" for name, duration in metrics.items()).encode("ascii"))]}
+                message = {**message, "headers": [*message.get("headers", []), (b"x-zethus-request-id", request_id.encode("ascii")), (b"server-timing", ", ".join(f"{name};dur={duration:.1f}" for name, duration in metrics.items()).encode("ascii"))]}
             await send(message)
 
         try:
@@ -2356,7 +2356,7 @@ def build_webui_server(service, args):
             _REQUEST_TIMING.reset(timing_token)
 
     host, port = server.settings.host, server.settings.port
-    print(f"WanGP MCP server: {'https' if cert else 'http'}://{host}:{port}{server.settings.sse_path if transport == 'sse' else server.settings.streamable_http_path}")
+    print(f"Zethus MCP server: {'https' if cert else 'http'}://{host}:{port}{server.settings.sse_path if transport == 'sse' else server.settings.streamable_http_path}")
     return uvicorn.Server(uvicorn.Config(refresh_pages, host=host, port=port, ssl_certfile=cert, ssl_keyfile=key, log_level="warning"))
 
 
@@ -2397,19 +2397,19 @@ def build_server(args: argparse.Namespace):
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Run WanGP as an MCP server.")
-    parser.add_argument("--root", default=str(Path(__file__).resolve().parents[2]), help="WanGP repository root.")
+    parser = argparse.ArgumentParser(description="Run Zethus as an MCP server.")
+    parser.add_argument("--root", default=str(Path(__file__).resolve().parents[2]), help="Zethus repository root.")
     parser.add_argument("--config", default=None, help="Path to wgp_config.json or a directory containing it.")
     parser.add_argument("--output-dir", default=None, help="Directory for generated media.")
     parser.add_argument("--cli-arg", action="append", default=[], help="Extra argument passed to wgp.py during runtime initialization. Repeat for multiple args.")
-    parser.add_argument("--console-output", action="store_true", help="Mirror WanGP stdout/stderr to the MCP server console.")
+    parser.add_argument("--console-output", action="store_true", help="Mirror Zethus stdout/stderr to the MCP server console.")
     parser.add_argument("--transport", default="stdio", help="MCP transport: stdio, sse, or streamable-http.")
-    parser.add_argument("--mcp-api-version", choices=("1", "2", "2.1"), default="2.1", help="WanGP API version; latest (2.1) by default. Pin 1 or 2 for earlier contracts.")
+    parser.add_argument("--mcp-api-version", choices=("1", "2", "2.1"), default="2.1", help="Zethus API version; latest (2.1) by default. Pin 1 or 2 for earlier contracts.")
     parser.add_argument("--mcp-async", action="store_true", help="Enable optional asynchronous generation/post-processing in API v2/v2.1. Disabled by default; v1 keeps its historical wait behavior.")
     parser.add_argument("--host", default=None, help="Optional host for non-stdio transports.")
     parser.add_argument("--port", type=server_port, default=None, help="Override the Agents configuration MCP server port for HTTP transports (default: 8000).")
     parser.add_argument("--job-event-limit", type=int, default=20, help="Default number of recent progress events included in job snapshots; use 0 for terminal state/results only.")
-    parser.add_argument("--allow-read-file-system", action="store_true", help="Allow MCP tool arguments to reference arbitrary server filesystem paths. Disabled by default; media IDs returned by wangp_list_gallery remain available.")
+    parser.add_argument("--allow-read-file-system", action="store_true", help="Allow MCP tool arguments to reference arbitrary server filesystem paths. Disabled by default; media IDs returned by zethus_list_gallery remain available.")
     from shared.authentication import add_arguments
     add_arguments(parser)
     return parser.parse_args(argv)

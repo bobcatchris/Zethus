@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Optional INT8 backends shared by Quanto and ConvRot linear layers."""
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def prepare_compile_cache(enabled):
 
     if _compile_cache_root is None:
         _compile_cache_root = cache_dir()
-    path = os.path.join(_compile_cache_root, f"wangp_int8_v{_COMPILE_CACHE_VERSION}", _backend)
+    path = os.path.join(_compile_cache_root, f"zethus_int8_v{_COMPILE_CACHE_VERSION}", _backend)
     os.makedirs(path, exist_ok=True)
     # Reset in-memory graphs as well when switching backends in the same process.
     torch.compiler.reset()
@@ -190,7 +190,7 @@ def wgp_linear(input, weight, bias=None, group=0, precise=False, act=None, act_w
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     if torch.compiler.is_compiling() or triton._is_fake_tensor(input):
-        return torch.ops.wan2gp_wgp.linear(x, weight._data, scale, bias, group, precise).reshape(*input.shape[:-1], n)
+        return torch.ops.zethus_wgp.linear(x, weight._data, scale, bias, group, precise).reshape(*input.shape[:-1], n)
     if act is None and residual is None and out is None:
         return _wgp_run(x, weight._data, scale, bias, group, precise).reshape(*input.shape[:-1], n)
     if act_weight is not None and act_weight.dtype != x.dtype:
@@ -226,7 +226,7 @@ def wgp_group_linear(input, weight, scale, bias=None):
     if bias is not None and bias.dtype != x.dtype:
         bias = bias.to(x.dtype)
     if torch.compiler.is_compiling() or triton._is_fake_tensor(input):
-        return torch.ops.wan2gp_wgp.linear(x, weight, scale, bias, 0, False).reshape(*input.shape[:-1], weight.shape[0])
+        return torch.ops.zethus_wgp.linear(x, weight, scale, bias, 0, False).reshape(*input.shape[:-1], weight.shape[0])
     return _wgp_run(x, weight, scale, bias, 0, False).reshape(*input.shape[:-1], weight.shape[0])
 
 
@@ -281,7 +281,7 @@ def _residual_module_forward(module, input):
     scale = _weight_scale(weight, n, input.device)
     x = input.reshape(-1, input.shape[-1])
     if torch.compiler.is_compiling() or triton._is_fake_tensor(input):
-        out = torch.ops.wan2gp_kitchen.residual_linear(x, weight._data, scale, module.bias)
+        out = torch.ops.zethus_kitchen.residual_linear(x, weight._data, scale, module.bias)
     else:
         out = _residual_linear_impl(x, weight._data, scale, module.bias)
     return out.reshape(*input.shape[:-1], n)
@@ -356,7 +356,7 @@ def _blockwise_module_forward(module, input):
     weight = module.qweight
     x = input.reshape(-1, input.shape[-1])
     if torch.compiler.is_compiling() or triton._is_fake_tensor(input):
-        out = torch.ops.wan2gp_kitchen.blockwise_linear(x, weight._data, weight._scale, module.bias)
+        out = torch.ops.zethus_kitchen.blockwise_linear(x, weight._data, weight._scale, module.bias)
     else:
         out = _blockwise_linear_impl(x, weight._data, weight._scale, module.bias)
     return out.reshape(*input.shape[:-1], weight.shape[0])
@@ -413,35 +413,35 @@ def linear_with_fusion(module, x, *, input_act=None, act_weight=None, act_eps=0.
                        residual=None, residual_scale=None, out=None):
     # Quanto's router accepts only x. Keep its normal module/offload hooks while
     # handing the qtype the extra operands for this synchronous call only.
-    previous = getattr(module, '_wangp_linear_fusion', None)
-    fusion = module._wangp_linear_fusion = (input_act, act_weight, act_eps, residual, residual_scale, out)
+    previous = getattr(module, '_zethus_linear_fusion', None)
+    fusion = module._zethus_linear_fusion = (input_act, act_weight, act_eps, residual, residual_scale, out)
     # Quanto's linear function receives the weight tensor, not the module: the operands ride on the weight for that call
     qweight = getattr(module, 'qweight', None) if getattr(getattr(module, 'weight_qtype', None), 'name', None) == "qint8" else None
     if qweight is not None:
-        qweight._wangp_linear_fusion = fusion
+        qweight._zethus_linear_fusion = fusion
     try:
         return module(x)
     finally:
         if previous is None:
-            del module._wangp_linear_fusion
+            del module._zethus_linear_fusion
         else:
-            module._wangp_linear_fusion = previous
+            module._zethus_linear_fusion = previous
         if qweight is not None:
-            del qweight._wangp_linear_fusion
+            del qweight._zethus_linear_fusion
 
 
 def _call_prepared(module, x, prepared):
     """module(x) with its input already prepared (and its output tile): the module's own hooks run, MMGP's weight loading included."""
     target = module.qweight if module.weight_qtype.name == "qint8" else module  # Quanto's forward receives the weight, not the module
-    previous = getattr(target, '_wangp_prequantized_input', None)
-    target._wangp_prequantized_input = prepared
+    previous = getattr(target, '_zethus_prequantized_input', None)
+    target._zethus_prequantized_input = prepared
     try:
         module(x)
     finally:
         if previous is None:
-            del target._wangp_prequantized_input
+            del target._zethus_prequantized_input
         else:
-            target._wangp_prequantized_input = previous
+            target._zethus_prequantized_input = previous
 
 
 def _wgp_path(module, x, group, precise=False):
@@ -506,8 +506,8 @@ def linear_grouped(modules, x):
               and all(getattr(module, '_convrot_group_size', 0) == group
                       and getattr(getattr(module, 'weight_qtype', None), 'name', None) == 'qint8_convrot'
                       and module.in_features == x.shape[2] and module.out_features == modules[0].out_features
-                      and not getattr(module, '_wangp_linear_fusion', None)
-                      and not getattr(module, '_wangp_prequantized_input', None)
+                      and not getattr(module, '_zethus_linear_fusion', None)
+                      and not getattr(module, '_zethus_prequantized_input', None)
                       and (not getattr(module, '_mm_lora_old_forward', None)
                            or getattr(module, '_mm_lora_data', None) == {}) for module in modules))
     if (_backend == "wgpkernels" and common and group in (16, 64, 256) and x.dtype in (torch.bfloat16, torch.float16) and x.shape[2] % 16 == 0
@@ -831,7 +831,7 @@ def _register_ops():
         return
 
     # WGPKernels: the path (full precision or per-block activations) is chosen when the operator runs, never in a compiled graph.
-    @torch.library.custom_op("wan2gp_wgp::linear", mutates_args=())
+    @torch.library.custom_op("zethus_wgp::linear", mutates_args=())
     def wgp_linear_op(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor | None,
                       group: int, precise: bool) -> torch.Tensor:
         return _wgp_run(x, weight, scale, bias, group, precise)
@@ -840,7 +840,7 @@ def _register_ops():
     def wgp_fake(x, weight, scale, bias, group, precise):
         return x.new_empty((x.shape[0], weight.shape[0]))
 
-    @torch.library.custom_op("wan2gp_kitchen::linear", mutates_args=())
+    @torch.library.custom_op("zethus_kitchen::linear", mutates_args=())
     def linear(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor,
                bias: torch.Tensor | None, convrot: bool) -> torch.Tensor:
         return _linear_impl(x, weight, scale, bias, convrot)
@@ -849,7 +849,7 @@ def _register_ops():
     def fake(x, weight, scale, bias, convrot):
         return x.new_empty((x.shape[0], weight.shape[0]))
 
-    @torch.library.custom_op("wan2gp_kitchen::blockwise_linear", mutates_args=())
+    @torch.library.custom_op("zethus_kitchen::blockwise_linear", mutates_args=())
     def blockwise_linear(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor,
                          bias: torch.Tensor | None) -> torch.Tensor:
         return _blockwise_linear_impl(x, weight, scale, bias)
@@ -858,7 +858,7 @@ def _register_ops():
     def blockwise_fake(x, weight, scale, bias):
         return x.new_empty((x.shape[0], weight.shape[0]))
 
-    @torch.library.custom_op("wan2gp_kitchen::residual_linear", mutates_args=())
+    @torch.library.custom_op("zethus_kitchen::residual_linear", mutates_args=())
     def residual_linear(x: torch.Tensor, weight: torch.Tensor, scale: torch.Tensor,
                         bias: torch.Tensor | None) -> torch.Tensor:
         return _residual_linear_impl(x, weight, scale, bias)
@@ -883,7 +883,7 @@ def kitchen_linear(input, weight, bias=None, *, convrot=False):
     scale = _weight_scale(weight, n, input.device)
     x = input.reshape(-1, input.shape[-1])
     if torch.compiler.is_compiling() or triton._is_fake_tensor(input):
-        out = torch.ops.wan2gp_kitchen.linear(x, weight._data, scale, bias, convrot)
+        out = torch.ops.zethus_kitchen.linear(x, weight._data, scale, bias, convrot)
     else:
         out = _linear_impl(x, weight._data, scale, bias, convrot)
     return out.reshape(*input.shape[:-1], n)
@@ -903,10 +903,10 @@ def _quanto_forward(ctx, input, weight, bias=None):
 def _wgp_quanto_forward(ctx, input, weight, bias=None):
     if _wgp_supports(input, weight):
         ctx.save_for_backward(input, weight)
-        prepared = weight.__dict__.get('_wangp_prequantized_input')
+        prepared = weight.__dict__.get('_zethus_prequantized_input')
         if prepared is not None:
             return linear_prequantized(weight, bias, *prepared)
-        fusion = weight.__dict__.get('_wangp_linear_fusion')  # set by linear_with_fusion for this call (plain INT8: rotation group 0)
+        fusion = weight.__dict__.get('_zethus_linear_fusion')  # set by linear_with_fusion for this call (plain INT8: rotation group 0)
         if fusion is None:
             return wgp_linear(input, weight, bias)
         input_act, act_weight, act_eps, residual, residual_scale, out = fusion
@@ -1083,7 +1083,7 @@ def configure(selection, verbose_level=0, *, resolved=None):
         qbytes.WeightQBytesLinearFunction.forward = staticmethod(_original_forward)
         _original_forward = None
     triton.disable_quanto_int8_kernel()
-    os.environ["WAN2GP_QUANTO_INT8_KERNEL"] = "1" if backend == "triton" else "0"
+    os.environ["ZETHUS_QUANTO_INT8_KERNEL"] = "1" if backend == "triton" else "0"
     _backend, _kitchen, _wgp = "pytorch", None, None
     _kitchen_hip = False
     _direct_cutlass = False

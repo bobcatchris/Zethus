@@ -1,6 +1,6 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
-const WAC = window.__wangpAssistantChatNS = window.__wangpAssistantChatNS || {};
+const WAC = window.__zethusAssistantChatNS = window.__zethusAssistantChatNS || {};
 WAC.stopBridgeTargets = function () {
   const wrapper = document.querySelector('#assistant_chat_stop_bridge');
   if (!wrapper) return [];
@@ -91,7 +91,7 @@ WAC.readEventSource = function () {
 };
 
 WAC.observeEventSourceValue = function (node) {
-  if (!node || node.__wangpAssistantEventValueObserved) return;
+  if (!node || node.__zethusAssistantEventValueObserved) return;
   let prototype = node;
   let descriptor = null;
   while ((prototype = Object.getPrototypeOf(prototype))) {
@@ -109,7 +109,7 @@ WAC.observeEventSourceValue = function (node) {
         WAC.consumePayload(String(descriptor.get.call(this) || '').trim());
       },
     });
-    Object.defineProperty(node, '__wangpAssistantEventValueObserved', { configurable: true, value: true });
+    Object.defineProperty(node, '__zethusAssistantEventValueObserved', { configurable: true, value: true });
   } catch (_error) {}
 };
 

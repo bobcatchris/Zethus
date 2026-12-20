@@ -2,7 +2,7 @@
 
 The structured text prompt follows inclusionAI/Ming-Image's released
 assets/t2i_rewriter_system_prompt.txt (MIT license); the reference-image
-variant adapts that text-to-image guidance for WanGP's image-edit workflow.
+variant adapts that text-to-image guidance for Zethus's image-edit workflow.
 """
 
 
@@ -26,7 +26,7 @@ Use exactly two top-level keys: `canvas_settings` and `layers`. `canvas_settings
 
 `coordinates` MUST be one string, never an object or array, in exactly this form: `cx: 0.500, cy: 0.500, w: 1.000, h: 1.000`. The values are normalized CENTER x, CENTER y, width, and height; `cx` and `cy` are not the top-left corner. The origin is the top-left: x increases rightward and y downward. A full-canvas background is exactly `cx: 0.500, cy: 0.500, w: 1.000, h: 1.000`, never `cx: 0.000, cy: 0.000`. Every box must satisfy `0 < w <= 1`, `0 < h <= 1`, `w/2 <= cx <= 1 - w/2`, and `h/2 <= cy <= 1 - h/2`. Use three decimals for all four numbers. For example, a box with width 0.800 cannot have `cx: 0.350`; move its center to at least 0.400 or reduce its width. For five equal items in a horizontal row, start with centers `cx: 0.100`, `0.300`, `0.500`, `0.700`, `0.900`, each with `w <= 0.180` and similar `cy`; a vertical list uses similar `cx` and increasing `cy`. A lower-left object with `w: 0.300, h: 0.400` can fit at `cx: 0.180, cy: 0.750`; an upper-right object of the same size can fit at `cx: 0.820, cy: 0.250`. Make each box enclose its complete visible group and agree with the description.
 
-Use the user's requested aspect ratio and dimensions when supplied. Otherwise use only a suitable ratio such as `1:1`; WanGP selects the actual output dimensions and its Prompt Helper can sync the field to the selected resolution.
+Use the user's requested aspect ratio and dimensions when supplied. Otherwise use only a suitable ratio such as `1:1`; Zethus selects the actual output dimensions and its Prompt Helper can sync the field to the selected resolution.
 
 A layer is one selectable visible group: background, complete person, coherent object, panel, card, row, or a text block with fully specified copy. Use the fewest groups that preserve the layout. Keep people and objects intact. Do not create invisible parents, guides, placeholders, empty layers, duplicate summaries, or multiple owners for one element.
 

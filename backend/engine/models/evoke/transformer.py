@@ -1,10 +1,10 @@
 # Adapted from Alaya-EVOKE (https://github.com/AlayaLab/Evoke, evoke/modules/transformer_evoke.py), Copyright 2025 The Helios Team and The
-# HuggingFace Team, Copyright 2026 The Evoke Team, Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# HuggingFace Team, Copyright 2026 The Evoke Team, Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """EVOKE-Turbo DiT: the Wan2.1-T2V-14B blocks (Helios), denoising the 9 latent frames of a chunk while attending to its history in one
 bidirectional self-attention: the history enters as tokens of three tiers (long: 16 latent frames patched 4x8x8, mid: 2 frames 2x4x4,
 short: the start image latent, the memory view of the chunk and the previous chunk's last latent, 1x2x2), modulated at timestep 0 and
-left out of the cross-attention and of the output head. Weights keep WanGP's Wan names (blocks.N.self_attn.q, ...)."""
+left out of the cross-attention and of the output head. Weights keep Zethus's Wan names (blocks.N.self_attn.q, ...)."""
 import math
 from dataclasses import dataclass
 
@@ -144,7 +144,7 @@ class EvokeTransformer(nn.Module):
 
     def lock_layers_dtypes(self):
         """The modules the source keeps in FP32 (_keep_in_fp32_modules: time embedder, modulation tables, the affine norm), stored in FP32 in
-        the WanGP checkpoint and kept so by MMGP; the rest runs in BF16."""
+        the Zethus checkpoint and kept so by MMGP; the rest runs in BF16."""
         for module in [self.time_embedding, *self.time_embedding, self.head, *self.blocks, *(block.norm3 for block in self.blocks)]:  # head / blocks: their modulation
             module._lock_dtype = torch.float32
 

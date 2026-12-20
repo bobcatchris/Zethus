@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import HIDREAM_HELP
 
@@ -7,7 +7,7 @@ from PIL import Image
 from .prompt_enhancer import HIDREAM_PROMPT_ENHANCER_INSTRUCTIONS
 
 
-_PROJECT_REPO = "DeepBeepMeep/HiDream"
+_PROJECT_REPO = "the mmgp author/HiDream"
 _ASSET_FOLDER = "hidream_o1"
 _ASSET_FILES = [
     "chat_template.json",

@@ -1,5 +1,5 @@
 # Original Code by LightTricks (https://github.com/Lightricks/LTX-2)
-# VRAM Optimizations by DeepBeepMeep (c) 2026. Please quote DeepBeepMeep / WanGP if reused
+# VRAM Optimizations by the mmgp author (c) 2026. Please quote the mmgp author / Zethus if reused
 
 from dataclasses import dataclass, replace
 

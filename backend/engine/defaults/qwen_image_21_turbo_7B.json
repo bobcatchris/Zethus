@@ -7,8 +7,8 @@
         "accelerated": "native",
         "description": "Qwen's full eight-step distilled checkpoint for image generation and reference editing. Uses the Qwen Image 2.1 Turbo scheduler at guidance 1, without an acceleration LoRA. Shares the Qwen Image 2.1 text encoder and VAE. Vanilla sampling schedules are experimental for this checkpoint.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Qwen_image_2/resolve/main/qwen_image_21_turbo_7B_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Qwen_image_2/resolve/main/qwen_image_21_turbo_7B_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Qwen_image_2/resolve/main/qwen_image_21_turbo_7B_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Qwen_image_2/resolve/main/qwen_image_21_turbo_7B_int8_convrot.safetensors"
         ]
     },
     "image_mode": 1,

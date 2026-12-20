@@ -1,6 +1,6 @@
 """
 SCAIL NLFPose Extractor - 3D pose extraction using NLFPose.
-Reuses WanGP's existing DWPose/YOLOX for detection, adds NLFPose for 3D lifting.
+Reuses Zethus's existing DWPose/YOLOX for detection, adds NLFPose for 3D lifting.
 """
 
 import os

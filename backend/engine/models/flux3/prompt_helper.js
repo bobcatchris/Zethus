@@ -1,8 +1,8 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
-    if (window.wangpFlux3Layout) return;
-    const helper = window.wangpFlux3Layout = {};
-    const shared = window.wangpPromptLayout;
+    if (window.zethusFlux3Layout) return;
+    const helper = window.zethusFlux3Layout = {};
+    const shared = window.zethusPromptLayout;
     const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     const copy = value => JSON.parse(JSON.stringify(value));
     const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -48,7 +48,7 @@
     helper.serialize = (doc, comments) => shared.restoreComments(doc.caption + (doc.rows.length ? '\n\n' + JSON.stringify(doc.rows, null, 2) : ''), comments);
 
     // Read the ordered thumbnail strip, never the enlarged preview (which repeats a reference).
-    // This is the same gallery class used by WanGP's reference-image preview controls.
+    // This is the same gallery class used by Zethus's reference-image preview controls.
     helper.referenceUrls = () => {
         const gallery = Array.from(document.querySelectorAll('.amg-remove-selected .amg-image-gallery')).find(node=>node.getClientRects().length);
         if (!gallery) return [];
@@ -56,7 +56,7 @@
         if (!images.length) images = gallery.querySelectorAll('.thumbnail-lg img');
         return Array.from(images, image => {
             const url = new URL(image.currentSrc || image.src, location.href);
-            url.searchParams.delete('__wangp_gallery_preview');
+            url.searchParams.delete('__zethus_gallery_preview');
             return url.href;
         });
     };
@@ -71,7 +71,7 @@
     function init(card) {
         if (card._flux3Layout) return card._flux3Layout;
         const config = JSON.parse(card.dataset.flux3Config);
-        const popup = card.closest('[data-wangp-model-info-popup]');
+        const popup = card.closest('[data-zethus-model-info-popup]');
         const canvas = card.querySelector('canvas'), ctx = canvas.getContext('2d');
         const fields = Object.fromEntries(Array.from(card.querySelectorAll('[data-field]'), node => [node.dataset.field, node]));
         const buttons = Object.fromEntries(Array.from(card.querySelectorAll('[data-action]'), node => [node.dataset.action, node]));
@@ -169,7 +169,7 @@
             const popupRect=popup.getBoundingClientRect();
             const left=clamp(popupRect.left,0,Math.max(0,innerWidth-popupRect.width));
             const top=clamp(popupRect.top,0,Math.max(0,innerHeight-popupRect.height));
-            // WanGP can zoom the UI. Only adjust overflow, converting display pixels back to CSS pixels.
+            // Zethus can zoom the UI. Only adjust overflow, converting display pixels back to CSS pixels.
             if(left!==popupRect.left)popup.style.left=`${parseFloat(getComputedStyle(popup).left)+(left-popupRect.left)*popup.offsetWidth/popupRect.width}px`;
             if(top!==popupRect.top)popup.style.top=`${parseFloat(getComputedStyle(popup).top)+(top-popupRect.top)*popup.offsetHeight/popupRect.height}px`;
             const resolution = shared.readResolution(config.resolutionTarget);
@@ -381,14 +381,14 @@
                 const at=controls.indexOf(document.activeElement), next=(at+(event.shiftKey?-1:1)+controls.length)%controls.length;
                 event.preventDefault();controls[next].focus();return;
             }
-            if(event.key==='Escape'){event.preventDefault();event.stopPropagation();window.wangpModelInfo.requestClose(popup);return;}
+            if(event.key==='Escape'){event.preventDefault();event.stopPropagation();window.zethusModelInfo.requestClose(popup);return;}
             if(event.target!==canvas)return;
             if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='z'){event.preventDefault();undo(event.shiftKey?1:-1);}
             else if(event.key==='Delete'||event.key==='Backspace'){event.preventDefault();remove();}
         });
-        popup.addEventListener('wangp:model-info-before-close',event=>{
+        popup.addEventListener('zethus:model-info-before-close',event=>{
             if(!dirty()){releaseImages();return;}event.preventDefault();if(state.pendingConfirm)return;state.pendingConfirm=true;
-            window.wangpConfirm({title:'Discard Layout Changes?',message:'Save the layout to the prompt, discard your edits, or keep editing.',buttons:[
+            window.zethusConfirm({title:'Discard Layout Changes?',message:'Save the layout to the prompt, discard your edits, or keep editing.',buttons:[
                 {text:'Keep Editing',value:'keep',cancel:true},{text:'Discard',value:'discard',danger:true},
                 {text:'Save Changes',value:'save',primary:true,action:save}]}).then(choice=>{state.pendingConfirm=false;if(choice==='discard')close();});
         });
@@ -402,7 +402,7 @@
         },draw};
         card._flux3Layout=api;return api;
     }
-    document.addEventListener('wangp:model-info-opened',event=>{const card=event.target.querySelector?.('[data-flux3-helper]');if(card)init(card).open();});
+    document.addEventListener('zethus:model-info-opened',event=>{const card=event.target.querySelector?.('[data-flux3-helper]');if(card)init(card).open();});
     const redraw=()=>document.querySelectorAll('[data-flux3-helper]').forEach(card=>card._flux3Layout?.draw());
     window.addEventListener('resize',redraw);
     window.addEventListener('pointerup',redraw);

@@ -1,11 +1,11 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Cooperative cancellation scoped to one worker, including its loading and decode calls."""
 
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 
-_check_cancelled = ContextVar("wangp_check_cancelled", default=None)
+_check_cancelled = ContextVar("zethus_check_cancelled", default=None)
 
 
 def check_cancelled():

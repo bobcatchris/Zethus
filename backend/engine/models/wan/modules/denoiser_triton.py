@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Wan denoiser fusions: adjacent-pair RoPE and LayerNorm + per-frame modulation. They replicate the rounding of the
 PyTorch ops they replace: fp32 math with explicit round-to-nearest (no fused multiply-add) and one 16-bit rounding per
 PyTorch output boundary."""

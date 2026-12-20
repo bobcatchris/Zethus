@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json
@@ -33,7 +33,7 @@ class CodexAuthenticationRequired(CodexSetupRequired):
 
     def __init__(self, auth_url: str) -> None:
         self.auth_url = auth_url
-        super().__init__(f"Codex needs your ChatGPT sign-in. [Open the secure Codex sign-in window]({auth_url})\n\nAfter sign-in succeeds, return here and send the request again. WanGP does not receive or store your password or tokens.")
+        super().__init__(f"Codex needs your ChatGPT sign-in. [Open the secure Codex sign-in window]({auth_url})\n\nAfter sign-in succeeds, return here and send the request again. Zethus does not receive or store your password or tokens.")
 
 
 def _resolve_codex_executable(configured: str) -> str:
@@ -108,7 +108,7 @@ class CodexBackend:
         self._login_url = ""
         self._usage_total: dict[str, int] = {}
         self._turn_usage_start: dict[str, int] = {}
-        self._temp_dir = tempfile.TemporaryDirectory(prefix="wangp-codex-")
+        self._temp_dir = tempfile.TemporaryDirectory(prefix="zethus-codex-")
 
     def _start(self) -> None:
         if self._process is not None and self._process.poll() is None:
@@ -128,10 +128,10 @@ class CodexBackend:
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
             )
         except (FileNotFoundError, PermissionError, OSError) as exc:
-            raise CodexSetupRequired(f"Codex CLI is not available to WanGP. WanGP checks native CLIs on PATH, the Codex app's standalone CLI, npm installations and compatible Codex VS Code extension bundles automatically. If none is available, [install the Codex CLI]({CODEX_CLI_DOCS_URL}) and retry. With npm, run `npm install -g @openai/codex`; alternatively set a full executable path in Configuration.\n\nExecutables inside the protected Microsoft Store WindowsApps directory cannot be launched by WanGP; use a standalone CLI exposed by the app or installed separately. Details: {exc}") from exc
-        self._reader = threading.Thread(target=self._read_loop, name="wangp-codex-app-server", daemon=True)
+            raise CodexSetupRequired(f"Codex CLI is not available to Zethus. Zethus checks native CLIs on PATH, the Codex app's standalone CLI, npm installations and compatible Codex VS Code extension bundles automatically. If none is available, [install the Codex CLI]({CODEX_CLI_DOCS_URL}) and retry. With npm, run `npm install -g @openai/codex`; alternatively set a full executable path in Configuration.\n\nExecutables inside the protected Microsoft Store WindowsApps directory cannot be launched by Zethus; use a standalone CLI exposed by the app or installed separately. Details: {exc}") from exc
+        self._reader = threading.Thread(target=self._read_loop, name="zethus-codex-app-server", daemon=True)
         self._reader.start()
-        self._request("initialize", {"clientInfo": {"name": "WanGP", "title": "WanGP Deepy", "version": "1"}, "capabilities": {"experimentalApi": True}})
+        self._request("initialize", {"clientInfo": {"name": "Zethus", "title": "Zethus Deepy", "version": "1"}, "capabilities": {"experimentalApi": True}})
         self._notify("initialized", {})
         self._ensure_authenticated()
 
@@ -320,7 +320,7 @@ class CodexBackend:
     def _handle_tool_request(self, request_id: Any, params: dict[str, Any]) -> None:
         try:
             if self._call_tool is None:
-                raise RuntimeError("WanGP tool bridge is not active.")
+                raise RuntimeError("Zethus tool bridge is not active.")
             result = self._call_tool(str(params.get("tool", "") or ""), dict(params.get("arguments", {}) or {}))
             content = json.dumps(result, ensure_ascii=False)
             response = {"id": request_id, "result": {"contentItems": [{"type": "inputText", "text": content}], "success": str(result.get("status", "")).lower() not in {"error", "failed", "interrupted"}}}

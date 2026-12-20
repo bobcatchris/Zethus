@@ -1,6 +1,6 @@
 
 <p align="center">
-  <H2>Memory Management 4.2.0 for the GPU Poor by DeepBeepMeep</H2>	
+  <H2>Memory Management 4.2.0 for the GPU Poor by the mmgp author</H2>	
 </p>
 
 
@@ -8,7 +8,7 @@ mmgp lets large PyTorch models (video, image and audio generators, LLMs) run fas
 
 It replaces the offloading of the accelerate library, which does not work well with models that are loaded and unloaded several times in a pipeline (for instance a VAE).
 
-Requirements: Python 3.10+, PyTorch 2.1+ (2.3+ for the VRAM allocator), an NVIDIA GPU. The RAM and VRAM needed depend on the models and on the profile: WanGP runs some video models with 6 GB of VRAM.
+Requirements: Python 3.10+, PyTorch 2.1+ (2.3+ for the VRAM allocator), an NVIDIA GPU. The RAM and VRAM needed depend on the models and on the profile: Zethus runs some video models with 6 GB of VRAM.
 
 ## Features
 - **5 memory profiles** for common amounts of RAM and VRAM, every setting of which can be overridden.
@@ -16,7 +16,7 @@ Requirements: Python 3.10+, PyTorch 2.1+ (2.3+ for the VRAM allocator), an NVIDI
 - **VRAM preloading**: the part of a budget not needed by the blocks in transit keeps blocks permanently in VRAM, so fewer blocks are transferred at each step.
 - **Reserved RAM**: models kept in reserved (pinned) RAM are transferred up to 2 times faster. The reserved RAM is shared between the models by priority; a model that does not fit gets the blocks used at each step first, spread evenly, and models left out go through a small staging ring of reserved RAM, almost as fast as pinned models when the GPU is busy. Pinning copies the weights in parallel into RAM that is then locked in place.
 - **Low RAM loading**: a rewritten safetensors library (memory mapped, with read-only zero-copy loading), fast loading of transformers / diffusers models from single files, on the fly 8 bits quantization or prequantized checkpoints.
-- **Pluggable quantization formats**: quantization handlers convert other checkpoint formats to quanto when they are loaded, including files that are not safetensors. Scaled FP8 is built in; applications can add their own formats (WanGP adds GGUF, NV FP4, Nunchaku, INT8 ConvRot...).
+- **Pluggable quantization formats**: quantization handlers convert other checkpoint formats to quanto when they are loaded, including files that are not safetensors. Scaled FP8 is built in; applications can add their own formats (Zethus adds GGUF, NV FP4, Nunchaku, INT8 ConvRot...).
 - **LoRAs applied on the fly**: LoRA, DoRA, LoKr and diff adapters are applied during the forward pass without merging them, which also works with quantized models, with multipliers that may change at each denoising step.
 - **MMGP Optimized VRAM Allocator** (Windows and Linux): several GB less peak VRAM with long videos and large images.
 - **Co-tenancy**: models used alternately can stay in VRAM together.
@@ -49,26 +49,26 @@ with cuda_graphs.scope():
 
 ## Sample applications that use mmgp
 It is recommended to have a look at these applications to see how mmgp was implemented in each of them:
-- WanGP: https://github.com/deepbeepmeep/Wan2GP (https://wangp.ai):\
-A one-stop app for the best open source generative models: video (Wan 2.1/2.2, MiniMax H3, LTX-2, Hunyuan Video 1/1.5, LongCat, Kandinsky...), image (Flux 1/2, Qwen Image, Z-Image, Krea, HiDream...), audio and speech (Ace Step, Qwen3 TTS, Index TTS, Chatterbox, Stable Audio...). It offers a web interface, a generation queue, LoRAs, many quantized formats (int8, fp8, GGUF, NV FP4, Nunchaku) and Deepy, a low VRAM offline agent that orchestrates generation tasks. WanGP uses every feature of mmgp: some of its video models run with 6 GB of VRAM, also on older NVIDIA GPUs.
+- Zethus: https://github.com/mmgp-author/Zethus (https://zethus.ai):\
+A one-stop app for the best open source generative models: video (Wan 2.1/2.2, MiniMax H3, LTX-2, Hunyuan Video 1/1.5, LongCat, Kandinsky...), image (Flux 1/2, Qwen Image, Z-Image, Krea, HiDream...), audio and speech (Ace Step, Qwen3 TTS, Index TTS, Chatterbox, Stable Audio...). It offers a web interface, a generation queue, LoRAs, many quantized formats (int8, fp8, GGUF, NV FP4, Nunchaku) and Deepy, a low VRAM offline agent that orchestrates generation tasks. Zethus uses every feature of mmgp: some of its video models run with 6 GB of VRAM, also on older NVIDIA GPUs.
 
 Earlier standalone applications:
-- Hunyuan3D-2GP: https://github.com/deepbeepmeep/Hunyuan3D-2GP :\
+- Hunyuan3D-2GP: https://github.com/mmgp-author/Hunyuan3D-2GP :\
 A great image to 3D and text to 3D tool by the Tencent team. Thanks to mmgp it can run with less than 6 GB of VRAM
 
-- HuanyuanVideoGP: https://github.com/deepbeepmeep/HunyuanVideoGP :\
+- HuanyuanVideoGP: https://github.com/mmgp-author/HunyuanVideoGP :\
 One of the best open source Text to Video generator
 
-- FluxFillGP: https://github.com/deepbeepmeep/FluxFillGP :\
+- FluxFillGP: https://github.com/mmgp-author/FluxFillGP :\
 One of the best inpainting / outpainting tools based on Flux that can run with less than 12 GB of VRAM.
 
-- Cosmos1GP: https://github.com/deepbeepmeep/Cosmos1GP :\
+- Cosmos1GP: https://github.com/mmgp-author/Cosmos1GP :\
 This application include two models: a text to world generator and a image / video to world (probably the best open source image to video generator).
 
-- OminiControlGP: https://github.com/deepbeepmeep/OminiControlGP :\
+- OminiControlGP: https://github.com/mmgp-author/OminiControlGP :\
 A Flux derived application very powerful that can be used to transfer an object of your choice in a prompted scene. With mmgp you can run it with only 6 GB of VRAM.
 
-- YuE GP: https://github.com/deepbeepmeep/YuEGP :\
+- YuE GP: https://github.com/mmgp-author/YuEGP :\
 A great song generator (instruments + singer's voice) based on prompted Lyrics and a genre description. Thanks to mmgp you can run it with less than 10 GB of VRAM without waiting forever.
 
 ## Installation
@@ -221,7 +221,7 @@ The typical workflow will be:
 ### Quantization formats
 *mmgp.quant_router* converts checkpoints in other quantized formats to quanto when they are loaded. Scaled FP8 checkpoints (e4m3fn / e5m2 weights with scales) are supported out of the box. An application can add formats:
 - *quant_router.register_handler(handler)*: a module (or its import path) that defines *detect()* and *convert_to_quanto()*, and optionally the quanto qtypes and the Linear module that computes with them.
-- *quant_router.register_file_extension(extension, handler)*: loads files of another type through a handler (WanGP loads GGUF files this way).
+- *quant_router.register_file_extension(extension, handler)*: loads files of another type through a handler (Zethus loads GGUF files this way).
 
 ### Loading progress and cancellation
 ```
@@ -290,7 +290,7 @@ Sometimes just providing the pipe won't be sufficient as you will need to change
 - For instance you may need to disable an existing CPU offload logic that already exists (such as manual calls to move tensors between cuda and the cpu)
 - mmgp tries to fake the device as being "cuda" but sometimes some code won't be fooled and it will create tensors in the cpu device and this may cause some issues.
 
-mmgp is part of WanGP and is licensed under the WanGP Community License 2.0 (see LICENSE.txt at the root of the WanGP repository). You may contact me on twitter @deepbeepmeep
+mmgp is part of Zethus and is licensed under the Zethus Community License 2.0 (see LICENSE.txt at the root of the Zethus repository). You may contact me on twitter @mmgp-author
 
 Thanks to
 ---------

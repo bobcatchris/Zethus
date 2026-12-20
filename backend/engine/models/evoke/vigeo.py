@@ -1,8 +1,8 @@
 # Adapted from ViGeo (https://github.com/aigc3d/ViGeo, commit 78100ce, vigeo/: vigeo.py, layers/dinov2.py, layers/attention.py,
 # layers/block.py, layers/rope.py, transformer_decoder.py, conv_head.py), Apache License 2.0; the DINOv2 layers Copyright (c) Meta
 # Platforms, Inc. and affiliates, Apache License 2.0; and from Alaya-EVOKE (https://github.com/AlayaLab/Evoke,
-# evoke/modules/geometric_state/vigeo_cloud.py), Copyright 2026 The Evoke Team, Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# evoke/modules/geometric_state/vigeo_cloud.py), Copyright 2026 The Evoke Team, Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """ViGeo, the video geometry model EVOKE writes its world memory with: a DINOv2-g trunk (40 blocks; from block 13 every other block
 attends across the frames of a window and keeps a budgeted cache of earlier windows' keys and values, so one stream shares one coordinate
 frame), a 5-block geometry decoder and the point head, whose last channel is log depth. EVOKE reads only the depth: the ray, normal, mask,

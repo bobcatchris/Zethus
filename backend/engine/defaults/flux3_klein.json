@@ -4,8 +4,8 @@
         "architecture": "flux3_klein",
         "description": "FLUX 3 Image Klein 5.6B: text-to-image and editing with up to 10 ordered references. Distilled flow-map checkpoint, 16 steps without CFG.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Flux3/resolve/main/flux3_image_klein_sd_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Flux3/resolve/main/flux3_image_klein_sd_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Flux3/resolve/main/flux3_image_klein_sd_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Flux3/resolve/main/flux3_image_klein_sd_int8_convrot.safetensors"
         ]
     },
     "prompt": "A red bicycle with a wicker basket leans against a white brick wall, side view, soft afternoon sunlight casting long shadows, detailed photographic textures.",

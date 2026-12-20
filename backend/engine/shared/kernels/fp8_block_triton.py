@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Weight-only FP8 matmul (W8A16) for block-scaled FP8 weights (shared.qtypes.block_scaled: E4M3 (N, K) with FP32 scales per 128 x 128
 block or per output channel and 128-element block of K) on every CUDA GPU, with 16-bit activations: the weights are decoded exactly in
 registers, each 128-element block of K accumulated in FP32 on the tensor cores, then promoted with its scales into FP32 accumulators
@@ -14,7 +14,7 @@ sm89 cannot convert float8 in Triton: the E4M3 bytes are placed as FP16 bits (th
 
 Tile configurations are static per GPU generation and tuned once per layer shape and token-count slot on a real call (outside CUDA
 graph recording and compilation), cached in ~/.triton/autotune/; the kernel is not specialized on the number of tokens, so a new
-resolution compiles nothing. WAN2GP_FP8_TRITON_AUTOTUNE=0 keeps the static configurations."""
+resolution compiles nothing. ZETHUS_FP8_TRITON_AUTOTUNE=0 keeps the static configurations."""
 import json
 import os
 import threading
@@ -26,8 +26,8 @@ import triton
 import triton.language as tl
 
 _CACHE_VERSION = 2
-_CACHE_PATH = Path(os.environ.get("WAN2GP_FP8_BLOCK_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "wan2gp_fp8_block_cache.json")).expanduser()
-_TUNING = os.environ.get("WAN2GP_FP8_TRITON_AUTOTUNE", "1") != "0"
+_CACHE_PATH = Path(os.environ.get("ZETHUS_FP8_BLOCK_TRITON_CACHE", Path.home() / ".triton" / "autotune" / "zethus_fp8_block_cache.json")).expanduser()
+_TUNING = os.environ.get("ZETHUS_FP8_TRITON_AUTOTUNE", "1") != "0"
 DECODE_NATIVE, DECODE_BITS_F32, DECODE_BITS_F16 = 0, 1, 2
 WS_BLOCK, WS_GROUP = 0, 3  # weight scale layouts (the values of wgpkernels.fp8)
 # (BLOCK_M, BLOCK_N, BLOCK_K, warps, stages); the first of each slot is its static configuration. Turing: 64 KiB of shared memory.
@@ -194,9 +194,9 @@ def _launch(a, sa, weight, scale, wmode, bias, out, config):
     capability = torch.cuda.get_device_capability(a.device)
     bits_io = out.dtype == torch.bfloat16 and capability < (8, 0)
     if a.dtype == torch.float16:
-        decode = DECODE_BITS_F16 if capability < (8, 9) or os.environ.get("WAN2GP_FP8_TRITON_DECODE", "") == "bits" else DECODE_NATIVE
+        decode = DECODE_BITS_F16 if capability < (8, 9) or os.environ.get("ZETHUS_FP8_TRITON_DECODE", "") == "bits" else DECODE_NATIVE
     else:
-        decode = DECODE_NATIVE if capability >= (8, 9) and os.environ.get("WAN2GP_FP8_TRITON_DECODE", "") != "bits" else DECODE_BITS_F32
+        decode = DECODE_NATIVE if capability >= (8, 9) and os.environ.get("ZETHUS_FP8_TRITON_DECODE", "") != "bits" else DECODE_BITS_F32
     w = weight if decode == DECODE_NATIVE else weight.view(torch.uint8)
     if bits_io:
         out = out.view(torch.uint16)

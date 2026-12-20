@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import importlib
 import inspect
 import os
@@ -1264,7 +1264,7 @@ def _patch_marlin_fp8_bias():
         from optimum.quanto.tensor.weights.marlin.fp8 import qbits as marlin_fp8
     except Exception:
         return
-    if getattr(marlin_fp8.MarlinF8QBytesLinearFunction, "_wan2gp_bias_patch", False):
+    if getattr(marlin_fp8.MarlinF8QBytesLinearFunction, "_zethus_bias_patch", False):
         return
 
     orig_forward = marlin_fp8.MarlinF8QBytesLinearFunction.forward
@@ -1283,8 +1283,8 @@ def _patch_marlin_fp8_bias():
         return out
 
     marlin_fp8.MarlinF8QBytesLinearFunction.forward = staticmethod(forward_with_bias)  # type: ignore
-    marlin_fp8.MarlinF8QBytesLinearFunction._wan2gp_bias_patch = True  # type: ignore
-    marlin_fp8.MarlinF8QBytesLinearFunction._wan2gp_bias_orig = orig_forward  # type: ignore
+    marlin_fp8.MarlinF8QBytesLinearFunction._zethus_bias_patch = True  # type: ignore
+    marlin_fp8.MarlinF8QBytesLinearFunction._zethus_bias_orig = orig_forward  # type: ignore
 
 
 _patch_marlin_fp8_bias()

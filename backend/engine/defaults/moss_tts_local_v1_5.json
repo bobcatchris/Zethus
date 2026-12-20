@@ -4,8 +4,8 @@
         "architecture": "moss_tts_local_v1_5",
         "description": "Multilingual speech and up to three cloned dialogue voices, generated turn by turn. Native 48 kHz stereo audio.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/MOSS_TTS_Local_v1_5_4B_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/MOSS_TTS_Local_v1_5_4B_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/MOSS_TTS_Local_v1_5_4B_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/MOSS_TTS_Local_v1_5_4B_int8_convrot.safetensors"
         ]
     },
     "prompt": "Hello! The morning light is coming through the window, and it is a wonderful time to begin something new.",

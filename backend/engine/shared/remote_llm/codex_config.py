@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -25,9 +25,9 @@ class CodexConfigUI:
 
 
 def create_codex_config_ui(gr, profile: dict[str, Any], *, visible: bool, lock_config: bool) -> CodexConfigUI:
-    with gr.Group(visible=visible, elem_classes=["wangp-transparent-group"]) as group:
-        gr.Markdown("**Codex setup** — On Windows, WanGP checks native CLIs on PATH and the Codex app's standalone CLI before npm installations and compatible Codex VS Code extension bundles. Set a full executable path below to choose a specific installation. [Install the Codex CLI](https://learn.chatgpt.com/docs/codex/cli) if none is available. If sign-in is needed, Deepy displays Codex's secure browser sign-in link in the chat.")
-        with gr.Row(elem_classes=["wangp-bottom-aligned-row"]):
+    with gr.Group(visible=visible, elem_classes=["zethus-transparent-group"]) as group:
+        gr.Markdown("**Codex setup** — On Windows, Zethus checks native CLIs on PATH and the Codex app's standalone CLI before npm installations and compatible Codex VS Code extension bundles. Set a full executable path below to choose a specific installation. [Install the Codex CLI](https://learn.chatgpt.com/docs/codex/cli) if none is available. If sign-in is needed, Deepy displays Codex's secure browser sign-in link in the chat.")
+        with gr.Row(elem_classes=["zethus-bottom-aligned-row"]):
             executable = gr.Textbox(value=profile["executable"], label="Codex executable")
             model = gr.Dropdown(choices=codex_model_choices(profile["model_catalog"], profile["model"]), value=profile["model"], allow_custom_value=True, label="Codex model")
             reasoning_effort = gr.Dropdown(choices=codex_reasoning_effort_choices(profile["model_catalog"], profile["model"], profile["reasoning_effort"]), value=profile["reasoning_effort"], allow_custom_value=True, label="Reasoning effort")

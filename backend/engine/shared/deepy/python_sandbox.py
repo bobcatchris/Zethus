@@ -1,12 +1,12 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Deepy's Python sandbox: a contained, restartable interpreter for the assistant's own code (toolbox wangp_python).
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Deepy's Python sandbox: a contained, restartable interpreter for the assistant's own code (toolbox zethus_python).
 
 The code runs in a worker process (python_worker.py) started with the interpreter in isolated mode inside the session's sandbox
-folder. Containment layers: the separate process (a crash or a hang never reaches WanGP; the host kills it on timeout, Stop,
+folder. Containment layers: the separate process (a crash or a hang never reaches Zethus; the host kills it on timeout, Stop,
 restart, idle and close); OS limits (Windows: a job object with no child process, a memory limit and kill-on-close, and a low
 integrity token so that the OS refuses writes outside the sandbox folder, which is labeled low; Linux: rlimits for memory, processes
 and file size, and death with the parent); and the worker's own guards on imports, file access and network. Files written under
-out/ after a run are published to WanGP's outputs and Gallery through the toolbox."""
+out/ after a run are published to Zethus's outputs and Gallery through the toolbox."""
 from __future__ import annotations
 
 import json
@@ -30,14 +30,14 @@ OUTPUT_CHARS = 5000  # printed output returned to the assistant: summaries, not 
 RESULT_CHARS = 2000
 MAX_FILES = 200
 PUBLISH_CAP = 8  # more media files than this under out/ in one run is a frame sequence, not deliverables
-MAX_TOOL_CALLS = 500  # WanGP tool calls one run may make through wangp.call
+MAX_TOOL_CALLS = 500  # Zethus tool calls one run may make through zethus.call
 STDOUT_TAIL_LINES = 20  # printed lines shown live in the transcript entry
 STOP_GRACE_S = 10.0  # after Stop, how long a script may take to reach a tool call, print or progress report (where it stops with its variables kept) before it is killed
 _COUNT_LINE = re.compile(r"\b(\d+)\s*(?:/|of)\s*(\d+)\b")
 MAX_LISTING = 10000
-TOOLS_FROM_SCRIPTS = {"wangp_generate", "wangp_postprocess", "wangp_toolbox", "wangp_list_gallery", "wangp_deepy_templates", "wangp_templates", "wangp_search_models", "wangp_models", "wangp_model", "wangp_validate", "wangp_io", "wangp_web_search", "wangp_plugins"}  # no sessions, external servers or Python itself
+TOOLS_FROM_SCRIPTS = {"zethus_generate", "zethus_postprocess", "zethus_toolbox", "zethus_list_gallery", "zethus_deepy_templates", "zethus_templates", "zethus_search_models", "zethus_models", "zethus_model", "zethus_validate", "zethus_io", "zethus_web_search", "zethus_plugins"}  # no sessions, external servers or Python itself
 IO_FROM_SCRIPTS = {"list", "info", "read_text", "search_text", "mkdir", "copy", "move", "zip"}  # file actions a script may loop over: nothing that deletes or overwrites
-# The web only through wangp_web_search (when the user enabled it): what Deepy could already do itself, with the same guards (no local network, size limits),
+# The web only through zethus_web_search (when the user enabled it): what Deepy could already do itself, with the same guards (no local network, size limits),
 # so a script downloads the address it just extracted instead of the model retyping it. Requests share the session's cookie jar, whose values no script or agent
 # can read; clearing it and LoRA installs stay direct calls. The sandbox has no raw network.
 WEB_FROM_SCRIPTS = {"search", "news", "images", "videos", "open", "download", "screenshot", "cookies", "lora_search"}
@@ -48,37 +48,37 @@ _AUDIO = {".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus"}
 _MESH = {".glb", ".gltf", ".obj", ".ply", ".stl"}
 
 HELPERS = {
-    "wangp.path(ref)": "local path of a Gallery media id or an authorized @alias/... file, readable afterwards (nothing is copied)",
-    "wangp.font(size, family='sans', bold=False, italic=False)": "the way to get a TrueType font here (families sans, serif, mono, condensed, display): font file names and paths vary per machine, so never guess them or fall back to ImageFont.load_default",
-    "wangp.svg(markup, width=None, height=None, background=None)": "RGBA PIL image of self-contained SVG markup (resvg)",
-    "wangp.text_mesh(text, height=None, width=None, depth=0.1, family='sans', bold=False)": "extruded 3D text as (vertices, faces, normals) arrays, '\\n' for several lines, centred and facing +Z, fitted inside height and/or width: labels and titles of 3D models (never triangulate glyph outlines by hand)",
-    "wangp.extrude(shape, height=None, width=None, depth=0.1, threshold=128)": "any flat shape as a 3D mesh, same arrays: a PIL image, an image path or Gallery id, or a boolean mask; bright (or opaque) pixels become solid. Logos, icons, silhouettes, stencils (a dark logo on white: invert it first)",
-    "wangp.extrude_parts(image, colors=2, height=None, width=None, depth=0.1)": "a coloured flat design (logo, flag, icon) as one extruded part per colour: [(vertices, faces, normals, rgb), ...] aligned to fit together; gradients fall to their nearest colour, the background (transparent, or the corners' colour) is left out",
-    "wangp.publish_video(frames, fps=24, name='clip', audio=None)": "the way to make a clip: encodes PIL images / arrays of one size, PNG paths or a glob such as 'tmp/frames/*.png' into a Gallery H.264 MP4 (audio=<video or audio id> gives it that soundtrack, e.g. the source video's sound when its frames were redrawn; otherwise silent: add sound with remux_media). Frames never go under out/ (each file there would be published as a deliverable): for clips longer than about 10 s save frames as PNG under tmp/ while rendering and pass the glob. cv2.VideoWriter is not a substitute (no H.264 here)",
-    "wangp.out / wangp.root": "'out' and '.': the sandbox folder is the working directory, so address its content with relative paths (never with @documents paths, which belong to wangp_io)",
-    "wangp.call(tool, **arguments)": "runs one of WanGP's tools as Deepy would and returns its result dict: wangp_toolbox (action=, arguments=), wangp_generate (settings=), wangp_postprocess, the templates, model search and Gallery listing tools. Shortcuts: wangp.inspect(media, question), wangp.toolbox(action, **arguments), wangp.generate(settings). Relative sandbox paths in arguments are accepted; results are not truncated; time spent inside these tools does not count toward timeout_s, so one run can loop over hundreds of files",
-    "wangp.listdir(ref, pattern='*', recursive=False)": "every file and subfolder of an authorized folder in one call (no paging), as dicts: path (@alias path: open() and tool arguments accept it), file (local path for any library, cv2 included), name, type ('file' or 'dir'), kind (image, video, audio, 3d, other, folder), bytes, modified (epoch seconds), date ('YYYY-MM-DD HH:MM')",
-    "wangp.download(url, **arguments) / wangp.web(action, **arguments)": "the web from a script, when web search is enabled: download(url) saves a page, image, video or file under @documents/web and returns its path (copy the address from a variable, never retype it); web('search' | 'news' | 'images' | 'videos' | 'open' | 'screenshot' | 'cookies' | 'lora_search', ...) returns that action's result (requests share the session's cookies; screenshot(url=...) returns a PNG path). Raw network modules (urllib, requests, sockets) are not available",
-    "wangp.io(action, {arguments} or **arguments)": "wangp_io file actions from a script: list, info, read_text, search_text, mkdir, copy, move, zip (no delete); a loop of moves or copies is one run instead of one tool call per file",
-    "wangp.plugins(plugin=None) / wangp.plugin(plugin, action, **arguments)": "the toolboxes of enabled plugins (wangp_plugins): plugins() lists them, plugins('media_flow') lists one plugin's actions with their calls, plugin('media_flow', 'templates', media='video') runs an action and waits for its result (a long one keeps the run going; its time does not count toward timeout_s)",
-    "wangp.progress(done, total=None, text='')": "shows the user a progress bar with the time left while a loop runs: call wangp.progress(i, len(items), name) as each item starts (the bar then shows from the first item, with the item running) and wangp.progress(len(items), len(items)) after the loop. print() lines also appear live, so a short line per item ('12/80 beach.mp4: yes') keeps the user informed; no progress files are needed",
+    "zethus.path(ref)": "local path of a Gallery media id or an authorized @alias/... file, readable afterwards (nothing is copied)",
+    "zethus.font(size, family='sans', bold=False, italic=False)": "the way to get a TrueType font here (families sans, serif, mono, condensed, display): font file names and paths vary per machine, so never guess them or fall back to ImageFont.load_default",
+    "zethus.svg(markup, width=None, height=None, background=None)": "RGBA PIL image of self-contained SVG markup (resvg)",
+    "zethus.text_mesh(text, height=None, width=None, depth=0.1, family='sans', bold=False)": "extruded 3D text as (vertices, faces, normals) arrays, '\\n' for several lines, centred and facing +Z, fitted inside height and/or width: labels and titles of 3D models (never triangulate glyph outlines by hand)",
+    "zethus.extrude(shape, height=None, width=None, depth=0.1, threshold=128)": "any flat shape as a 3D mesh, same arrays: a PIL image, an image path or Gallery id, or a boolean mask; bright (or opaque) pixels become solid. Logos, icons, silhouettes, stencils (a dark logo on white: invert it first)",
+    "zethus.extrude_parts(image, colors=2, height=None, width=None, depth=0.1)": "a coloured flat design (logo, flag, icon) as one extruded part per colour: [(vertices, faces, normals, rgb), ...] aligned to fit together; gradients fall to their nearest colour, the background (transparent, or the corners' colour) is left out",
+    "zethus.publish_video(frames, fps=24, name='clip', audio=None)": "the way to make a clip: encodes PIL images / arrays of one size, PNG paths or a glob such as 'tmp/frames/*.png' into a Gallery H.264 MP4 (audio=<video or audio id> gives it that soundtrack, e.g. the source video's sound when its frames were redrawn; otherwise silent: add sound with remux_media). Frames never go under out/ (each file there would be published as a deliverable): for clips longer than about 10 s save frames as PNG under tmp/ while rendering and pass the glob. cv2.VideoWriter is not a substitute (no H.264 here)",
+    "zethus.out / zethus.root": "'out' and '.': the sandbox folder is the working directory, so address its content with relative paths (never with @documents paths, which belong to zethus_io)",
+    "zethus.call(tool, **arguments)": "runs one of Zethus's tools as Deepy would and returns its result dict: zethus_toolbox (action=, arguments=), zethus_generate (settings=), zethus_postprocess, the templates, model search and Gallery listing tools. Shortcuts: zethus.inspect(media, question), zethus.toolbox(action, **arguments), zethus.generate(settings). Relative sandbox paths in arguments are accepted; results are not truncated; time spent inside these tools does not count toward timeout_s, so one run can loop over hundreds of files",
+    "zethus.listdir(ref, pattern='*', recursive=False)": "every file and subfolder of an authorized folder in one call (no paging), as dicts: path (@alias path: open() and tool arguments accept it), file (local path for any library, cv2 included), name, type ('file' or 'dir'), kind (image, video, audio, 3d, other, folder), bytes, modified (epoch seconds), date ('YYYY-MM-DD HH:MM')",
+    "zethus.download(url, **arguments) / zethus.web(action, **arguments)": "the web from a script, when web search is enabled: download(url) saves a page, image, video or file under @documents/web and returns its path (copy the address from a variable, never retype it); web('search' | 'news' | 'images' | 'videos' | 'open' | 'screenshot' | 'cookies' | 'lora_search', ...) returns that action's result (requests share the session's cookies; screenshot(url=...) returns a PNG path). Raw network modules (urllib, requests, sockets) are not available",
+    "zethus.io(action, {arguments} or **arguments)": "zethus_io file actions from a script: list, info, read_text, search_text, mkdir, copy, move, zip (no delete); a loop of moves or copies is one run instead of one tool call per file",
+    "zethus.plugins(plugin=None) / zethus.plugin(plugin, action, **arguments)": "the toolboxes of enabled plugins (zethus_plugins): plugins() lists them, plugins('media_flow') lists one plugin's actions with their calls, plugin('media_flow', 'templates', media='video') runs an action and waits for its result (a long one keeps the run going; its time does not count toward timeout_s)",
+    "zethus.progress(done, total=None, text='')": "shows the user a progress bar with the time left while a loop runs: call zethus.progress(i, len(items), name) as each item starts (the bar then shows from the first item, with the item running) and zethus.progress(len(items), len(items)) after the loop. print() lines also appear live, so a short line per item ('12/80 beach.mp4: yes') keeps the user informed; no progress files are needed",
 }
 RULES = [
-    "Save finished deliverables under out/ (PNG/JPG/WEBP images, WAV/FLAC/MP3 audio, OBJ/PLY/STL/GLTF/GLB meshes; clips through wangp.publish_video): after the run each one is published to the Gallery and returned in outputs with a media_id (at most 8 per run; more means frames, which are not published). A mesh is converted to GLB, given a rendered preview and placed in the 3D gallery, where render_3d_views and inspect_media work on it; write OBJ from numpy (v x y z and f a b c lines, 1-based) for procedural props, terrains and extrusions. Other files under out/ (SRT, JSON, CSV, SVG, TXT) are returned in files with their @documents path for other tools. Everything else under the sandbox (tmp/, work files, frame sequences, comparison or debug images) is scratch and stays private: published files cannot be deleted afterwards.",
-    "Write files only with relative paths inside the sandbox ('scratch/face.png', 'out/poster.png', 'tmp/frames'): other folders (/tmp, C:\\...) are refused, and C libraries such as OpenCV fail silently there (cv2.imwrite returns False), so check their result. Other tools (inspect_media, the toolbox) reach a sandbox file as @documents/sandbox/<relative path>; wangp.inspect and wangp.toolbox accept the relative path directly.",
-    "The sandbox folder is the working directory: use relative paths ('out/poster.png', 'tmp/frames'). Read Gallery media or @documents files through wangp.path(ref) (images: PIL.Image.open(wangp.path('image_3'))). Other paths are refused, and nothing outside the sandbox can be written.",
-    "No GPU, raw network, processes or ffmpeg: compute, draw and compose here; generate media with WanGP's models; cut, mix, merge and inspect with the toolbox; reach the web through wangp.download / wangp.web when web search is enabled.",
+    "Save finished deliverables under out/ (PNG/JPG/WEBP images, WAV/FLAC/MP3 audio, OBJ/PLY/STL/GLTF/GLB meshes; clips through zethus.publish_video): after the run each one is published to the Gallery and returned in outputs with a media_id (at most 8 per run; more means frames, which are not published). A mesh is converted to GLB, given a rendered preview and placed in the 3D gallery, where render_3d_views and inspect_media work on it; write OBJ from numpy (v x y z and f a b c lines, 1-based) for procedural props, terrains and extrusions. Other files under out/ (SRT, JSON, CSV, SVG, TXT) are returned in files with their @documents path for other tools. Everything else under the sandbox (tmp/, work files, frame sequences, comparison or debug images) is scratch and stays private: published files cannot be deleted afterwards.",
+    "Write files only with relative paths inside the sandbox ('scratch/face.png', 'out/poster.png', 'tmp/frames'): other folders (/tmp, C:\\...) are refused, and C libraries such as OpenCV fail silently there (cv2.imwrite returns False), so check their result. Other tools (inspect_media, the toolbox) reach a sandbox file as @documents/sandbox/<relative path>; zethus.inspect and zethus.toolbox accept the relative path directly.",
+    "The sandbox folder is the working directory: use relative paths ('out/poster.png', 'tmp/frames'). Read Gallery media or @documents files through zethus.path(ref) (images: PIL.Image.open(zethus.path('image_3'))). Other paths are refused, and nothing outside the sandbox can be written.",
+    "No GPU, raw network, processes or ffmpeg: compute, draw and compose here; generate media with Zethus's models; cut, mix, merge and inspect with the toolbox; reach the web through zethus.download / zethus.web when web search is enabled.",
     "Keep one run to one step (a trailing expression is returned as result, print() as stdout); state persists between runs, so build up gradually; restart after a broken state.",
-    f"Loops over many files belong in Python with wangp.call: list a folder with wangp.listdir, call wangp.inspect / wangp.toolbox / wangp.generate per item, report each item with wangp.progress(i, len(items), name) as it starts, collect the results in a list and print only the summary or the matches you need (each call is a real tool call with its full cost, at most {MAX_TOOL_CALLS} per run; time inside the tools does not count toward timeout_s, so no checkpoint files or split runs are needed for long loops; the run result reports the calls made; if the user presses Stop the script stops at its next tool call, print or wangp.progress and keeps its variables, so keep results in a list or dict as you go and read them in the next run). Tools that write files, browse the web, manage sessions or run Python are not callable from scripts.",
+    f"Loops over many files belong in Python with zethus.call: list a folder with zethus.listdir, call zethus.inspect / zethus.toolbox / zethus.generate per item, report each item with zethus.progress(i, len(items), name) as it starts, collect the results in a list and print only the summary or the matches you need (each call is a real tool call with its full cost, at most {MAX_TOOL_CALLS} per run; time inside the tools does not count toward timeout_s, so no checkpoint files or split runs are needed for long loops; the run result reports the calls made; if the user presses Stop the script stops at its next tool call, print or zethus.progress and keeps its variables, so keep results in a list or dict as you go and read them in the next run). Tools that write files, browse the web, manage sessions or run Python are not callable from scripts.",
 ]
 ACTIONS = {
     "run": {
         "description": "Run Python in the persistent sandbox interpreter: a trailing expression's value comes back as result, print() output as stdout, files saved under out/ are published to the Gallery.",
         "parameters": {"type": "object", "properties": {
             "code": {"type": "string", "minLength": 1, "description": "Python source. Start with a `# title` comment naming what the code makes: it becomes the description of published media."},
-            "timeout_s": {"type": "number", "minimum": 1, "default": DEFAULT_TIMEOUT_S, "description": f"Seconds of the script's own computing before it is killed (larger values are capped at {MAX_TIMEOUT_S}; time inside WanGP's tools does not count)."},
+            "timeout_s": {"type": "number", "minimum": 1, "default": DEFAULT_TIMEOUT_S, "description": f"Seconds of the script's own computing before it is killed (larger values are capped at {MAX_TIMEOUT_S}; time inside Zethus's tools does not count)."},
         }, "required": ["code"], "additionalProperties": False},
-        "example": {"action": "run", "arguments": {"code": "# Poster title\nfrom PIL import Image, ImageDraw\nimg = Image.open(wangp.path('image_1')).convert('RGB')\nd = ImageDraw.Draw(img)\nd.text((60, 40), 'BLUE HOUR', font=wangp.font(96, 'display'), fill='white')\nimg.save('out/poster.png')\nimg.size"}},
+        "example": {"action": "run", "arguments": {"code": "# Poster title\nfrom PIL import Image, ImageDraw\nimg = Image.open(zethus.path('image_1')).convert('RGB')\nd = ImageDraw.Draw(img)\nd.text((60, 40), 'BLUE HOUR', font=zethus.font(96, 'display'), fill='white')\nimg.save('out/poster.png')\nimg.size"}},
     },
     "restart": {"description": "Restart the interpreter: in-memory variables are discarded, files in the sandbox are kept.", "parameters": {"type": "object", "properties": {}, "required": [], "additionalProperties": False}},
     "files": {
@@ -289,7 +289,7 @@ class PythonSandbox:
         (self.root / "scratch").mkdir(exist_ok=True)  # the work folder the rules name in their examples
         self._low_integrity = sys.platform == "win32" and _label_low_integrity(self.root)
         self._resolve_path, self._publish_media, self._publish_frames, self._virtualize = resolve_path, publish_media, publish_frames, virtualize
-        self.call_tool, self._list_dir = call_tool, list_dir  # call_tool(name, arguments) runs a WanGP tool for a script (Prime installs its own); list_dir(ref) resolves an authorized folder
+        self.call_tool, self._list_dir = call_tool, list_dir  # call_tool(name, arguments) runs a Zethus tool for a script (Prime installs its own); list_dir(ref) resolves an authorized folder
         self.progress: Callable[[str, dict], None] = lambda status_text, summary: None  # live status of a running script: a short status line and a summary dict for the transcript entry
         self._tool_calls: dict[str, int] = {}
         self._tool_errors = 0
@@ -375,7 +375,7 @@ class PythonSandbox:
                 self._request_stop()  # the script stops at its next tool call, print or progress report, keeping its variables
             if stop_at is not None and time.monotonic() - stop_at >= STOP_GRACE_S:
                 self._kill("interrupted")
-                return {"status": "interrupted", "error": f"The user pressed Stop and the script reached no tool call, print or progress report within {STOP_GRACE_S:g} s, so it was killed (this is not an error of the script or of the tools). Its variables are lost; files it wrote are kept. Loops that print a line or call wangp.progress per item keep their results when stopped."}
+                return {"status": "interrupted", "error": f"The user pressed Stop and the script reached no tool call, print or progress report within {STOP_GRACE_S:g} s, so it was killed (this is not an error of the script or of the tools). Its variables are lost; files it wrote are kept. Loops that print a line or call zethus.progress per item keep their results when stopped."}
             try:
                 line = worker.lines.get(timeout=0.25)
             except queue.Empty:
@@ -398,7 +398,7 @@ class PythonSandbox:
             if "rpc" in message:
                 started = time.monotonic()
                 reply = {"stop": True} if stop_at is not None else self._serve_rpc(message["rpc"])  # after Stop no new tool runs; a call already running delivers its result
-                deadline += time.monotonic() - started  # time spent in WanGP (a generation, an inspection) is not the script's time
+                deadline += time.monotonic() - started  # time spent in Zethus (a generation, an inspection) is not the script's time
                 worker.stdin.write(json.dumps(reply, ensure_ascii=False, default=str).encode("utf-8") + b"\n")
                 worker.stdin.flush()
                 continue
@@ -428,7 +428,7 @@ class PythonSandbox:
                             self._list_dir(reference)
                         except Exception:
                             raise FileNotFoundError(f"No such file: {reference}") from None
-                        raise IsADirectoryError(f"{reference} is a folder: wangp.path is for files. List it with wangp.listdir({reference!r}); the sandbox's own files are relative paths here (scratch/a.png) and @documents/sandbox/scratch/a.png for other tools.") from None
+                        raise IsADirectoryError(f"{reference} is a folder: zethus.path is for files. List it with zethus.listdir({reference!r}); the sandbox's own files are relative paths here (scratch/a.png) and @documents/sandbox/scratch/a.png for other tools.") from None
                     raise
             if request.get("op") == "video":
                 frames = [str(Path(frame).resolve()) for frame in request.get("frames", [])]
@@ -440,7 +440,7 @@ class PythonSandbox:
                     raise FileNotFoundError(f"publish_video frame not found: {missing[0]}")
                 item = self._publish_frames(frames, float(request.get("fps", 24)), str(request.get("name", "clip")), self._description)
                 if item is None:
-                    raise RuntimeError("WanGP could not publish the clip.")
+                    raise RuntimeError("Zethus could not publish the clip.")
                 self._published.append(item)
                 return {"value": item}
             if request.get("op") == "tool":
@@ -543,14 +543,14 @@ class PythonSandbox:
 
     def _tool_call(self, tool: str, arguments: dict) -> dict:
         if self.call_tool is None:
-            raise RuntimeError("WanGP's tools are not reachable from this sandbox.")
+            raise RuntimeError("Zethus's tools are not reachable from this sandbox.")
         if tool not in TOOLS_FROM_SCRIPTS:
             raise PermissionError(f"{tool or 'this tool'} cannot be called from a script. Callable: {', '.join(sorted(TOOLS_FROM_SCRIPTS))}; sessions, external servers and Python itself are not.")
-        if tool == "wangp_io" and arguments.get("action") not in IO_FROM_SCRIPTS:
-            raise PermissionError(f"wangp_io {arguments.get('action')!r} cannot be called from a script: scripts may {', '.join(sorted(IO_FROM_SCRIPTS))}. Deleting or overwriting files is a direct wangp_io call.")
-        if tool == "wangp_web_search" and (arguments.get("action") not in WEB_FROM_SCRIPTS or arguments.get("action") == "cookies" and (arguments.get("arguments") or {}).get("clear")):
-            raise PermissionError(f"wangp_web_search {arguments.get('action')!r} cannot be called from a script: scripts may {', '.join(sorted(WEB_FROM_SCRIPTS))} (cookies without clear). Clearing cookies and installing LoRAs are direct wangp_web_search calls.")
-        if tool == "wangp_plugins":
+        if tool == "zethus_io" and arguments.get("action") not in IO_FROM_SCRIPTS:
+            raise PermissionError(f"zethus_io {arguments.get('action')!r} cannot be called from a script: scripts may {', '.join(sorted(IO_FROM_SCRIPTS))}. Deleting or overwriting files is a direct zethus_io call.")
+        if tool == "zethus_web_search" and (arguments.get("action") not in WEB_FROM_SCRIPTS or arguments.get("action") == "cookies" and (arguments.get("arguments") or {}).get("clear")):
+            raise PermissionError(f"zethus_web_search {arguments.get('action')!r} cannot be called from a script: scripts may {', '.join(sorted(WEB_FROM_SCRIPTS))} (cookies without clear). Clearing cookies and installing LoRAs are direct zethus_web_search calls.")
+        if tool == "zethus_plugins":
             from shared.mcp.plugin_toolbox import script_problem
 
             if problem := script_problem(arguments):
@@ -559,7 +559,7 @@ class PythonSandbox:
             raise RuntimeError(f"This run already made {MAX_TOOL_CALLS} tool calls, the limit per run: continue in another run.")
         arguments = self._localize(dict(arguments))
         self._tool_calls[tool] = self._tool_calls.get(tool, 0) + 1
-        label = arguments.get("action") if tool == "wangp_toolbox" and isinstance(arguments.get("action"), str) else f"{arguments.get('plugin')}.{arguments.get('action')}" if tool == "wangp_plugins" and arguments.get("action") else tool.removeprefix("wangp_")
+        label = arguments.get("action") if tool == "zethus_toolbox" and isinstance(arguments.get("action"), str) else f"{arguments.get('plugin')}.{arguments.get('action')}" if tool == "zethus_plugins" and arguments.get("action") else tool.removeprefix("zethus_")
         item = self._item_of(tool, arguments)
         self._live.update(current=f"{label}: {item}" if item else str(label), step="")
         self._report(force=sum(self._tool_calls.values()) == 1)
@@ -639,7 +639,7 @@ class PythonSandbox:
                 self._facts = {"python": sys.version.split()[0], "libraries": {name: metadata.version(package) for name, package in (("numpy", "numpy"), ("PIL", "pillow"), ("scipy", "scipy"), ("matplotlib", "matplotlib"), ("pandas", "pandas"), ("cv2", "opencv-python"), ("skimage", "scikit-image"), ("sympy", "sympy"), ("soundfile", "soundfile"), ("pypdf", "pypdf")) if _installed(package)}}
             except Exception:
                 self._facts = {"python": sys.version.split()[0], "libraries": {}}
-        isolation = ["separate process killed on timeout, Stop, restart and idle", f"memory limit {self._memory_bytes >> 20} MB, no child processes", "imports limited to " + python_worker.LIBRARY_SUMMARY, "files: read/write inside the sandbox folder, read-only Gallery media and @documents through wangp.path, no network"]
+        isolation = ["separate process killed on timeout, Stop, restart and idle", f"memory limit {self._memory_bytes >> 20} MB, no child processes", "imports limited to " + python_worker.LIBRARY_SUMMARY, "files: read/write inside the sandbox folder, read-only Gallery media and @documents through zethus.path, no network"]
         if self._low_integrity:
             isolation.insert(2, "low integrity process: the OS refuses writes outside the sandbox folder")
         facts = {**self._facts, "folders": {"root": self._virtualize(str(self.root)), "out": self._virtualize(str(self.root / "out"))}, "limits": {"timeout_s_default": DEFAULT_TIMEOUT_S, "timeout_s_max": MAX_TIMEOUT_S, "memory_mb": self._memory_bytes >> 20, "output_chars": OUTPUT_CHARS, "tool_calls_per_run": MAX_TOOL_CALLS}, "isolation": isolation, "helpers": HELPERS, "rules": RULES}
@@ -652,7 +652,7 @@ class PythonSandbox:
             requested = float(arguments.get("timeout_s") or DEFAULT_TIMEOUT_S)
             result = self.run(str(arguments["code"]), requested)
             if requested > MAX_TIMEOUT_S:
-                result["info"] = f"timeout_s was capped at {MAX_TIMEOUT_S} s (time inside WanGP's tools does not count toward it)."
+                result["info"] = f"timeout_s was capped at {MAX_TIMEOUT_S} s (time inside Zethus's tools does not count toward it)."
             return result
         if action == "restart":
             return self.restart()
@@ -693,7 +693,7 @@ class PythonSandbox:
             files = []
             deliverables = [path for path in changed if Path(path).relative_to(self.root).parts[:1] == ("out",) and _media_kind(path)]
             if len(deliverables) > PUBLISH_CAP:
-                result["hint"] = f"{len(deliverables)} media files were written under out/ in one run, which looks like a frame sequence: none was published. out/ is for finished deliverables; frames belong under tmp/ and become one clip through wangp.publish_video('tmp/frames/*.png', fps)."
+                result["hint"] = f"{len(deliverables)} media files were written under out/ in one run, which looks like a frame sequence: none was published. out/ is for finished deliverables; frames belong under tmp/ and become one clip through zethus.publish_video('tmp/frames/*.png', fps)."
                 deliverables = []
             unpublished = []
             for path in changed:
@@ -711,7 +711,7 @@ class PythonSandbox:
                 result["outputs"] = outputs
                 result["output_files"] = [item["path"] for item in outputs if item.get("path")]
                 if any(item.get("media_type") == "3d" for item in outputs):
-                    result["next"] = "The mesh is a 3D gallery asset: wangp_toolbox render_3d_views on its media_id gives shaded views, depth and normal maps (no need to rasterize it yourself), inspect_media describes it."
+                    result["next"] = "The mesh is a 3D gallery asset: zethus_toolbox render_3d_views on its media_id gives shaded views, depth and normal maps (no need to rasterize it yourself), inspect_media describes it."
             if files:
                 result["files"] = files[:MAX_FILES]
             if unpublished:

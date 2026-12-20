@@ -95,7 +95,7 @@ Result<PddHead> make_pdd_head(std::span<const float> stacked_weight, std::span<c
     const float* src = stacked_weight.data() + static_cast<std::size_t>(n) * per_head;
     float* dst = head.delta_weight.data() + static_cast<std::size_t>(n - 1) * per_head;
     // relative_heads: the stack already holds deltas against head 0 (ComfyUI exports add them to the base at
-    // inference); otherwise the stack holds absolute heads (WanGP) and the delta is head n minus head 0.
+    // inference); otherwise the stack holds absolute heads (Zethus) and the delta is head n minus head 0.
     for (std::size_t i = 0; i < per_head; ++i) dst[i] = relative_heads ? src[i] : src[i] - head.base_weight[i];
     const float* bsrc = stacked_bias.data() + static_cast<std::size_t>(n) * out_features;
     float* bdst = head.delta_bias.data() + static_cast<std::size_t>(n - 1) * out_features;

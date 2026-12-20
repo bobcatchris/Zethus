@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Transparent video companions from a sequence of uint8 BGRA frames."""
 from io import BytesIO
 from pathlib import Path
@@ -25,7 +25,7 @@ def write_zip_file(zip_path, frames, interrupt_check=None):
 
 
 def rgba_video_side_files(frames, fps, output_format="png_zip", interrupt_check=None):
-    """Return companion bytes, or None on cancellation; final names belong to WanGP."""
+    """Return companion bytes, or None on cancellation; final names belong to Zethus."""
     if interrupt_check is not None and interrupt_check():
         return None
     if output_format == "png_zip":
@@ -40,7 +40,7 @@ def rgba_video_side_files(frames, fps, output_format="png_zip", interrupt_check=
     if ffmpeg is None:
         raise RuntimeError("FFmpeg is required for ProRes 4444 output")
     height, width = frames[0].shape[:2]
-    with tempfile.TemporaryDirectory(prefix="wangp_rgba_") as directory, tempfile.TemporaryFile() as errors:
+    with tempfile.TemporaryDirectory(prefix="zethus_rgba_") as directory, tempfile.TemporaryFile() as errors:
         output = Path(directory) / "rgba.mov"
         command = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-video_size", f"{width}x{height}", "-framerate", f"{float(fps):.12g}", "-i", "pipe:0", "-an", *get_video_encode_args("prores_4444", "mov"), str(output)]
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)

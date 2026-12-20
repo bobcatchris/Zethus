@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """silu(group_norm(x)) of 16-bit NCHW activations, the GroupNorm + SiLU before each convolution of image VAEs, as PyTorch computes it under
 autocast (GroupNorm and SiLU in FP32, one rounding to the output dtype), without its FP32 temporaries: PyTorch writes an FP32 copy of x, the
 FP32 normalization and the FP32 sigmoid (two full-size FP32 tensors per chunk of groups, about 44 bytes moved per element), where these
@@ -42,7 +42,7 @@ _TUNE_MIN_BYTES = 32 << 20  # smaller activations use the default configuration 
 _TUNE_MAX_BYTES = 256 << 20  # the scratch output of a tuning is at most this (a channel slice of larger activations)
 
 if triton is not None:
-    _TUNER = LaunchTuner("wan2gp_group_norm_silu", 1, "VAE")
+    _TUNER = LaunchTuner("zethus_group_norm_silu", 1, "VAE")
 
     @triton.jit
     def _load(X, index, mask, BITS: tl.constexpr):

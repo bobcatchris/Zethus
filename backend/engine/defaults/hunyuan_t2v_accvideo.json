@@ -4,7 +4,7 @@
     "architecture": "hunyuan",
     "description": " AccVideo is a novel efficient distillation method to accelerate video diffusion models with synthetic datset. Our method is 8.5x faster than HunyuanVideo.",
     "URLs": [
-      "https://huggingface.co/DeepBeepMeep/HunyuanVideo/resolve/main/accvideo_hunyuan_video_720_quanto_int8.safetensors"
+      "https://huggingface.co/the mmgp author/HunyuanVideo/resolve/main/accvideo_hunyuan_video_720_quanto_int8.safetensors"
     ],
     "preload_URLs": [
     ],

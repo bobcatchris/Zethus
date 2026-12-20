@@ -4,7 +4,7 @@
         "architecture": "stable_audio3_medium",
         "description": "Higher-capacity general audio model for longer music, cinematic beds, evolving textures, and detailed sound design up to 380 seconds. Stronger than the Small variants for fidelity, long-range structure, and mixed music/SFX prompts. This Medimum version requires Flash Attention 2 to work.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/stable_audio3_medium_bf16.safetensors"
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/stable_audio3_medium_bf16.safetensors"
         ],
         "stable_audio3_model_id": "medium"
     },

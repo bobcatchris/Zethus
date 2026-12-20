@@ -1,5 +1,5 @@
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
-# Modifications Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import logging
 import os
 from mmgp import offload
@@ -1493,11 +1493,11 @@ class WanVAE:
                 _direct = _total >= 20 * 2**30 and _free >= 5 * 2**30
             except Exception:
                 _direct = False
-        if os.environ.get("WANGP_PHASE_TIMING", "") == "1":
-            print(f"[WANGP-NOTE] vae encode fast={_use_fast(torch.empty(0, dtype=self.dtype, device=videos[0].device))} direct={_direct} tiles={tiles} shape={tuple(videos[0].shape)} tile_size={tile_size}", flush=True)
+        if os.environ.get("ZETHUS_PHASE_TIMING", "") == "1":
+            print(f"[ZETHUS-NOTE] vae encode fast={_use_fast(torch.empty(0, dtype=self.dtype, device=videos[0].device))} direct={_direct} tiles={tiles} shape={tuple(videos[0].shape)} tile_size={tile_size}", flush=True)
         with vae_encoding_progress(tiles, self.model.encoder, cleanup=self.model.clear_cache, enabled=any(video.shape[1] > 1 for video in videos)):
             scale = [u.to(device = self.device) for u in self.scale]
-            # uint8 control videos (model_def "uint8_guides") get WanGP's float values, converted by chunks of frames
+            # uint8 control videos (model_def "uint8_guides") get Zethus's float values, converted by chunks of frames
             if tile_size > 0 and not _direct:
                 return [ self.model.spatial_tiled_encode(guide_to_dtype(u, self.dtype).unsqueeze(0), scale, tile_size, any_end_frame=any_end_frame).float().squeeze(0) for u in videos ]
             else:

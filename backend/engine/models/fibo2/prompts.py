@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 _COMMON = """Preserve the user's intent, language, exact supplied display strings, and explicit exclusions.
 When a design needs writing and the wording is open, author complete suitable titles, labels and body copy.
 Quote every intended visible string exactly; never leave placeholder copy or unspecified text areas.

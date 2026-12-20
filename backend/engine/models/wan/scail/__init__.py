@@ -84,7 +84,7 @@ def _tensor_mask_to_pil(mask: torch.Tensor) -> Image.Image:
 
 class ScailPoseProcessor:
     """
-    WanGP wrapper around the official SCAIL-Pose preprocessing pipeline:
+    Zethus wrapper around the official SCAIL-Pose preprocessing pipeline:
     - DWpose (YOLOX+RTMPose) for 2D keypoints + bbox.
     - NLFPose for 3D pose.
     - Taichi cylinder renderer + 2D overlay.

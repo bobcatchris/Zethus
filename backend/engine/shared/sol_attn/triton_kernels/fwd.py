@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Adapted from NVlabs/Sana Sol-Attn commit 46031940ba8af5d18054217e571149579424c0b1.
-# Modified for WanGP.
+# Modified for Zethus.
 """Architecture-aware Triton Sol-Attn forward implementation."""
 
 import torch

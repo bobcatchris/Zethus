@@ -1,6 +1,6 @@
 {
     "activated_loras": [
-        "https://huggingface.co/DeepBeepMeep/MiniMax-H3/resolve/main/loras/minimax_h3_joyfox_fl2va_4step_lora.safetensors"
+        "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/loras/minimax_h3_joyfox_fl2va_4step_lora.safetensors"
     ],
     "loras_multipliers": "1.0",
     "num_inference_steps": 4,

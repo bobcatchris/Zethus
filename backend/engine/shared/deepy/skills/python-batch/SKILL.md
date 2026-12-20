@@ -1,24 +1,24 @@
 ---
 name: python-batch
-description: "Use for loops over many files or generations in wangp_python: classify or caption a folder of pictures, transcribe clips, make a variation of each image, generate a series and pick the best, find a person across videos, reorganize files, with progress and safe stopping."
+description: "Use for loops over many files or generations in zethus_python: classify or caption a folder of pictures, transcribe clips, make a variation of each image, generate a series and pick the best, find a person across videos, reorganize files, with progress and safe stopping."
 ---
 
-# Batches with WanGP's tools
+# Batches with Zethus's tools
 
 A loop belongs in one script: the results stay in Python, the user sees progress, and only the summary reaches the conversation.
 
 ```python
 # Photos with people in them, as a contact sheet
 from PIL import Image, ImageOps, ImageDraw
-entries = [e for e in wangp.listdir("@documents/photos", recursive=True) if e["kind"] == "image"]
+entries = [e for e in zethus.listdir("@documents/photos", recursive=True) if e["kind"] == "image"]
 hits = {}
 for i, e in enumerate(entries):
-    wangp.progress(i, len(entries), e["name"])  # as the item starts: the bar shows from the first item
-    r = wangp.inspect(e["path"], "Is at least one person clearly visible? Answer yes or no first.")
+    zethus.progress(i, len(entries), e["name"])  # as the item starts: the bar shows from the first item
+    r = zethus.inspect(e["path"], "Is at least one person clearly visible? Answer yes or no first.")
     if r.get("answer", "").lower().startswith("yes"):
         hits[e["path"]] = r["answer"]
     print(f"{i + 1}/{len(entries)} {e['name']}: {r.get('answer', r.get('error', ''))[:50]}")
-wangp.progress(len(entries), len(entries))
+zethus.progress(len(entries), len(entries))
 print(f"{len(hits)} of {len(entries)} photos show people")
 ```
 
@@ -33,17 +33,17 @@ print(f"{len(hits)} of {len(entries)} photos show people")
 # Three seeds of one prompt, the visual model picks the best
 results = []
 for seed in (11, 22, 33):
-    wangp.progress(len(results), 3, f"seed {seed}")
-    job = wangp.generate({"template": "gen_image/Z Image Turbo", "prompt": "a red bicycle against a cafe wall, morning sun", "seed": seed})
+    zethus.progress(len(results), 3, f"seed {seed}")
+    job = zethus.generate({"template": "gen_image/Z Image Turbo", "prompt": "a red bicycle against a cafe wall, morning sun", "seed": seed})
     results.append(job)
-wangp.progress(3, 3)
+zethus.progress(3, 3)
 results[-1]
 ```
 
 - Pass a template name plus the few overrides that change per item (prompt, seed, resolution, `activated_loras`); keep the seed fixed when the items should match.
-- Read the returned job result for the new media ids (print its keys once), then compare them with one `wangp.inspect` call holding all candidates (`media_ids=[...]`).
-- A list of settings in one `wangp.generate([...])` queues them together.
+- Read the returned job result for the new media ids (print its keys once), then compare them with one `zethus.inspect` call holding all candidates (`media_ids=[...]`).
+- A list of settings in one `zethus.generate([...])` queues them together.
 
 ## Files
 
-`wangp.io("mkdir", {"path": ...})`, `wangp.io("move", {"source": ..., "destination": ...})`, `copy` and `zip` reorganize authorized folders from the loop (deleting is a separate `wangp_io` call outside scripts). New files are made in the sandbox, then copied there.
+`zethus.io("mkdir", {"path": ...})`, `zethus.io("move", {"source": ..., "destination": ...})`, `copy` and `zip` reorganize authorized folders from the loop (deleting is a separate `zethus_io` call outside scripts). New files are made in the sandbox, then copied there.

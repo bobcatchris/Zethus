@@ -27,13 +27,13 @@ def render_prompt_helper(model_type, model_def, prompt_id, popup_id, prompt_elem
     config = html.escape(json.dumps(config), quote=True)
     popup_id_html = html.escape(popup_id, quote=True)
     return f"""
-<div id="{popup_id_html}" class="wangp-model-info-popup wangp-prompt-helper-popup ideogram4-prompt-helper-popup" role="dialog" aria-label="Ideogram 4 Prompt Helper" data-wangp-model-info-popup data-wangp-prompt-helper-popup="1" hidden style="width:min({width}vw,calc(100vw - 24px));height:min({height}vh,calc(100vh - 12px));">
-  <div class="wangp-model-info-card ideogram4-prompt-helper" data-ideogram4-prompt-helper data-ideogram4-config="{config}">
-    <div class="wangp-model-info-titlebar" data-wangp-model-info-drag>
-      <div class="wangp-model-info-heading">Ideogram 4 Prompt Helper</div>
-      <button type="button" class="wangp-model-info-close" aria-label="Close prompt helper" data-wangp-model-info-close>&times;</button>
+<div id="{popup_id_html}" class="zethus-model-info-popup zethus-prompt-helper-popup ideogram4-prompt-helper-popup" role="dialog" aria-label="Ideogram 4 Prompt Helper" data-zethus-model-info-popup data-zethus-prompt-helper-popup="1" hidden style="width:min({width}vw,calc(100vw - 24px));height:min({height}vh,calc(100vh - 12px));">
+  <div class="zethus-model-info-card ideogram4-prompt-helper" data-ideogram4-prompt-helper data-ideogram4-config="{config}">
+    <div class="zethus-model-info-titlebar" data-zethus-model-info-drag>
+      <div class="zethus-model-info-heading">Ideogram 4 Prompt Helper</div>
+      <button type="button" class="zethus-model-info-close" aria-label="Close prompt helper" data-zethus-model-info-close>&times;</button>
     </div>
-    <div class="wangp-model-info-content ideogram4-prompt-helper-content" data-ideogram4-prompt-helper-content></div>
+    <div class="zethus-model-info-content ideogram4-prompt-helper-content" data-ideogram4-prompt-helper-content></div>
   </div>
 </div>
 """
@@ -41,7 +41,7 @@ def render_prompt_helper(model_type, model_def, prompt_id, popup_id, prompt_elem
 
 def get_prompt_helper_css():
     return """
-.ideogram4-prompt-helper-popup .wangp-model-info-content {
+.ideogram4-prompt-helper-popup .zethus-model-info-content {
     padding: 12px;
 }
 .ideogram4-prompt-helper {
@@ -317,7 +317,7 @@ def get_prompt_helper_css():
 
 def get_prompt_helper_javascript():
     return """
-window.wangpIdeogram4PromptHelper = window.wangpIdeogram4PromptHelper || {};
+window.zethusIdeogram4PromptHelper = window.zethusIdeogram4PromptHelper || {};
 (function(helper) {
     const ROOT_KEYS = ["aspect_ratio", "high_level_description", "style_description", "compositional_deconstruction"];
     const STYLE_KEYS = ["aesthetics", "lighting", "medium", "art_style", "photo", "color_palette"];
@@ -1118,7 +1118,7 @@ window.wangpIdeogram4PromptHelper = window.wangpIdeogram4PromptHelper || {};
             state.dirty = false;
             resetHistory();
             setStatus("Applied JSON prompt.");
-            const popup = card.closest("[data-wangp-model-info-popup], .wangp-model-info-popup");
+            const popup = card.closest("[data-zethus-model-info-popup], .zethus-model-info-popup");
             if (popup) popup.hidden = true;
             return true;
         }
@@ -1135,7 +1135,7 @@ window.wangpIdeogram4PromptHelper = window.wangpIdeogram4PromptHelper || {};
         }
         function clearHelper() {
             commitPendingHistory();
-            window.wangpConfirm({
+            window.zethusConfirm({
                 title: "Clear Prompt Helper",
                 message: "Clear the canvas, boxes, and editable prompt properties?",
                 confirmText: "Clear",
@@ -1308,7 +1308,7 @@ window.wangpIdeogram4PromptHelper = window.wangpIdeogram4PromptHelper || {};
             if (event.target.closest("textarea[data-index]")) commitPendingHistory();
         });
         document.addEventListener("mousedown", (event) => {
-            if (event.button !== 0 || card.closest("[data-wangp-model-info-popup], .wangp-model-info-popup")?.hidden) return;
+            if (event.button !== 0 || card.closest("[data-zethus-model-info-popup], .zethus-model-info-popup")?.hidden) return;
             if (event.target.closest(".ideogram4-helper-canvas-shell, .ideogram4-helper-list, .ideogram4-helper-selected, .ideogram4-helper-actions")) return;
             unselectElement();
         });
@@ -1417,13 +1417,13 @@ window.wangpIdeogram4PromptHelper = window.wangpIdeogram4PromptHelper || {};
             resizeObserver.observe(card);
             resizeObserver.observe(content);
         }
-        const popup = card.closest("[data-wangp-model-info-popup], .wangp-model-info-popup");
-        popup?.addEventListener("wangp:model-info-before-close", (event) => {
+        const popup = card.closest("[data-zethus-model-info-popup], .zethus-model-info-popup");
+        popup?.addEventListener("zethus:model-info-before-close", (event) => {
             commitPendingHistory();
             updateDirty();
             if (!state.changedSinceOpen || !state.dirty) return;
             event.preventDefault();
-            window.wangpConfirm({
+            window.zethusConfirm({
                 title: "Discard Changes?",
                 message: "Close the prompt helper and discard your unapplied edits?",
                 buttons: [
@@ -1448,12 +1448,12 @@ window.wangpIdeogram4PromptHelper = window.wangpIdeogram4PromptHelper || {};
         if (api) api.open();
     };
     if (!helper.boundOpenEvent) {
-        document.addEventListener("wangp:model-info-opened", (event) => {
+        document.addEventListener("zethus:model-info-opened", (event) => {
             const popup = event.target?.closest?.(".ideogram4-prompt-helper-popup");
             const card = popup?.querySelector("[data-ideogram4-prompt-helper]");
             if (card) helper.open(card);
         });
         helper.boundOpenEvent = true;
     }
-})(window.wangpIdeogram4PromptHelper);
+})(window.zethusIdeogram4PromptHelper);
 """

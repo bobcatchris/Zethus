@@ -5,7 +5,7 @@
         "description": "ACE-Step 1.5 XL Turbo (8 steps) with 0.6B LM, using the 4B XL DiT for higher quality and the lighter 5Hz LM for medium/weak think mode.",
         "URLs": "ace_step_v1_5_xl",
         "text_encoder_URLs": [
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/acestep-5Hz-lm-0.6B/acestep-5Hz-lm-0.6B_bf16.safetensors"
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/acestep-5Hz-lm-0.6B/acestep-5Hz-lm-0.6B_bf16.safetensors"
         ],
         "ace_step15_transformer_variant": "xl_turbo",
         "text_encoder_folder": "acestep-5Hz-lm-0.6B"

@@ -28,7 +28,7 @@ def _run_attention(x_list, out_dtype, **attn_kwargs):
 
 
 def _run_sparse_attention(x_list, out_dtype, shape, bsa_params, **attn_kwargs):
-    raise NotImplementedError("LongCat sparse/BSA attention is not wired to WanGP shared attention.")
+    raise NotImplementedError("LongCat sparse/BSA attention is not wired to Zethus shared attention.")
 
 
 class Attention(nn.Module):

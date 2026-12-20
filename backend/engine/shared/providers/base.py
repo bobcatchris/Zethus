@@ -35,7 +35,7 @@ class ProviderSpec:
 
     @classmethod
     def from_env(cls, prefix: str) -> Optional["ProviderSpec"]:
-        """Build a spec from WANGP_<NAME>_{URL,KEY,MODEL} env vars.
+        """Build a spec from ZETHUS_<NAME>_{URL,KEY,MODEL} env vars.
 
         Returns None when the component has no remote config (URL+MODEL),
         which callers treat as "load from the local checkpoint".

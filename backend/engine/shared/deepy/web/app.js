@@ -1,6 +1,6 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
-  const WAC = window.__wangpAssistantChatNS = window.__wangpAssistantChatNS || {};
+  const WAC = window.__zethusAssistantChatNS = window.__zethusAssistantChatNS || {};
   let noticeTimer = null;
   let currentTab = 'chat', chatScrollState = null, lastAnswer = '', dismissedAnswer = '', hasSnapshot = false;
   let settingsSessionId = null;
@@ -53,7 +53,7 @@
   WAC.saveDisplaySettings = values => api('display-settings', values);
   const workspaceHost = document.createElement('div'); workspaceHost.id = 'workspace-toolbar'; workspaceHost.hidden = true;
   $('.app-heading').append(workspaceHost);
-  const workspaces = new WanGPWorkspacePicker(workspaceHost, api, notice, {deepy: true});
+  const workspaces = new ZethusWorkspacePicker(workspaceHost, api, notice, {deepy: true});
   function progress(data) {
     if (data?.type === 'download') {
       const download = data.data;
@@ -180,10 +180,10 @@
   }
   function renderSettings(form, acknowledged = null) {
     const local = settingsValues();
-    if (settingsBaseline?.instance === form.sync.instance && form.sync.revision < settingsBaseline.revision) return WanGPFormSync.merge(settingsBaseline.values, local, settingsBaseline.values).dirty.length;
+    if (settingsBaseline?.instance === form.sync.instance && form.sync.revision < settingsBaseline.revision) return ZethusFormSync.merge(settingsBaseline.values, local, settingsBaseline.values).dirty.length;
     const base = acknowledged || settingsBaseline?.values;
     const merging = settingsBaseline?.scope === form.sync.scope && Object.keys(local).length;
-    const merged = merging ? WanGPFormSync.merge(base, local, form.values) : {values: form.values, conflicts: [], dirty: []};
+    const merged = merging ? ZethusFormSync.merge(base, local, form.values) : {values: form.values, conflicts: [], dirty: []};
     settingsBaseline = {...form.sync, values: {...form.values}};
     for (const key of merged.conflicts) settingsBaseline.values[key] = base[key];
     lastSettingsForm = form;
@@ -251,16 +251,16 @@
   function openMedia(item) {
     const viewer = $('#media-viewer');
     if (currentTab === 'chat') mediaScrollState = {sessionId: WAC.chatSessionId, scroll: WAC.captureAutoscrollState()};
-    viewer.querySelector('wangp-mesh-viewer')?.remove();
-    WanGPImageZoom.destroy(viewer.querySelector('img'));
-    const media = item.kind === '3d' ? WanGPMediaView.mesh(item) : viewer.querySelector(item.kind === 'image' ? 'img' : item.kind);
+    viewer.querySelector('zethus-mesh-viewer')?.remove();
+    ZethusImageZoom.destroy(viewer.querySelector('img'));
+    const media = item.kind === '3d' ? ZethusMediaView.mesh(item) : viewer.querySelector(item.kind === 'image' ? 'img' : item.kind);
     for (const node of viewer.querySelectorAll('img, video, audio')) node.hidden = node !== media;
     if (item.kind === 'video') media.poster = item.thumbnail || item.poster || '';
     if (item.kind !== '3d') media.src = item.url;
     media.setAttribute('aria-label', item.name);
     if (item.kind === 'image') media.alt = item.name;
     viewer.showModal();
-    if (item.kind === 'image') WanGPImageZoom.mount(media, {viewport: viewer});
+    if (item.kind === 'image') ZethusImageZoom.mount(media, {viewport: viewer});
     if (item.kind === '3d') viewer.append(media);
     else if (item.kind !== 'image') media.play().catch(() => {});
   }
@@ -296,7 +296,7 @@
         const request = info.pendingRequest;
         info.dataset.mediaId = mediaId;
         info.dataset.mediaUrl = selected?.url || '';
-        const documentHtml = WanGPMediaView.documentHtml;
+        const documentHtml = ZethusMediaView.documentHtml;
         info.srcdoc = documentHtml(mediaId ? 'Loading media information…' : 'Select media to view its information.');
         if (mediaId) api('media/' + encodeURIComponent(mediaId) + '/info', undefined, request.signal).then(result => {
           if (!request.signal.aborted && info.dataset.mediaId === mediaId) info.srcdoc = documentHtml(result.html);
@@ -320,7 +320,7 @@
             catch (error) { notice(error.message); }
           };
           card.onkeydown = event => { if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); card.click(); } };
-          const media = WanGPMediaView.thumbnail(item);
+          const media = ZethusMediaView.thumbnail(item);
           const title = document.createElement('div'); title.className = 'media-name'; title.textContent = item.name;
           const stats = document.createElement('div'); stats.className = 'media-stats';
           stats.textContent = item.kind.toUpperCase() + ' · ' + (item.size < 1048576 ? Math.ceil(item.size / 1024) + ' KB' : (item.size / 1048576).toFixed(1) + ' MB');
@@ -333,7 +333,7 @@
           const download = document.createElement('a'); const downloadUrl = new URL(item.url, location.href); downloadUrl.searchParams.set('download', 'true'); download.href = downloadUrl.href; download.download = item.name; download.title = 'Download'; download.setAttribute('aria-label', 'Download ' + item.name);
           download.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5"/></svg>';
           actions.append(download); card.append(media, title, stats, actions); container.append(card);
-          if (item.kind === 'video') card.append(WanGPMediaView.playButton(() => openMedia(card.mediaItem)));
+          if (item.kind === 'video') card.append(ZethusMediaView.playButton(() => openMedia(card.mediaItem)));
         }
         card.mediaItem = item;
         if (card.dataset.mediaName !== item.name) {
@@ -493,8 +493,8 @@
     $('#dismiss-answer').onclick = () => {dismissedAnswer = $('#answer-notice').dataset.answerId; $('#answer-notice').hidden = true;};
     $('#close-media-viewer').onclick = () => $('#media-viewer').close();
     $('#media-viewer').addEventListener('close', () => {
-      WanGPImageZoom.destroy($('#media-viewer img'));
-      $('#media-viewer wangp-mesh-viewer')?.remove();
+      ZethusImageZoom.destroy($('#media-viewer img'));
+      $('#media-viewer zethus-mesh-viewer')?.remove();
       for (const media of $('#media-viewer').querySelectorAll('img, video, audio')) {
         if (media.tagName !== 'IMG') media.pause();
         media.removeAttribute('src');

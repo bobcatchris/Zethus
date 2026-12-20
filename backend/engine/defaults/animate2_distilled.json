@@ -4,8 +4,8 @@
         "architecture": "animate2",
         "description": "Animate 2 Distilled quickly brings a character image to life by transferring body motion, expressions, camera movement, and scene dynamics from a driving video. It can generate dancing, acting, gestures, fashion shots, and stylized human or creature performances while preserving the character's appearance.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/wan2.2_animate2_14B_distilled_mbf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/wan2.2_animate2_14B_distilled_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_animate2_14B_distilled_mbf16.safetensors",
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_animate2_14B_distilled_int8_convrot.safetensors"
         ],
         "group": "wan2_2",
         "animate2_log_scale": -1.3,

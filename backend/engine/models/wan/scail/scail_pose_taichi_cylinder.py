@@ -3,7 +3,7 @@ Taichi cylinder renderer (GPU) from the official SCAIL-Pose implementation.
 
 Upstream: https://github.com/zai-org/SCAIL-Pose (render_3d/taichi_cylinder.py)
 
-Notes for WanGP integration:
+Notes for Zethus integration:
 - Initialization is done lazily to avoid import-time side effects.
 - If there are no cylinder specs at all, we return black frames instead of crashing.
 """

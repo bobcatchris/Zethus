@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import contextlib
 import copy
 import asyncio
@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
-from shared.api import GeneratedArtifact, GenerationError, GenerationResult, PreviewUpdate, SessionJob, WanGPSession
+from shared.api import GeneratedArtifact, GenerationError, GenerationResult, PreviewUpdate, SessionJob, ZethusSession
 from shared.tinyvae.media import VideoPreview
 from shared.utils.generation_state import set_generation_state
 
@@ -18,7 +18,7 @@ _NO_YIELDED_RESULT = object()
 _GRADIO_LOG_PATCH_LOCK = threading.Lock()
 _ORIGINAL_GRADIO_LOG_MESSAGE = None
 _WRAPPED_LOG_LOCAL = threading.local()
-_INLINE_QUEUE_LOCK = threading.Lock()  # the inline queue holds one submission until WanGP loads it
+_INLINE_QUEUE_LOCK = threading.Lock()  # the inline queue holds one submission until Zethus loads it
 
 
 def _buffered_gradio_log_message(message: str, title: str, level: str = "info", duration: float | None = 10, visible: bool = True):
@@ -192,7 +192,7 @@ class _WrappedCallState:
 
 
 class _BoundGradioCallbacks:
-    def __init__(self, callbacks: object, state: _WrappedCallState, owner: "GradioWanGPSession") -> None:
+    def __init__(self, callbacks: object, state: _WrappedCallState, owner: "GradioZethusSession") -> None:
         self._callbacks = callbacks
         self._state = state
         self._owner = owner
@@ -221,7 +221,7 @@ class WebUIQueueProbe:
     _INLINE_QUEUE_SLOT_TIMEOUT_SECONDS = 10.0
     _CANCEL_GRACE_SECONDS = 1.0
 
-    def __init__(self, session: WanGPSession, runtime, tasks: list[dict[str, Any]], job: SessionJob) -> None:
+    def __init__(self, session: ZethusSession, runtime, tasks: list[dict[str, Any]], job: SessionJob) -> None:
         self._session = session
         self._runtime = runtime
         self._tasks = tasks
@@ -292,17 +292,17 @@ class WebUIQueueProbe:
             self._gen.setdefault("queue_errors", {})
             self._gen["inline_queue"] = copy.deepcopy(self._manifest)
             self._job._mark_webui_submission_ready()
-            print(f"WanGP API queued client_ids={self._client_ids}")
+            print(f"Zethus API queued client_ids={self._client_ids}")
             gradio_context = getattr(self._session, "_gradio_webui_context", None)
             if not isinstance(gradio_context, dict) or not gradio_context.get("defer_load_queue_trigger", False):
                 self._trigger_load_queue_event()
         self._submitted_at = time.time()
-        self._publish("status", "Queued in WanGP...", "on_status")
+        self._publish("status", "Queued in Zethus...", "on_status")
 
     def _trigger_load_queue_event(self) -> None:
         gradio_context = getattr(self._session, "_gradio_webui_context", None)
         if not isinstance(gradio_context, dict):
-            raise RuntimeError("WanGP WebUI queue submission requires an active Gradio session context.")
+            raise RuntimeError("Zethus WebUI queue submission requires an active Gradio session context.")
         if "load_queue" in gradio_context:  # in-process server: no browser request to replay
             return gradio_context["load_queue"]()
         fn_index = gradio_context.get("load_queue_fn_index")
@@ -310,7 +310,7 @@ class WebUIQueueProbe:
         request = gradio_context.get("request")
         session_hash = gradio_context.get("session_hash")
         if not isinstance(fn_index, int) or blocks is None or request is None or not session_hash:
-            raise RuntimeError("WanGP WebUI queue trigger is unavailable for the current Gradio session.")
+            raise RuntimeError("Zethus WebUI queue trigger is unavailable for the current Gradio session.")
         from gradio.data_classes import PredictBodyInternal
 
         request = _normalize_queue_request(request)
@@ -327,7 +327,7 @@ class WebUIQueueProbe:
             if self._job.cancel_requested:
                 return
             if time.time() >= deadline:
-                raise RuntimeError("WanGP inline queue bridge is busy")
+                raise RuntimeError("Zethus inline queue bridge is busy")
             time.sleep(0.05)
 
     def _reset_idle_state(self) -> None:
@@ -348,13 +348,13 @@ class WebUIQueueProbe:
             if client_id in self._client_ids:
                 self._admitted_client_ids.add(client_id)
                 if client_id not in self._logged_admitted_client_ids:
-                    print(f"WanGP API admitted client_id={client_id}")
+                    print(f"Zethus API admitted client_id={client_id}")
                     self._logged_admitted_client_ids.add(client_id)
         if self._job.cancel_requested:
             self._request_cancel()
         # Historical admissions do not mean the remaining requests have resumed.
         if self._queue_wait_suspended and any(client_id in self._client_ids for client_id in queue_client_ids):
-            print("WanGP back in focus API queue resumed")
+            print("Zethus back in focus API queue resumed")
             self._queue_wait_suspended = False
         self._check_queue_errors()
         self._check_outputs(queue_client_ids)
@@ -387,14 +387,14 @@ class WebUIQueueProbe:
             error_tuple = queue_errors.get(client_id)
             if error_tuple is None:
                 continue
-            error_text = str(error_tuple[0] if len(error_tuple) > 0 else "WanGP queue error")
+            error_text = str(error_tuple[0] if len(error_tuple) > 0 else "Zethus queue error")
             aborted = bool(error_tuple[1]) if len(error_tuple) > 1 else False
-            print(f"WanGP API queue error client_id={client_id} aborted={aborted} error={error_text}")
+            print(f"Zethus API queue error client_id={client_id} aborted={aborted} error={error_text}")
             if aborted:
                 self._remove_queue_client_id(client_id)
                 self._register_error(client_id, "Generation was cancelled", stage="cancelled")
             else:
-                self._register_error(client_id, error_text or "WanGP queue error", stage="generation")
+                self._register_error(client_id, error_text or "Zethus queue error", stage="generation")
 
     def _check_outputs(self, queue_client_ids: list[str]) -> None:
         galleries = self._wgp.get_processed_queue(self._session._workspace_gallery())
@@ -406,7 +406,7 @@ class WebUIQueueProbe:
             if pending_artifact is not None and client_id not in queue_client_ids:
                 if not queue_client_ids and self._gen.get("in_progress", False):
                     if client_id not in self._logged_missing_output_client_ids:
-                        print(f"WanGP API delaying completion for client_id={client_id} until main queue settles")
+                        print(f"Zethus API delaying completion for client_id={client_id} until main queue settles")
                         self._logged_missing_output_client_ids.add(client_id)
                     continue
                 artifact = self._session._consume_output_artifact(client_id)
@@ -436,14 +436,14 @@ class WebUIQueueProbe:
                     )
                 self._missing_output_since.pop(client_id, None)
                 self._logged_missing_output_client_ids.discard(client_id)
-                print(f"WanGP API completed client_id={client_id} via artifact paths={resolved_output_paths}")
+                print(f"Zethus API completed client_id={client_id} via artifact paths={resolved_output_paths}")
                 for output_path in resolved_output_paths:
                     self._publish("output", {"client_id": client_id, "path": output_path}, "on_output")
                 continue
             if output_paths and client_id not in queue_client_ids:
                 if not queue_client_ids and self._gen.get("in_progress", False):
                     if client_id not in self._logged_missing_output_client_ids:
-                        print(f"WanGP API delaying gallery completion for client_id={client_id} until main queue settles")
+                        print(f"Zethus API delaying gallery completion for client_id={client_id} until main queue settles")
                         self._logged_missing_output_client_ids.add(client_id)
                     continue
                 self._outputs_by_client_id[client_id] = output_paths
@@ -463,7 +463,7 @@ class WebUIQueueProbe:
                     )
                 self._missing_output_since.pop(client_id, None)
                 self._logged_missing_output_client_ids.discard(client_id)
-                print(f"WanGP API completed client_id={client_id} via gallery paths={output_paths}")
+                print(f"Zethus API completed client_id={client_id} via gallery paths={output_paths}")
                 for output_path in output_paths:
                     self._publish("output", {"client_id": client_id, "path": output_path}, "on_output")
                 continue
@@ -475,7 +475,7 @@ class WebUIQueueProbe:
                 continue
             started_missing_at = self._missing_output_since.setdefault(client_id, time.time())
             if client_id not in self._logged_missing_output_client_ids:
-                print(f"WanGP API waiting for output client_id={client_id} queue_empty={not queue_client_ids} artifact_ready={pending_artifact is not None}")
+                print(f"Zethus API waiting for output client_id={client_id} queue_empty={not queue_client_ids} artifact_ready={pending_artifact is not None}")
                 self._logged_missing_output_client_ids.add(client_id)
             if time.time() - started_missing_at >= self._MISSING_OUTPUT_TIMEOUT_SECONDS:
                 self._register_error(
@@ -540,7 +540,7 @@ class WebUIQueueProbe:
             if client_id in self._client_ids and client_id not in self._outputs_by_client_id and client_id not in self._errors_by_client_id
         ]
         if queued_client_ids and any(client_id not in self._live_started_client_ids for client_id in queued_client_ids):
-            status_text = "Waiting in WanGP queue..."
+            status_text = "Waiting in Zethus queue..."
             if status_text != self._last_status_text:
                 self._last_status_text = status_text
                 self._publish("status", status_text, "on_status")
@@ -559,8 +559,8 @@ class WebUIQueueProbe:
             return
         if self._submitted_at <= 0 or time.time() - self._submitted_at < self._QUEUE_ADMISSION_SUSPEND_NOTICE_SECONDS or self._queue_wait_suspended:
             return
-        print("WanGP API queue suspended while waiting for Media Generator to get browser focus")
-        self._publish("status", "Waiting for WanGP Media Generator to get browser focus...", "on_status")
+        print("Zethus API queue suspended while waiting for Media Generator to get browser focus")
+        self._publish("status", "Waiting for Zethus Media Generator to get browser focus...", "on_status")
         self._queue_wait_suspended = True
 
     def _finalize_cancelled_clients(self, queue_client_ids: list[str]) -> None:
@@ -596,7 +596,7 @@ class WebUIQueueProbe:
 
     def _queue_abort_client_id(self, client_id: str) -> None:
         self._wgp.abort_generation(self._session._state, client_id, notify=False)
-        print(f"WanGP API dispatched abort for client_id={client_id}")
+        print(f"Zethus API dispatched abort for client_id={client_id}")
 
     def _remove_inline_queue_client_id(self, client_id: str) -> bool:
         inline_queue = self._gen.get("inline_queue")
@@ -696,7 +696,7 @@ class WebUIQueueProbe:
     def _build_manifest(tasks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
         manifest = []
         for index, task in enumerate(tasks, start=1):
-            params = copy.deepcopy(WanGPSession._get_task_settings(task))
+            params = copy.deepcopy(ZethusSession._get_task_settings(task))
             manifest.append({"id": task.get("id", index), "params": params, "plugin_data": copy.deepcopy(task.get("plugin_data", {}))})
         return manifest
 
@@ -732,14 +732,14 @@ def run_webui_job(session, job: SessionJob, tasks: list[dict[str, Any]]) -> None
                 session._active_job = None
 
 
-class GradioWanGPSession:
+class GradioZethusSession:
     def __init__(self, *, init_fn, plugin=None, state_component: Any = None, session_kwargs: dict[str, Any] | None = None) -> None:
         self._init_fn = init_fn
         self._plugin = plugin
         self._state_component = state_component
         self._session_kwargs = dict(session_kwargs or {})
         self._session_kwargs.setdefault("console_output", False)
-        self._session: WanGPSession | None = None
+        self._session: ZethusSession | None = None
         self._defer_load_queue_trigger = False
         self._ui_local = threading.local()
         self._wrapped_calls: dict[str, _WrappedCallState] = {}
@@ -910,8 +910,8 @@ class GradioWanGPSession:
         original_outputs = self._normalize_outputs(outputs)
         explicit_show_progress = kwargs.get("show_progress") if "show_progress" in kwargs else None
         explicit_progress_targets = self._normalize_outputs(kwargs.get("show_progress_on")) if "show_progress_on" in kwargs else None
-        load_queue_trigger = self._resolve_main_bridge_component("wangp_main_load_queue_trigger")
-        abort_client_id = self._resolve_main_bridge_component("wangp_main_abort_client_id")
+        load_queue_trigger = self._resolve_main_bridge_component("zethus_main_load_queue_trigger")
+        abort_client_id = self._resolve_main_bridge_component("zethus_main_abort_client_id")
         call_state = self._ui_call_component
         wrapped_start = self._make_wrapped_click_start(fn, len(original_outputs))
         kwargs["fn"] = wrapped_start
@@ -943,7 +943,7 @@ class GradioWanGPSession:
             bound_state = self._resolve_state()
             bound_context = self._capture_current_gradio_context()
             state.set_callback_context(bound_context)
-            worker = threading.Thread(target=self._run_wrapped_click_worker, args=(call_id, fn, args, kwargs, bound_state, bound_context), daemon=True, name="wangp-plugin-click")
+            worker = threading.Thread(target=self._run_wrapped_click_worker, args=(call_id, fn, args, kwargs, bound_state, bound_context), daemon=True, name="zethus-plugin-click")
             worker.start()
             while True:
                 yielded_result = state.pop_yielded_result()
@@ -994,12 +994,12 @@ class GradioWanGPSession:
                     continue
                 load_queue_token = state.pop_ready_followup_load_queue_token()
                 if load_queue_token:
-                    print(f"WanGP API forwarding follow-up load_queue_trigger token={load_queue_token}")
+                    print(f"Zethus API forwarding follow-up load_queue_trigger token={load_queue_token}")
                     yield [*self._blank_outputs(output_count), load_queue_token, gr.skip(), call_id]
                     continue
                 abort_client_id = state.pop_abort_client_id()
                 if abort_client_id:
-                    print(f"WanGP API forwarding abort_client_id={abort_client_id}")
+                    print(f"Zethus API forwarding abort_client_id={abort_client_id}")
                     yield [*self._blank_outputs(output_count), gr.skip(), abort_client_id, call_id]
                     continue
                 yielded_result = state.pop_yielded_result()
@@ -1110,7 +1110,7 @@ class GradioWanGPSession:
     def _callback_uses_api_session(self, fn) -> bool:
         candidates: list[Any] = [fn]
         owner_candidates: list[Any] = [fn]
-        api_attr_names = {"_api", "_wangp_session"}
+        api_attr_names = {"_api", "_zethus_session"}
         code = getattr(fn, "__code__", None)
         referenced_names = set(getattr(code, "co_names", ())) | set(getattr(code, "co_freevars", ()))
         try:
@@ -1135,7 +1135,7 @@ class GradioWanGPSession:
             owner = candidate.__self__ if inspect.ismethod(candidate) else candidate
             if owner is self or owner is self._session:
                 return True
-            if isinstance(owner, (GradioWanGPSession, WanGPSession)):
+            if isinstance(owner, (GradioZethusSession, ZethusSession)):
                 return True
         if not referenced_names.intersection(api_attr_names):
             return False
@@ -1147,9 +1147,9 @@ class GradioWanGPSession:
                 attrs = vars(owner)
             except TypeError:
                 attrs = {}
-            for attr_name in ("_api", "_wangp_session"):
+            for attr_name in ("_api", "_zethus_session"):
                 session = attrs.get(attr_name)
-                if session is self or session is self._session or isinstance(session, (GradioWanGPSession, WanGPSession)):
+                if session is self or session is self._session or isinstance(session, (GradioZethusSession, ZethusSession)):
                     return True
         return False
 
@@ -1204,12 +1204,12 @@ class GradioWanGPSession:
 
         return error if isinstance(error, gr.Error) else gr.Error(str(error))
 
-    def _ensure_session(self) -> WanGPSession:
+    def _ensure_session(self) -> ZethusSession:
         state = self._resolve_state()
         if self._session is None or self._session._state is not state:
             session_kwargs = copy.deepcopy(self._session_kwargs)
             session_kwargs["webui_state"] = state
-            self._session = WanGPSession(**session_kwargs)
+            self._session = ZethusSession(**session_kwargs)
             self._session._gradio_session_proxy = self
         return self._session
 
@@ -1224,7 +1224,7 @@ class GradioWanGPSession:
         if not isinstance(state, dict):
             state = getattr(component, "value", None) if component is not None else None
         if not isinstance(state, dict):
-            raise RuntimeError("WanGP WebUI session requires access to the live Gradio state component.")
+            raise RuntimeError("Zethus WebUI session requires access to the live Gradio state component.")
         return state
 
     @staticmethod
@@ -1252,7 +1252,7 @@ class GradioWanGPSession:
             return None
         return state if isinstance(state, dict) else None
 
-    def _bind_gradio_context(self, session: WanGPSession) -> None:
+    def _bind_gradio_context(self, session: ZethusSession) -> None:
         bound_context = getattr(self._ui_local, "bound_gradio_context", None)
         if isinstance(bound_context, dict):
             session._gradio_webui_context = dict(bound_context)
@@ -1261,16 +1261,16 @@ class GradioWanGPSession:
         try:
             from gradio.context import LocalContext
         except Exception:
-            raise RuntimeError("WanGP WebUI session requires an active Gradio callback context.")
+            raise RuntimeError("Zethus WebUI session requires an active Gradio callback context.")
         try:
             blocks = LocalContext.blocks.get(None)
             request_wrapper = LocalContext.request.get(None)
         except LookupError as exc:
-            raise RuntimeError("WanGP WebUI session requires an active Gradio callback context.") from exc
+            raise RuntimeError("Zethus WebUI session requires an active Gradio callback context.") from exc
         session_hash = getattr(request_wrapper, "session_hash", None) if request_wrapper is not None else None
         request = getattr(request_wrapper, "request", request_wrapper)
         if blocks is None or request is None or not session_hash:
-            raise RuntimeError("WanGP WebUI session requires a live Gradio request with a session hash.")
+            raise RuntimeError("Zethus WebUI session requires a live Gradio request with a session hash.")
         session._gradio_webui_context = {
             "blocks": blocks,
             "request": request,
@@ -1287,7 +1287,7 @@ class GradioWanGPSession:
         try:
             from gradio.context import LocalContext
         except Exception:
-            raise RuntimeError("WanGP WebUI session requires an active Gradio callback context.")
+            raise RuntimeError("Zethus WebUI session requires an active Gradio callback context.")
         try:
             blocks = LocalContext.blocks.get(None)
             blocks_config = LocalContext.blocks_config.get(None)
@@ -1298,11 +1298,11 @@ class GradioWanGPSession:
             request_wrapper = LocalContext.request.get(None)
             progress = LocalContext.progress.get(None)
         except LookupError as exc:
-            raise RuntimeError("WanGP WebUI session requires an active Gradio callback context.") from exc
+            raise RuntimeError("Zethus WebUI session requires an active Gradio callback context.") from exc
         session_hash = getattr(request_wrapper, "session_hash", None) if request_wrapper is not None else None
         request = getattr(request_wrapper, "request", request_wrapper)
         if blocks is None or request is None or not session_hash:
-            raise RuntimeError("WanGP WebUI session requires a live Gradio request with a session hash.")
+            raise RuntimeError("Zethus WebUI session requires a live Gradio request with a session hash.")
         return {
             "blocks": blocks,
             "blocks_config": blocks_config,
@@ -1323,7 +1323,7 @@ class GradioWanGPSession:
         try:
             from gradio.context import LocalContext
         except Exception as exc:
-            raise RuntimeError("WanGP progress callbacks require an active Gradio callback context.") from exc
+            raise RuntimeError("Zethus progress callbacks require an active Gradio callback context.") from exc
         return {
             "blocks": LocalContext.blocks.get(None),
             "blocks_config": LocalContext.blocks_config.get(None),
@@ -1367,17 +1367,17 @@ class GradioWanGPSession:
         try:
             from gradio.context import Context, get_blocks_context
         except Exception as exc:
-            raise RuntimeError(f"WanGP WebUI bridge component '{elem_id}' is unavailable outside the Gradio build context.") from exc
+            raise RuntimeError(f"Zethus WebUI bridge component '{elem_id}' is unavailable outside the Gradio build context.") from exc
         blocks_context = get_blocks_context()
         if blocks_context is None and getattr(Context, "root_block", None) is not None:
             blocks_context = Context.root_block.default_config
         blocks = getattr(blocks_context, "blocks", None)
         if not isinstance(blocks, dict):
-            raise RuntimeError(f"WanGP WebUI bridge component '{elem_id}' was not found in the current Blocks tree.")
+            raise RuntimeError(f"Zethus WebUI bridge component '{elem_id}' was not found in the current Blocks tree.")
         for component in blocks.values():
             if getattr(component, "elem_id", None) == elem_id:
                 return component
-        raise RuntimeError(f"WanGP WebUI bridge component '{elem_id}' could not be resolved.")
+        raise RuntimeError(f"Zethus WebUI bridge component '{elem_id}' could not be resolved.")
 
     @staticmethod
     def _resolve_trigger_fn_index(blocks, session_hash: str, api_name: str, event_name: str) -> int:
@@ -1386,7 +1386,7 @@ class GradioWanGPSession:
             targets = getattr(block_fn, "targets", ()) or ()
             if getattr(block_fn, "api_name", None) == api_name and any(target[1] == event_name for target in targets):
                 return int(getattr(block_fn, "_id"))
-        raise RuntimeError(f"WanGP WebUI trigger '{api_name}' was not found.")
+        raise RuntimeError(f"Zethus WebUI trigger '{api_name}' was not found.")
 
     @staticmethod
     def _resolve_abort_fn_index(blocks, session_hash: str) -> int:
@@ -1396,11 +1396,11 @@ class GradioWanGPSession:
             api_name = str(getattr(block_fn, "api_name", "") or "")
             if api_name.startswith("abort_generation") and any(target[1] == "change" for target in targets):
                 return int(getattr(block_fn, "_id"))
-        raise RuntimeError("WanGP WebUI abort trigger was not found.")
+        raise RuntimeError("Zethus WebUI abort trigger was not found.")
 
 
-def create_gradio_webui_session(plugin, *, init_fn, session_kwargs: dict[str, Any] | None = None) -> GradioWanGPSession:
-    return GradioWanGPSession.for_plugin(plugin, init_fn=init_fn, session_kwargs=session_kwargs)
+def create_gradio_webui_session(plugin, *, init_fn, session_kwargs: dict[str, Any] | None = None) -> GradioZethusSession:
+    return GradioZethusSession.for_plugin(plugin, init_fn=init_fn, session_kwargs=session_kwargs)
 
 
 def create_gradio_progress_callbacks(progress) -> GradioProgressCallbacks:

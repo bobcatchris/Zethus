@@ -1,6 +1,6 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/models/dit/nomas_cpt.py and hymm/models/camera/action_module.py),
-# Copyright (C) 2026 Tencent, Apache License 2.0. Modified for WanGP.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (C) 2026 Tencent, Apache License 2.0. Modified for Zethus.
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Hy-Nomas DiT: the HunyuanVideo 1.5 double-stream topology (54 blocks, 2048 wide, 16 heads of 128, 3D RoPE) generating the latent
 frames of one segment at a time. Every segment attends to keys and values of the previous segments (a WorldHistory written by an extra
 forward over each finished segment), and a camera module per block adds a per-frame term to the image tokens."""

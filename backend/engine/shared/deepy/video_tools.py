@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import base64
@@ -401,7 +401,7 @@ def side_by_side_media(source_paths: list[str], output_path: str, layout: str | 
     input_args = []
     for path, is_video in zip(source_paths, videos):
         input_args += ["-i", path] if is_video else ["-loop", "1", "-framerate", fps_text, "-i", path]
-    with TemporaryDirectory(prefix="wangp_side_by_side_") as temp_dir:
+    with TemporaryDirectory(prefix="zethus_side_by_side_") as temp_dir:
         if has_legends:
             for index, legend in enumerate(legends):
                 legend_path = os.path.join(temp_dir, f"legend_{index}.png")

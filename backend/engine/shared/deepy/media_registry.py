@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import os
@@ -103,7 +103,7 @@ def register_media(
     path: str,
     settings: dict[str, Any] | None = None,
     *,
-    source: str = "wangp",
+    source: str = "zethus",
     client_id: str = "",
     label: str | None = None,
     media_type: str | None = None,
@@ -145,7 +145,7 @@ def register_media(
         {
             "media_type": detected_type,
             "path": path,
-            "source": str(source or "wangp").strip() or "wangp",
+            "source": str(source or "zethus").strip() or "zethus",
             "client_id": str(client_id or "").strip(),
             "settings": {**(resolved_settings or {}), "gallery_media_ids": ids},
             "label": str(label or prompt_summary or _default_label(path, detected_type)).strip() or _default_label(path, detected_type),
@@ -180,7 +180,7 @@ def record_media_access(
     path: str,
     settings: dict[str, Any] | None = None,
     *,
-    source: str = "wangp",
+    source: str = "zethus",
     client_id: str = "",
     access: str,
 ) -> dict[str, Any] | None:
@@ -257,7 +257,7 @@ def sync_context_media_paths(session, file_access_policy) -> list[dict[str, Any]
             continue
         if not path.is_file() or detect_media_type(str(path)) == "any":
             continue
-        record = record_media_access(session, str(path), source="wangp", access="read")
+        record = record_media_access(session, str(path), source="zethus", access="read")
         if record is not None:
             synced.append(record)
     return synced
@@ -502,7 +502,7 @@ def _resolve_source(settings: dict[str, Any] | None) -> str:
     client_id = str((settings or {}).get("client_id", "") or "").strip()
     if client_id.startswith("ai"):
         return "deepy"
-    return "wangp"
+    return "zethus"
 
 
 def _label_from_settings(settings: dict[str, Any] | None, path: str) -> str | None:

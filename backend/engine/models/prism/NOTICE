@@ -1,4 +1,4 @@
-Prism inference adaptation for WanGP.
+Prism inference adaptation for Zethus.
 Upstream: https://github.com/Tencent-Hunyuan/Prism
 Revision: 8f0c2633f40ccf89e26f928c6d1771616caeb510
 Copyright (C) 2026 Tencent. MIT License.
@@ -9,6 +9,6 @@ LightX2V sampling recipe adapted from FlashML-org/FreeVideo (Apache-2.0):
 https://github.com/FlashML-org/FreeVideo
 Revision: 40525196a33bc7ff6a455ce9b18b74f3c827bbb1
 Sources: freevideo_engine/prism_model/sampling.py and prism_tiers.json.
-WanGP modifications: shared MMGP LoRA/weight handling, sequential layer-local
+Zethus modifications: shared MMGP LoRA/weight handling, sequential layer-local
 audio CFG, CPU BF16 conditioning cache, shared attention, host cancellation.
 The original Prism/MOVA attribution and Apache-2.0 terms remain in LICENSE.

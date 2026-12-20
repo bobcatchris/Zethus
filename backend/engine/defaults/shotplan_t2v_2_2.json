@@ -4,8 +4,8 @@
         "architecture": "shotplan_t2v_2_2",
         "description": "Wan2.2 ShotPlan with a fine-tuned high-noise expert and learnable hard-cut planning tokens controlled by prompt relay ranges.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/shotplan_wan2.2_t2v_A14B_high_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Wan2.2/resolve/main/shotplan_wan2.2_t2v_A14B_high_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/shotplan_wan2.2_t2v_A14B_high_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/shotplan_wan2.2_t2v_A14B_high_quanto_bf16_int8.safetensors"
         ],
         "URLs2": "t2v_2_2",
         "group": "wan2_2"

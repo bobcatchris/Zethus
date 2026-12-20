@@ -472,7 +472,7 @@ class TransformerArgsPreprocessor:
         latent_dtype = self._resolve_hidden_dtype(latent)
         if latent.dtype != latent_dtype:
             latent = latent.to(latent_dtype)
-        if os.environ.get("WAN2GP_GGUF_TRACE_LATENT", "") in ("1", "true", "yes") and not hasattr(
+        if os.environ.get("ZETHUS_GGUF_TRACE_LATENT", "") in ("1", "true", "yes") and not hasattr(
             self, "_gguf_latent_logged"
         ):
             self._gguf_latent_logged = True

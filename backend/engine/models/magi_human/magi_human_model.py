@@ -349,7 +349,7 @@ class MagiHumanModel:
         if image is None:
             return None
         if not torch.is_tensor(image):
-            raise ValueError("Magi Human expects image tensors prepared by WanGP.")
+            raise ValueError("Magi Human expects image tensors prepared by Zethus.")
         if image.dim() == 3:
             image = image.unsqueeze(0)
         if image.dim() == 5 and image.shape[2] == 1:
@@ -365,7 +365,7 @@ class MagiHumanModel:
         if video is None:
             return None
         if not torch.is_tensor(video):
-            raise ValueError("Magi Human expects video tensors prepared by WanGP.")
+            raise ValueError("Magi Human expects video tensors prepared by Zethus.")
         if video.dim() == 4:
             return self._coerce_image_batch(video[:, -1], batch_size)
         if video.dim() == 5:

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Learned H3 tile selection with layer-owned, MMGP-managed predictor modules."""
 
 import functools
@@ -14,14 +14,14 @@ from shared.kernels import int8_backend, kernel_policy
 from . import plans, selection, tiling
 
 
-FORMAT = "wangp-h3-veda-v1"
+FORMAT = "zethus-h3-veda-v1"
 
 
 def read_metadata(filename):
     with safe_open(filename, framework="pt", device="cpu") as reader:
         metadata = reader.metadata() or {}
     if metadata.get("format") != FORMAT:
-        raise ValueError(f"Expected a WanGP H3 Veda predictor module: {filename}")
+        raise ValueError(f"Expected a Zethus H3 Veda predictor module: {filename}")
     if tuple(int(metadata[key]) for key in ("num_layers", "num_heads", "head_dim")) != (50, 56, 128):
         raise ValueError("H3 Veda requires a 50-layer, 56-head, 128-channel predictor")
     return metadata

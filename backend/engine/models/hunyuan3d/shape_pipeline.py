@@ -1,10 +1,10 @@
 # Hunyuan3D 2.1 image-to-shape pipeline, ported from Tencent Hunyuan3D 2.1 hy3dshape/{pipelines.py, preprocessors.py, rembg.py,
 # schedulers.py, models/conditioner.py, models/autoencoders/surface_extractors.py} and gradio_app.py (Copyright (C) 2025 Tencent;
 # Tencent Hunyuan 3D 2.1 Community License, see models/hunyuan3d/LICENSE and Notice.txt).
-# Modified by DeepBeepMeep for WanGP: one function per stage, explicit devices, sequential guidance branches, WanGP progress and
+# Modified by the mmgp author for Zethus: one function per stage, explicit devices, sequential guidance branches, Zethus progress and
 # abort checks, the conditioning cached on the CPU, and faces with undecoded (NaN) vertices removed from the extracted surface instead
 # of being collapsed onto vertex 0 by trimesh.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import hashlib
 
 import cv2

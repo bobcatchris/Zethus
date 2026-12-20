@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Tile permutation of the packed H3 sequence for VSA: [prefix tiles][region tiles]..., `tile` slots per tile.
 
 Dense segments (text, keyframes, image references, audio rows) are chunked into tiles one segment at a time, in sequence order, so no

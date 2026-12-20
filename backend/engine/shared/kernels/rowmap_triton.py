@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """GEMM for MMGP row views: output columns [start, start + N) of one projection of a fused weight that interleaves its projections
 head by head, rows (heads, slots, head_dim): out[:, n] = x @ W[row(n)].T (+ b[row(n)]), row(n) = (n // HEAD) * HEAD_STRIDE + slot offset
 + n % HEAD. A tile of output columns lies within one head (BLOCK_N divides HEAD), so its weight rows are contiguous; tiles sharing rows
@@ -49,7 +49,7 @@ def _rowmap_gemm(X, W, B, OUT, M, N, K, START, SLOT_OFFSET, STRIDE_XM, STRIDE_WN
 import torch
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_rowmap_linear", 2, "Row Views")
+_TUNER = LaunchTuner("zethus_rowmap_linear", 2, "Row Views")
 # (BLOCK_M, BLOCK_N, BLOCK_K, GROUP_M, warps, stages); the first is the static configuration of calls too short to tune
 _CONFIGS = [(128, 128, 32, 8, 4, 3), (128, 128, 32, 8, 4, 4), (128, 128, 64, 8, 4, 3), (128, 128, 64, 8, 8, 3), (256, 128, 32, 8, 8, 3),
             (128, 64, 64, 8, 4, 4), (64, 128, 64, 8, 4, 4), (128, 64, 32, 8, 4, 4)]

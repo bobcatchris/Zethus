@@ -10,7 +10,7 @@
 namespace zethus::veda {
 namespace {
 
-// `int8_convrot._regular_hadamard`: h4 is WanGP's checkpoint form, not the Sylvester H4, and a group of 64 is
+// `int8_convrot._regular_hadamard`: h4 is Zethus's checkpoint form, not the Sylvester H4, and a group of 64 is
 // kron(kron(h4, h4), h4) scaled by 64 ** -0.5 = 1/8. torch.kron nests the earlier factor on the outside, so a base-4
 // digit of a row index pairs with the same level of the nest for the column index; the three factors commute, so the
 // digits can be read least significant first. Every entry is +/- 1/8, which bf16 holds exactly, so the Hadamard is

@@ -1,10 +1,10 @@
 # Hunyuan3D 2.1 shape denoiser HunYuanDiTPlain, ported from Tencent Hunyuan3D 2.1 hy3dshape/models/denoisers/hunyuandit.py and
 # moe_layers.py (Copyright (C) 2025 Tencent; Tencent Hunyuan 3D 2.1 Community License, see models/hunyuan3d/LICENSE and Notice.txt).
-# Modified by DeepBeepMeep for WanGP: inference only; self-attention through shared.attention_kit and cross-attention through
-# pay_attention on per-head q/k/v weights (rows reordered in the WanGP checkpoint, same products); the classifier-free guidance
+# Modified by the mmgp author for Zethus: inference only; self-attention through shared.attention_kit and cross-attention through
+# pay_attention on per-head q/k/v weights (rows reordered in the Zethus checkpoint, same products); the classifier-free guidance
 # branches run one after the other inside each block; the zero-image unconditional cross-attention is its exact output, the output
 # projection bias; unused options (decoupled cross-attention, attention pooling, positional embedding, timestep modulation) removed.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

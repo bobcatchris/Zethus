@@ -3,7 +3,7 @@
   "generator": "native/tools/h3_veda_golden.py",
   "kernel": {
     "source": "models/minimax_h3/veda/sparse_bf16.py",
-    "engine": "G:\\1ai\\Wan2GP",
+    "engine": "G:\\1ai\\Zethus",
     "sha256": "710a935bf1ed5beaef4515590a9172abfdb5f362016699fff581fae76e7ef96e",
     "module": "models/minimax_h3/veda/sparse_bf16.py",
     "tile": 128,

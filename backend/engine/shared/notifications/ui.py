@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,10 +28,10 @@ def create_config_ui(gr: Any, config: dict[str, Any]) -> NotificationConfigUI:
         saved_urls, storage_error = [], str(error)
     storage_error = storage_error or availability_error()
     gr.Markdown("### Remote Notifications\nEnter one or more space-separated [Apprise URLs](https://appriseit.com/services/). Prefer dedicated, revocable tokens or app passwords.")
-    with gr.Row(elem_classes=["wangp-bottom-aligned-row"]):
+    with gr.Row(elem_classes=["zethus-bottom-aligned-row"]):
         urls = gr.Textbox(value=apprise_urls_text(saved_urls), type="password", label="Apprise Destinations", info="Masked by default. Supports email, Telegram, Discord, WhatsApp gateways, webhooks, and other Apprise services.", scale=5)
         reveal = gr.Checkbox(value=False, label="Show / edit temporarily", scale=1, min_width=180)
-    secure_storage = gr.Checkbox(value=config.get(SECURE_STORAGE_KEY, False), label="Store Destinations in OS Credential Manager", info="Recommended. wgp_config.json stores only an opaque identifier; WanGP retrieves the destinations when needed. No plaintext fallback is used.")
+    secure_storage = gr.Checkbox(value=config.get(SECURE_STORAGE_KEY, False), label="Store Destinations in OS Credential Manager", info="Recommended. wgp_config.json stores only an opaque identifier; Zethus retrieves the destinations when needed. No plaintext fallback is used.")
     if storage_error:
         gr.Markdown(f"⚠️ {storage_error} Empty destinations can still be saved.")
     with gr.Row():
@@ -44,7 +44,7 @@ def create_config_ui(gr: Any, config: dict[str, Any]) -> NotificationConfigUI:
     reveal.change(fn=lambda show: gr.Textbox(type="text" if show else "password"), inputs=[reveal], outputs=[urls], show_progress="hidden", api_name=False)
 
     def test_notification(destination_urls: str) -> str:
-        result = send_notification({APPRISE_URLS_KEY: destination_urls, SECURE_STORAGE_KEY: False}, "WanGP test notification", "WanGP remote notifications are configured correctly.")
+        result = send_notification({APPRISE_URLS_KEY: destination_urls, SECURE_STORAGE_KEY: False}, "Zethus test notification", "Zethus remote notifications are configured correctly.")
         if not result["sent"]:
             return f"Notification failed: {result['error']}"
         message = f"Notification sent to {result['destinations']} destination{'s' if result['destinations'] != 1 else ''}."

@@ -4,8 +4,8 @@
         "architecture": "qwen3_tts_base",
         "description": "Qwen3 Base voice clone model with reference audio. For two-speaker dialogue, use 'Speaker 1:' and 'Speaker 2:' tags. Use Manual Split (one empty line) or Auto Split to to accelerate generation for very long speeches.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/qwen3_tts_12hz_1b7_base_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/TTS/resolve/main/qwen3_tts_12hz_1b7_base_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/qwen3_tts_12hz_1b7_base_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/TTS/resolve/main/qwen3_tts_12hz_1b7_base_quanto_bf16_int8.safetensors"
         ]
     },
     "prompt": "I checked the schedule twice, and everything lines up.",

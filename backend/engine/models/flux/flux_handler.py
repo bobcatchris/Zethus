@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import flux_help
 import torch
@@ -126,14 +126,14 @@ class family_handler():
             if flux2_klein:
                 if flux2_klein_4b:
                     text_encoder_folder = "Qwen3"
-                    text_encoder_repo = "DeepBeepMeep/Z-Image"
+                    text_encoder_repo = "the mmgp author/Z-Image"
                     text_encoder_urls = [
                         build_hf_url(text_encoder_repo, text_encoder_folder, "qwen3_bf16.safetensors"),
                         build_hf_url(text_encoder_repo, text_encoder_folder, "qwen3_quanto_bf16_int8.safetensors"),
                     ]
                 else:
                     text_encoder_folder = "qwen3_8b"
-                    text_encoder_repo = "DeepBeepMeep/Flux2"
+                    text_encoder_repo = "the mmgp author/Flux2"
                     text_encoder_urls = [
                         build_hf_url(text_encoder_repo, text_encoder_folder, "qwen3_8b_bf16.safetensors"),
                         build_hf_url(text_encoder_repo, text_encoder_folder, "qwen3_8b_quanto_bf16_int8.safetensors"),
@@ -143,16 +143,16 @@ class family_handler():
             else:
                 text_encoder_folder = "mistral3small"
                 extra_model_def["text_encoder_URLs"] = [
-                    build_hf_url("DeepBeepMeep/Flux2", text_encoder_folder, "mistral3_small_bf16.safetensors"),
-                    build_hf_url("DeepBeepMeep/Flux2", text_encoder_folder, "mistral3_small_quanto_bf16_int8.safetensors"),
+                    build_hf_url("the mmgp author/Flux2", text_encoder_folder, "mistral3_small_bf16.safetensors"),
+                    build_hf_url("the mmgp author/Flux2", text_encoder_folder, "mistral3_small_quanto_bf16_int8.safetensors"),
                 ]
                 extra_model_def["text_encoder_type"] = "mistral3"
             extra_model_def["text_encoder_folder"] = text_encoder_folder
         else:
             text_encoder_folder = "T5_xxl_1.1"
             extra_model_def["text_encoder_URLs"] = [
-                build_hf_url("DeepBeepMeep/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_bf16.safetensors"),
-                build_hf_url("DeepBeepMeep/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_quanto_bf16_int8.safetensors"),
+                build_hf_url("the mmgp author/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_bf16.safetensors"),
+                build_hf_url("the mmgp author/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_quanto_bf16_int8.safetensors"),
             ]
             extra_model_def["text_encoder_folder"] = text_encoder_folder
         if flux2_klein:
@@ -294,10 +294,10 @@ class family_handler():
         if base_model_type in ["flux2_klein_4b", "flux2_klein_9b"]:
             if base_model_type == "flux2_klein_4b":
                 text_encoder_folder = "Qwen3"
-                text_encoder_repo = "DeepBeepMeep/Z-Image"
+                text_encoder_repo = "the mmgp author/Z-Image"
             else:
                 text_encoder_folder = "qwen3_8b"
-                text_encoder_repo = "DeepBeepMeep/Flux2"
+                text_encoder_repo = "the mmgp author/Flux2"
 
             tokenizer_files = ["config.json", "generation_config.json", "added_tokens.json", "chat_template.jinja", "merges.txt", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"]
 
@@ -308,7 +308,7 @@ class family_handler():
                     "fileList": [tokenizer_files],
                 },
                 {
-                    "repoId": "DeepBeepMeep/Flux2",
+                    "repoId": "the mmgp author/Flux2",
                     "sourceFolderList": [""],
                     "fileList": [["flux2_vae.safetensors"]],
                 },
@@ -316,7 +316,7 @@ class family_handler():
         elif test_flux2(base_model_type):
             ret = [
                 {
-                "repoId": "DeepBeepMeep/Flux2",
+                "repoId": "the mmgp author/Flux2",
                 "sourceFolderList": ["mistral3small", ""],
                 "fileList": [
                     [ "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "processor_config.json", "config.json", "preprocessor_config.json", "chat_template.jinja", ],
@@ -327,19 +327,19 @@ class family_handler():
         else:
             ret = [
                 {  
-                "repoId" : "DeepBeepMeep/LTX_Video", 
+                "repoId" : "the mmgp author/LTX_Video", 
                 "sourceFolderList" :  ["T5_xxl_1.1"],
                 "fileList" : [ ["added_tokens.json", "special_tokens_map.json", "spiece.model", "tokenizer_config.json"]  ]   
                 },
                 {  
-                "repoId" : "DeepBeepMeep/HunyuanVideo", 
+                "repoId" : "the mmgp author/HunyuanVideo", 
                 "sourceFolderList" :  [  "clip_vit_large_patch14",   ],
                 "fileList" :[ 
                                 ["text_config.json", "merges.txt", "model.safetensors", "preprocessor_config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"],
                                 ]
                 },
                 {  
-                "repoId" : "DeepBeepMeep/Flux", 
+                "repoId" : "the mmgp author/Flux", 
                 "sourceFolderList" :  ["",],
                 "fileList" : [ ["flux_vae.safetensors"] ]   
                 }]
@@ -347,7 +347,7 @@ class family_handler():
             if base_model_type in ["flux_dev_uso"]:
                 ret += [
                     {  
-                    "repoId" : "DeepBeepMeep/Flux", 
+                    "repoId" : "the mmgp author/Flux", 
                     "sourceFolderList" :  ["siglip-so400m-patch14-384"],
                     "fileList" : [ ["vision_config.json", "preprocessor_config.json", "model.safetensors"] ]   
                     }]
@@ -356,7 +356,7 @@ class family_handler():
             if base_model_type in ["flux_dev_kontext_dreamomni2"]:
                 ret += [
                     {  
-                    "repoId" : "DeepBeepMeep/Flux", 
+                    "repoId" : "the mmgp author/Flux", 
                     "sourceFolderList" :  ["Qwen2.5-VL-7B-DreamOmni2"],
                     "fileList" : [ ["Qwen2.5-VL-7B-DreamOmni2_quanto_bf16_int8.safetensors", "merges.txt", "tokenizer_config.json", "config.json", "vocab.json", "video_preprocessor_config.json", "preprocessor_config.json", "chat_template.jinja"] ]
                     }]

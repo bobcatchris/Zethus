@@ -1,8 +1,8 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Setting-name validation shared by every generation entry point.
 
 Accepted names are the shared catalog in models/_settings.json, the non-setting keys that travel with
-settings (identity, versioning, UI transport and the metadata WanGP writes into saved media), and retired
+settings (identity, versioning, UI transport and the metadata Zethus writes into saved media), and retired
 names that older saved settings, queues and defaults may still carry; retired names are ignored rather than rejected.
 Other media metadata (written by tools and plugins) is not a setting: split_settings separates it before reuse.
 """

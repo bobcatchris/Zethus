@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Shared dispatch for video/audio activation kernels.
 
 Streaming schedules, temporal history, and neighborhood topology stay with the
@@ -143,7 +143,7 @@ def silu_(x, chunk_bytes=256 << 20):
 
 def group_norm_silu(x, norm, dtype, chunk_bytes=256 << 20):
     """silu(norm(x)) of a 2-D GroupNorm (N, C, H, W) as computed under autocast: normalization and SiLU in FP32, rounded once to dtype;
-    x is borrowed. The WanGP kernel allocates only the output (shared.kernels.group_norm_silu). PyTorch: by chunks of groups (the FP32
+    x is borrowed. The Zethus kernel allocates only the output (shared.kernels.group_norm_silu). PyTorch: by chunks of groups (the FP32
     copies autocast would make), each rounded right away, so that neither the FP32 copy of x nor the FP32 result is allocated in full."""
     valid = _norm_silu is not None and norm.affine and _norm_silu.eligible(x, norm.num_groups, dtype)
     if choose("GroupNorm + SiLU", owned_triton=valid) is not None:

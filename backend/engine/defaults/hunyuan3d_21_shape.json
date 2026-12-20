@@ -4,8 +4,8 @@
         "architecture": "hunyuan3d_21_shape",
         "description": "Tencent Hunyuan3D 2.1 shape model: one picture of an object to a 3D mesh (GLB, geometry only).",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/hunyuan3d_21_dit_fp16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/hunyuan3d_21_dit_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/hunyuan3d_21_dit_fp16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/hunyuan3d_21_dit_int8_convrot.safetensors"
         ]
     },
     "prompt": "red toy robot",

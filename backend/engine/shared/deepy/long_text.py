@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import hashlib
@@ -124,7 +124,7 @@ def long_text_system_instructions(policy) -> str:
         "Use rg(arguments) for bounded, read-only text search. Its syntax is rg options plus one pattern, then `--` and authorized @alias paths; omit paths to search the temporary workspace. "
         "Use append_text(file_path, text) to create a missing UTF-8 file or append exact literal text; include every intended newline and do not prefix lines with patch markers. "
         "Use edit(file_path, old_string, new_string, replace_all=false) for exact replacement. Search for enough local context that old_string occurs once, preserve its whitespace and line endings exactly, then search or read back the changed area. "
-        f"A generation prompt may be the exact reference `@file(\"{workspace}/prompt.txt\")`; WanGP snapshots the UTF-8 file into the queued task and preserves blank-line sliding-window boundaries."
+        f"A generation prompt may be the exact reference `@file(\"{workspace}/prompt.txt\")`; Zethus snapshots the UTF-8 file into the queued task and preserves blank-line sliding-window boundaries."
     )
 
 
@@ -149,7 +149,7 @@ def ensure_ripgrep() -> Path:
         if target.is_file():
             return target
         url = f"https://github.com/BurntSushi/ripgrep/releases/download/{_RIPGREP_VERSION}/{asset_name}"
-        request = urllib.request.Request(url, headers={"User-Agent": "WanGP-Deepy"})
+        request = urllib.request.Request(url, headers={"User-Agent": "Zethus-Deepy"})
         with urllib.request.urlopen(request, timeout=60) as response:
             archive = response.read(32 * 1024 * 1024 + 1)
         if len(archive) > 32 * 1024 * 1024:

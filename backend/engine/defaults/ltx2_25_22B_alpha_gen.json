@@ -5,7 +5,7 @@
         "description": "Extract a soft grayscale alpha matte from a source video, optionally restrict it with a selection mask, and export the original RGB with alpha as PNG ZIP or ProRes 4444.",
         "URLs": "ltx2_25_22B_distilled",
         "loras": [
-            "https://huggingface.co/DeepBeepMeep/LTX-2/resolve/main/loras/ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors"
+            "https://huggingface.co/the mmgp author/LTX-2/resolve/main/loras/ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors"
         ],
         "loras_multipliers": [
             1

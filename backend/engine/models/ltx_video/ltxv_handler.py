@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import LTXV_HELP
 import torch
@@ -18,8 +18,8 @@ class family_handler():
 
         text_encoder_folder = "T5_xxl_1.1"
         extra_model_def["text_encoder_URLs"] = [
-            build_hf_url("DeepBeepMeep/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_bf16.safetensors"),
-            build_hf_url("DeepBeepMeep/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_quanto_bf16_int8.safetensors"),
+            build_hf_url("the mmgp author/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_bf16.safetensors"),
+            build_hf_url("the mmgp author/LTX_Video", text_encoder_folder, "T5_xxl_1.1_enc_quanto_bf16_int8.safetensors"),
         ]
         extra_model_def["text_encoder_folder"] = text_encoder_folder
 
@@ -73,7 +73,7 @@ class family_handler():
     @staticmethod
     def query_model_files(computeList, base_model_type, model_def=None):
         return {
-            "repoId" : "DeepBeepMeep/LTX_Video", 
+            "repoId" : "the mmgp author/LTX_Video", 
             "sourceFolderList" :  ["T5_xxl_1.1",  ""  ],
             "fileList" : [ ["added_tokens.json", "special_tokens_map.json", "spiece.model", "tokenizer_config.json"], ["ltxv_0.9.7_VAE.safetensors", "ltxv_0.9.7_spatial_upscaler.safetensors", "ltxv_scheduler.json"] ]   
         }

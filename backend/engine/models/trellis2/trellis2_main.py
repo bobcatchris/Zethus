@@ -1,7 +1,7 @@
 # TRELLIS.2 image-to-3D pipeline, inference port of microsoft/TRELLIS.2 (trellis2/pipelines/trellis2_image_to_3d.py, MIT License, see
 # LICENSE in this folder): sparse structure flow, shape flow (512, 1024 or a 512 -> 1024/1536 cascade), texture flow, then the
 # shape and texture decoders, mesh extraction and a PBR GLB.
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import hashlib
 import json
 import os

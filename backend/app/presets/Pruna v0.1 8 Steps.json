@@ -1,6 +1,6 @@
 {
     "activated_loras": [
-        "https://huggingface.co/DeepBeepMeep/Qwen_image_2/resolve/main/loras/p_qwen_image_2.1_8step_v0.1.safetensors"
+        "https://huggingface.co/the mmgp author/Qwen_image_2/resolve/main/loras/p_qwen_image_2.1_8step_v0.1.safetensors"
     ],
     "loras_multipliers": "1",
     "num_inference_steps": 8,

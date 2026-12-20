@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The Worlds explorer's menus for an EVOKE world (shared.utils.world_exploration): moves of whole 1.5 s chunks, no quality choice (three
 fixed pyramid forwards), and the memory as the video the world keeps in its memory, counted in latent frames (the explorer's unit)."""
 from shared.utils.world_instructions import CAMERA_CONTROLS
@@ -30,5 +30,5 @@ def explorer_menus(manifest):
                             "when the menu is open, not more time",
             "defaults": {"seconds": 1.5, "steps": 3, "memory": memory_frames(DEFAULT_MEMORY_SECONDS)},
             # the world's memory replaces the start image; the world keeps its own size (worlds made before start images were cropped
-            # can have another one): the task gives the model's locked resolution only to pass WanGP's check
+            # can have another one): the task gives the model's locked resolution only to pass Zethus's check
             "task": {"video_length": CHUNK_FRAMES, "image_prompt_type": "", "resolution": "640x384"}}

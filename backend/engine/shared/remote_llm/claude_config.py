@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -24,9 +24,9 @@ class ClaudeConfigUI:
 
 
 def create_claude_config_ui(gr, profile: dict[str, Any], *, visible: bool, lock_config: bool) -> ClaudeConfigUI:
-    with gr.Group(visible=visible, elem_classes=["wangp-transparent-group"]) as group:
-        gr.Markdown(f"**Claude Code setup** — install the compatible Python bridge with `pip install {CLAUDE_SDK_INSTALL_SPEC}`. Do not use an unpinned SDK upgrade because current releases replace WanGP's MCP/Pydantic stack. WanGP automatically reuses Claude Code from PATH or compatible VS Code, Cursor, Windsurf, and VS Code Insiders extensions. Authenticate Claude Code once before using it in WanGP. [Authentication help]({CLAUDE_AUTH_DOCS_URL})")
-        with gr.Row(elem_classes=["wangp-bottom-aligned-row"]):
+    with gr.Group(visible=visible, elem_classes=["zethus-transparent-group"]) as group:
+        gr.Markdown(f"**Claude Code setup** — install the compatible Python bridge with `pip install {CLAUDE_SDK_INSTALL_SPEC}`. Do not use an unpinned SDK upgrade because current releases replace Zethus's MCP/Pydantic stack. Zethus automatically reuses Claude Code from PATH or compatible VS Code, Cursor, Windsurf, and VS Code Insiders extensions. Authenticate Claude Code once before using it in Zethus. [Authentication help]({CLAUDE_AUTH_DOCS_URL})")
+        with gr.Row(elem_classes=["zethus-bottom-aligned-row"]):
             executable = gr.Textbox(value=profile["executable"], label="Claude executable (`claude` = auto-detect)")
             model = gr.Dropdown(choices=claude_model_choices(profile["model_catalog"], profile["model"]), value=profile["model"], allow_custom_value=True, label="Claude model")
             reasoning_effort = gr.Dropdown(choices=claude_reasoning_effort_choices(profile["model_catalog"], profile["model"], profile["reasoning_effort"]), value=profile["reasoning_effort"], allow_custom_value=True, label="Reasoning effort")

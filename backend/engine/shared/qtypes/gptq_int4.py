@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Symmetric INT4 weights with FP16 scales per group of 128 input columns (GPTQ without activation order, zero point 8), as routed
 expert banks. Each byte holds two columns, the even one in its low nibble: the rows of a GPTQ qweight [in / 8, out] int32 tensor,
 transposed and read as bytes. The banks optionally apply a ConvRot rotation (the weights quantized after a regular Hadamard

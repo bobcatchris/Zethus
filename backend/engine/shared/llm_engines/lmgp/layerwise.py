@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """GPU segments of hybrid CPU/GPU autoregressive decoders.
 
 The sequence loop stays in Python for CPU experts. MMGP graphs each GPU segment,

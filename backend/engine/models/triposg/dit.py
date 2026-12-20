@@ -4,12 +4,12 @@
 # This code is based on Tencent HunyuanDiT, licensed under the Tencent Hunyuan Community License Agreement (see
 # LICENSE_TENCENT_HUNYUAN_DIT.txt in this folder): Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement,
 # Copyright (C) 2024 Tencent. All Rights Reserved. The trademark rights of "Tencent Hunyuan" are owned by Tencent or its affiliate.
-# Modified by DeepBeepMeep for WanGP: inference only, without diffusers; self-attention through shared.attention_kit and cross-attention
-# through pay_attention on per-head q/k/v weights (rows reordered in the WanGP checkpoint, same products); the classifier-free
+# Modified by the mmgp author for Zethus: inference only, without diffusers; self-attention through shared.attention_kit and cross-attention
+# through pay_attention on per-head q/k/v weights (rows reordered in the Zethus checkpoint, same products); the classifier-free
 # guidance branches run one after the other inside each block; the zero-image unconditional cross-attention is its exact output, the
 # output projection bias; PartCrafter's global attention blocks attend the tokens of all parts joined (its cross-attention, whose
 # image keys are the same for every part, is computed once for all parts, as its global blocks do).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

@@ -1,4 +1,4 @@
-"""Minimal MPS inference test for Wan2GP - loads the 1.3B model and runs one forward pass."""
+"""Minimal MPS inference test for Zethus - loads the 1.3B model and runs one forward pass."""
 import os, sys, gc, time
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -6,7 +6,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 print("=" * 60)
-print("Wan2GP MPS Inference Test")
+print("Zethus MPS Inference Test")
 print("=" * 60)
 
 # Step 1: Apply MPS patch early

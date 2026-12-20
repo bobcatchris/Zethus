@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Opt-in HTTP/Xet download cancellation and progress, scoped to the calling thread."""
 
 import os
@@ -22,8 +22,8 @@ def check_download_cancelled(gen):
         raise DownloadCancelled("Download cancelled")
 
 
-_current_download = ContextVar("wangp_download", default=None)
-_operation_download_gen = ContextVar("wangp_download_gen", default=None)
+_current_download = ContextVar("zethus_download", default=None)
+_operation_download_gen = ContextVar("zethus_download_gen", default=None)
 
 
 def resolve_download_gen(gen=None):
@@ -148,7 +148,7 @@ def _xet_get(*, incomplete_path, xet_file_data, headers, expected_size=None, dis
     progress = _current_download.get()
     check_download_cancelled(progress.gen)
     session = XetSession()
-    waiter = ThreadPoolExecutor(max_workers=1, thread_name_prefix="wangp-xet-download")
+    waiter = ThreadPoolExecutor(max_workers=1, thread_name_prefix="zethus-xet-download")
     try:
         connection = hf.refresh_xet_connection_info(file_data=xet_file_data, headers=headers)
         check_download_cancelled(progress.gen)
@@ -189,7 +189,7 @@ def _xet_get(*, incomplete_path, xet_file_data, headers, expected_size=None, dis
 def install_hf_download_patch():
     from huggingface_hub import file_download as hf
 
-    if getattr(hf.http_get, "_wangp_download_patch", False):
+    if getattr(hf.http_get, "_zethus_download_patch", False):
         return
     original_http_get = hf.http_get
     original_xet_get = hf.xet_get
@@ -220,7 +220,7 @@ def install_hf_download_patch():
             incomplete_path.unlink(missing_ok=True)
             raise
 
-    http_get._wangp_download_patch = True
+    http_get._zethus_download_patch = True
     hf.http_get = http_get
     hf.xet_get = xet_get
     hf._download_to_tmp_and_move = download_to_tmp_and_move

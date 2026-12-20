@@ -61,11 +61,11 @@
     "output_filename": "",
     "mode": "",
     "activated_loras": [
-        "https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/main/loras_accelerators/Wan21_I2V_14B_lightx2v_cfg_step_distill_lora_rank64.safetensors"
+        "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/loras_accelerators/Wan21_I2V_14B_lightx2v_cfg_step_distill_lora_rank64.safetensors"
     ],
-    "type": "WanGP v11 by DeepBeepMeep - Infinitetalk Single Speaker 480p 14B",
+    "type": "Zethus v11 by the mmgp author - Infinitetalk Single Speaker 480p 14B",
     "settings_version": 2.55,
-    "model_filename": "https://huggingface.co/DeepBeepMeep/Wan2.1/resolve/main/wan2.1_image2video_480p_14B_quanto_mbf16_int8.safetensors",
+    "model_filename": "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan2.1_image2video_480p_14B_quanto_mbf16_int8.safetensors",
     "model_type": "infinitetalk",
     "prompt_enhancer": "T"
 }

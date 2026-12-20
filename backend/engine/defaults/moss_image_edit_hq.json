@@ -7,10 +7,10 @@
         "moss_edit_variant": "hq_v4",
         "description": "Edit a reference image with text using the community MOSS Image Edit HQ v4 adapter on SFT. It targets localized changes and preservation of surrounding details, using the same 5B base with a larger editing adapter than Edit SFT. Up to four references are accepted, but multi-image compositing is limited and unchanged pixels are not guaranteed.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/Moss/resolve/main/moss_image_sft_bf16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/Moss/resolve/main/moss_image_sft_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_sft_bf16.safetensors",
+            "https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_sft_int8_convrot.safetensors"
         ],
-        "loras": ["https://huggingface.co/DeepBeepMeep/Moss/resolve/main/moss_image_edit_hq_v4_lora_bf16.safetensors"]
+        "loras": ["https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_edit_hq_v4_lora_bf16.safetensors"]
     },
     "prompt": "Change only the jacket to dark blue. Preserve the person's face, hair, pose, background and lighting.",
     "negative_prompt": "",

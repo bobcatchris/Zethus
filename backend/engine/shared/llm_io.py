@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
@@ -27,7 +27,7 @@ def configure_llm_io(folder: str | os.PathLike[str] | None) -> Path | None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         _LOG_PATH = target / f"llm_io_{stamp}_{os.getpid()}.log"
         _LOG_PATH.write_text(
-            "WanGP LLM I/O transcript\n"
+            "Zethus LLM I/O transcript\n"
             "Text is preserved verbatim. Non-text content is written using its known type/name, token IDs, or numeric values.\n"
             "Binary media is represented by source, media type, dimensions, and size; encoded binary bodies are not dumped.\n\n",
             encoding="utf-8",

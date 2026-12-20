@@ -1,8 +1,8 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Screenshots of public web pages for Deepy's web toolbox. Playwright (Apache-2.0) drives the Edge or Chrome installed on the machine (or
 Playwright's own Chromium) with a fresh profile: the user's browser profile, passwords and sign-ins are never used, only the session's cookie
 jar. All the browser's traffic goes through a small proxy running beside it, which connects only to public addresses it resolved itself: every
-request of the page, each redirect hop, WebSockets and HTTPS tunnels alike, so a page cannot make the browser reach WanGP's server or the local
+request of the page, each redirect hop, WebSockets and HTTPS tunnels alike, so a page cannot make the browser reach Zethus's server or the local
 network. The proxy relays HTTPS as it is (sites see the browser's own connection); service workers and media streams are refused."""
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def _browser_cookies(cookies: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def capture(url: str, target: Path, check_public: Callable[[str], None], *, width: int, height: int, full_page: bool, wait_s: float, cookies: list[dict[str, Any]], hide_overlays: bool = True) -> dict[str, Any]:
-    """Screenshot url into target (PNG), on a thread with an event loop of its own: WanGP sets the selector event loop policy on Windows,
+    """Screenshot url into target (PNG), on a thread with an event loop of its own: Zethus sets the selector event loop policy on Windows,
     whose loops cannot start the browser driver's process, so this loop is a Proactor loop there (the process-wide policy is left as it is)."""
     outcome: dict[str, Any] = {}
 

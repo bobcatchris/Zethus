@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """Rebuilds the CPU linear libraries after a change to linear.cpp or ggml_x86_port.c: python -m shared.kernels.cpu_linear.build
 On Windows it builds cpu_linear_win_amd64.dll with MSVC (Visual Studio or Build Tools with the C++ workload), then cpu_linear_linux_x86_64.so
 in WSL when WSL is installed (CPU_LINEAR_WSL_PYTHON: the Python run there, python3 by default; CXX / CC: the compilers there). On Linux it

@@ -148,7 +148,7 @@ def generate_image(
     batch_size = max(1, int(batch_size))
 
     # Single-reference edits are unstable on low/non-native canvases. Use the
-    # upstream reference canvas internally, then resize to WanGP's requested size.
+    # upstream reference canvas internally, then resize to Zethus's requested size.
     preresized_ref_pil = None
     if ref_count == 1:
         pil_orig = (ref_images[0] if ref_images else Image.open(ref_image_paths[0])).convert("RGB")

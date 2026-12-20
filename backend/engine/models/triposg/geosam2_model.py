@@ -3,10 +3,10 @@
 # sam/lora.py, sam/mask_decoder.py, sam/prompt_encoder.py, sam/transformer.py, memory_attention.py, memory_encoder.py,
 # position_encoding.py, feature_fusion.py, sam2_utils.py} (Copyright (c) Meta Platforms, Inc. and affiliates; modifications copyright
 # 2025 VAST-AI-Research and the GeoSAM2 authors; Apache License 2.0, see LICENSE_GeoSAM2 and NOTICE_GeoSAM2 in this folder).
-# Modified by DeepBeepMeep for WanGP: inference only, built in Python from geosam2.json instead of Hydra; attention through pay_attention
+# Modified by the mmgp author for Zethus: inference only, built in Python from geosam2.json instead of Hydra; attention through pay_attention
 # (SDPA, whose head sizes 56/16/256 the quantized backends do not take); tensors created on explicit devices; the training paths, the
 # unused SAM2 options and the image/video predictor plumbing removed (the propagation logic lives in geosam2_main.py).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import copy
 import math
 

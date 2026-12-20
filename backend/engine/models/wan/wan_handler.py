@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import wan_help
 
@@ -199,8 +199,8 @@ class family_handler():
             extra_model_def["compile"] = ["transformer","transformer2"]
         text_encoder_folder = "umt5-xxl"
         text_encoder_urls = [
-            build_hf_url("DeepBeepMeep/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
-            build_hf_url("DeepBeepMeep/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
+            build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
+            build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
         ]
         extra_model_def["i2v_class"] = i2v =  test_class_i2v(base_model_type)
         extra_model_def["t2v_class"] = t2v =  test_class_t2v(base_model_type)
@@ -213,7 +213,7 @@ class family_handler():
         extra_model_def["wan_5B_class"] = wan_5B = test_wan_5B(base_model_type)
         extra_model_def["tiny_vae_architecture"] = "ti2v_2_2" if wan_5B else "t2v"
         extra_model_def["vace_class"] = vace_class = test_vace(base_model_type)
-        # control videos and masks in uint8 (VACE / Animate 2: WanGP's preprocessing, SCAIL-2 / SteadyDancer: their own preprocessors)
+        # control videos and masks in uint8 (VACE / Animate 2: Zethus's preprocessing, SCAIL-2 / SteadyDancer: their own preprocessors)
         extra_model_def["uint8_guides"] = vace_class or base_model_type in ["animate2", "steadydancer"] or test_scail2(base_model_type)
         extra_model_def["bernini_class"] = bernini = test_bernini(base_model_type)
         extra_model_def["shotplan"] = shotplan = test_shotplan(base_model_type)
@@ -996,7 +996,7 @@ class family_handler():
     def query_model_files(computeList, base_model_type, model_def=None):
         download_def = []
         if base_model_type == "kiwi_edit":
-            kiwi_mllm_repo_id = model_def.get("kiwi_mllm_repo_id", "DeepBeepMeep/Wan2.2")
+            kiwi_mllm_repo_id = model_def.get("kiwi_mllm_repo_id", "the mmgp author/Wan2.2")
             kiwi_mllm_folder = model_def.get("kiwi_mllm_folder", "kiwi_mllm_encoder_instruct_reference")
             kiwi_mllm_files = ["config.json", "diffusion_pytorch_model.safetensors", "added_tokens.json", "chat_template.jinja", "merges.txt", "preprocessor_config.json", "qwen_config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "video_preprocessor_config.json", "vocab.json"]
             download_def.append({"repoId": kiwi_mllm_repo_id, "sourceFolderList": [kiwi_mllm_folder], "fileList": [kiwi_mllm_files]})
@@ -1004,14 +1004,14 @@ class family_handler():
             if embedder_files: download_def.append({"repoId": kiwi_mllm_repo_id, "sourceFolderList": [""], "fileList": [embedder_files]})
         else:
             download_def  += [{
-                "repoId" : "DeepBeepMeep/Wan2.1", 
+                "repoId" : "the mmgp author/Wan2.1", 
                 "sourceFolderList" :  ["umt5-xxl" ],
                 "fileList" : [ ["special_tokens_map.json", "spiece.model", "tokenizer.json", "tokenizer_config.json"] ]   
             }]
 
         if test_wan_5B(base_model_type):
             download_def += [    {
-                "repoId" : "DeepBeepMeep/Wan2.2", 
+                "repoId" : "the mmgp author/Wan2.2", 
                 "sourceFolderList" :  [""],
                 "fileList" : [ [ "Wan2.2_VAE.safetensors"]  ]
             }]
@@ -1020,7 +1020,7 @@ class family_handler():
             if base_model_type in ["fantasy"]:
                 wan_files.append("fantasy_proj_model.safetensors")
             download_def += [{
-                "repoId" : "DeepBeepMeep/Wan2.1", 
+                "repoId" : "the mmgp author/Wan2.1", 
                 "sourceFolderList" :  ["xlm-roberta-large", ""  ],
                 "fileList" : [ [ "models_clip_open-clip-xlm-roberta-large-vit-huge-14-bf16.safetensors", "sentencepiece.bpe.model", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"], wan_files ]   
             }]
@@ -1028,7 +1028,7 @@ class family_handler():
         if base_model_type == "scail" or test_scail2(base_model_type):
             download_def += [
                 {
-                    "repoId": "DeepBeepMeep/Wan2.1",
+                    "repoId": "the mmgp author/Wan2.1",
                     "sourceFolderList": ["pose"],
                     "fileList": [["nlf_l_multi_0.3.2.eager.safetensors", "nlf_l_multi_0.3.2.eager.meta.json"]],
                 }

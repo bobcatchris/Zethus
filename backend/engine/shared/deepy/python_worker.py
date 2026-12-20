@@ -1,9 +1,9 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deepy's Python sandbox worker: a persistent interpreter that runs the assistant's code in a separate, contained process.
 
 Started by shared.deepy.python_sandbox as `python -I -B -u -X utf8 python_worker.py <sandbox root> <json config>`: isolated mode, so
 neither the environment nor the current directory can inject modules, and this file imports only the standard library and the
-allowed third-party libraries, never WanGP.
+allowed third-party libraries, never Zethus.
 
 Protocol (JSON lines, UTF-8): the host writes {"id", "op": "run", "code"} or {"id", "op": "ping"}; the worker answers with the same id.
 While code runs, the worker may ask the host for something ({"rpc": {"op": "path", ...}}) and reads the host's {"value"} or
@@ -12,7 +12,7 @@ While code runs, the worker may ask the host for something ({"rpc": {"op": "path
 Containment inside this process (the host adds OS limits: separate process, job object or rlimits, low integrity on Windows):
 the assistant's code gets its own builtins with a guarded __import__ (allowlist below; library-internal imports stay unguarded so
 numpy and PIL work), guarded open / os functions (writes only inside the sandbox folder, reads inside it, in the interpreter
-installation, in the font folders and in paths granted by wangp.path), no process or network functions. Importing this module has
+installation, in the font folders and in paths granted by zethus.path), no process or network functions. Importing this module has
 no side effects; main() applies the guards."""
 import ast
 import builtins
@@ -38,7 +38,7 @@ ALLOWED_MODULES = {
     # time and files (os and io functions are guarded)
     "time", "datetime", "calendar", "zoneinfo", "locale", "os", "pathlib", "glob", "fnmatch", "tempfile", "shutil", "stat", "filecmp",
     # third-party, CPU only
-    "numpy", "PIL", "scipy", "skimage", "cv2", "matplotlib", "mpl_toolkits", "soundfile", "sympy", "pandas", "resvg_py", "pypdf", "wangp",
+    "numpy", "PIL", "scipy", "skimage", "cv2", "matplotlib", "mpl_toolkits", "soundfile", "sympy", "pandas", "resvg_py", "pypdf", "zethus",
 }
 LIBRARY_SUMMARY = "standard library (math, random, re, json, csv, textwrap, datetime, pathlib, zipfile, wave, colorsys, ...), numpy, PIL, scipy, skimage, cv2, matplotlib (Agg), soundfile, sympy, pandas, pypdf (PdfReader: text of a PDF)"
 _REMOVED_OS = ("system", "popen", "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe", "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv",
@@ -69,11 +69,11 @@ def _under(key: str, prefix: str) -> bool:
 
 
 _ALIASES: dict[str, str] = {}
-_ALIAS_ROOTS: set[str] = set()  # local folders of the authorized roots seen so far (a write under one is pointed to wangp.io)
+_ALIAS_ROOTS: set[str] = set()  # local folders of the authorized roots seen so far (a write under one is pointed to zethus.io)
 
 
 def _real(path):
-    """An authorized @alias/... path (what wangp.listdir and the other tools return) becomes its local path, resolved once by the host and readable afterwards; other paths are returned as they are."""
+    """An authorized @alias/... path (what zethus.listdir and the other tools return) becomes its local path, resolved once by the host and readable afterwards; other paths are returned as they are."""
     if isinstance(path, str) and path.startswith("@") and len(path) > 1:
         if path not in _ALIASES:
             found = _rpc({"op": "realpath", "ref": path})
@@ -89,9 +89,9 @@ def _real(path):
 
 
 def _outside_write(path, what: str) -> PermissionError:
-    """Writing into an authorized folder outside the sandbox (an @alias path or a listed file's local path) goes through wangp.io."""
-    return PermissionError(f"The sandbox cannot change {os.fspath(path)!s} directly ({what}): authorized folders outside the sandbox change through wangp.io in the same script, "
-                           "e.g. wangp.io('mkdir', path='@test/new'), then wangp.io('move', source=e['path'], destination='@test/new/' + e['name']) for each file (copy the same way). "
+    """Writing into an authorized folder outside the sandbox (an @alias path or a listed file's local path) goes through zethus.io."""
+    return PermissionError(f"The sandbox cannot change {os.fspath(path)!s} directly ({what}): authorized folders outside the sandbox change through zethus.io in the same script, "
+                           "e.g. zethus.io('mkdir', path='@test/new'), then zethus.io('move', source=e['path'], destination='@test/new/' + e['name']) for each file (copy the same way). "
                            "New files are saved inside the sandbox (out/x.png), then copied there.")
 
 
@@ -109,12 +109,12 @@ def _check(path, writing: bool, what: str) -> None:
     if writing and (key in GRANTED or any(_under(key, prefix) for prefix in _ALIAS_ROOTS)):
         raise _outside_write(path, what)
     verb = "write" if writing else "read"
-    raise PermissionError(f"The sandbox cannot {verb} {os.fspath(path)!s} ({what}). Write inside the sandbox folder, which is the working directory (relative paths such as 'out/x.png' or 'tmp/frames'); read authorized files by their @alias path (open('@test/a.txt'), PIL.Image.open('@outputs/x.png')) or Gallery media through wangp.path(media_id). Copying or moving files between folders is wangp.io('copy' / 'move', ...).")
+    raise PermissionError(f"The sandbox cannot {verb} {os.fspath(path)!s} ({what}). Write inside the sandbox folder, which is the working directory (relative paths such as 'out/x.png' or 'tmp/frames'); read authorized files by their @alias path (open('@test/a.txt'), PIL.Image.open('@outputs/x.png')) or Gallery media through zethus.path(media_id). Copying or moving files between folders is zethus.io('copy' / 'move', ...).")
 
 
 def _guarded_open(file, mode="r", *args, **kwargs):
     if isinstance(file, str) and file.startswith("@") and any(flag in str(mode) for flag in "wax+"):
-        raise PermissionError(f"The sandbox cannot write {file}: save the file inside the sandbox (out/result.csv, scratch/x.png), then copy it there with wangp.io('copy', source='@documents/sandbox/out/result.csv', destination={file!r}).")
+        raise PermissionError(f"The sandbox cannot write {file}: save the file inside the sandbox (out/result.csv, scratch/x.png), then copy it there with zethus.io('copy', source='@documents/sandbox/out/result.csv', destination={file!r}).")
     file = _real(file)
     _check(file, any(flag in str(mode) for flag in "wax+"), "open")
     return _real_open(file, mode, *args, **kwargs)
@@ -206,7 +206,7 @@ def _guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
         raise ImportError("Relative imports are not available in the sandbox.")
     top = name.partition(".")[0]
     if top not in ALLOWED_MODULES:
-        raise ImportError(f"'{top}' is not available in the sandbox. Available: {LIBRARY_SUMMARY}. No processes, raw network, GPU or ffmpeg: generate media with WanGP's models, cut or mix with its toolbox, download with wangp.download(url).")
+        raise ImportError(f"'{top}' is not available in the sandbox. Available: {LIBRARY_SUMMARY}. No processes, raw network, GPU or ffmpeg: generate media with Zethus's models, cut or mix with its toolbox, download with zethus.download(url).")
     return _real_import(name, globals, locals, fromlist, level)
 
 
@@ -289,8 +289,8 @@ def _external_references(markup: str) -> list[str]:
     return found
 
 
-def _build_wangp_module() -> types.ModuleType:
-    module = types.ModuleType("wangp", "WanGP helpers inside the Python sandbox: path, font, svg, publish_video, call, toolbox, inspect, generate, listdir, io, progress, out, root.")
+def _build_zethus_module() -> types.ModuleType:
+    module = types.ModuleType("zethus", "Zethus helpers inside the Python sandbox: path, font, svg, publish_video, call, toolbox, inspect, generate, listdir, io, progress, out, root.")
     module.root = "."  # the sandbox folder is the working directory: relative paths, not virtual @documents paths
     module.out = "out"
 
@@ -301,7 +301,7 @@ def _build_wangp_module() -> types.ModuleType:
         if not ref.startswith("@") and not os.path.isabs(ref) and os.path.isfile(ref):  # the sandbox's own file ('out/x.png'): already readable here
             return os.path.abspath(ref)
         if ref.startswith(("@documents/sandbox", "@documents\\sandbox")) or ref in (".", "out", "tmp"):
-            raise ValueError("The sandbox folder is the working directory: use relative paths such as 'out/clip.png' or 'tmp/frames/*.png' directly; wangp.path is for Gallery media ids and other authorized files.")
+            raise ValueError("The sandbox folder is the working directory: use relative paths such as 'out/clip.png' or 'tmp/frames/*.png' directly; zethus.path is for Gallery media ids and other authorized files.")
         value = _rpc({"op": "path", "ref": ref})
         GRANTED.add(_key(value))
         return value
@@ -315,7 +315,7 @@ def _build_wangp_module() -> types.ModuleType:
             raise ValueError(f"The SVG references external files ({references[0]}); embed images as data: URIs or draw them with PIL.")
         if any(value is not None and not 1 <= int(value) <= MAX_SVG_SIDE for value in (width, height)):
             raise ValueError(f"width and height must be between 1 and {MAX_SVG_SIDE} pixels.")
-        import io  # the module, not the wangp.io helper defined beside this function
+        import io  # the module, not the zethus.io helper defined beside this function
         image = Image.open(io.BytesIO(bytes(resvg_py.svg_to_bytes(svg_string=markup, width=width, height=height, background=background))))
         image.load()
         if max(image.size) > MAX_SVG_SIDE:
@@ -485,12 +485,12 @@ def _build_wangp_module() -> types.ModuleType:
         return toolbox("remux_media", video_id=item["media_id"], audio_ids=[sound["media_id"]], mode="replace", name=str(name))
 
     def call(tool: str, action: str | None = None, arguments: dict | None = None, **kwargs) -> dict:
-        """Run one of WanGP's tools exactly as Deepy would and return its result dict: wangp_toolbox (media utilities and inspections), wangp_io
-        (file actions), wangp_generate (settings=), wangp_postprocess, templates, model search, the Gallery listing. Short names work ('io',
-        'toolbox'); call('io', 'move', {'source': ..., 'destination': ...}) equals call('wangp_io', action='move', arguments={...}) and
+        """Run one of Zethus's tools exactly as Deepy would and return its result dict: zethus_toolbox (media utilities and inspections), zethus_io
+        (file actions), zethus_generate (settings=), zethus_postprocess, templates, model search, the Gallery listing. Short names work ('io',
+        'toolbox'); call('io', 'move', {'source': ..., 'destination': ...}) equals call('zethus_io', action='move', arguments={...}) and
         call('io', 'move', source=..., destination=...). Relative sandbox paths inside arguments ('out/a.png') are accepted. Each call costs
-        what the tool costs; time spent inside WanGP's tools does not count toward the run's timeout_s."""
-        tool = str(tool) if str(tool).startswith("wangp_") else "wangp_" + str(tool)
+        what the tool costs; time spent inside Zethus's tools does not count toward the run's timeout_s."""
+        tool = str(tool) if str(tool).startswith("zethus_") else "zethus_" + str(tool)
         if isinstance(action, dict):  # the whole tool payload: call('io', {'action': 'info', 'arguments': {...}})
             payload = {**action, **kwargs}
         elif action is not None:
@@ -500,10 +500,10 @@ def _build_wangp_module() -> types.ModuleType:
         return _rpc({"op": "tool", "tool": tool, "arguments": payload})
 
     def toolbox(action: str, **arguments) -> dict:
-        """wangp_toolbox action: toolbox('inspect_media', media_id='@documents/photos/a.jpg', question='...'), toolbox('resize_crop', ...)."""
+        """zethus_toolbox action: toolbox('inspect_media', media_id='@documents/photos/a.jpg', question='...'), toolbox('resize_crop', ...)."""
         if set(arguments) == {"arguments"} and isinstance(arguments["arguments"], dict):  # toolbox(action, arguments={...}) is the same call
             arguments = arguments["arguments"]
-        return call("wangp_toolbox", action=str(action), arguments=arguments)
+        return call("zethus_toolbox", action=str(action), arguments=arguments)
 
     def inspect(media=None, question: str = "", **arguments) -> dict:
         """Ask the visual inspector a question about an image, a video frame or a 3D asset (a Gallery media id, an authorized @alias path or a sandbox file).
@@ -516,16 +516,16 @@ def _build_wangp_module() -> types.ModuleType:
         return toolbox("inspect_media", question=str(question), **arguments)
 
     def generate(settings: dict, **arguments) -> dict:
-        """wangp_generate with a settings object (a template name plus overrides, or full settings); waits for the result like Deepy does."""
-        return call("wangp_generate", settings=dict(settings), **arguments)
+        """zethus_generate with a settings object (a template name plus overrides, or full settings); waits for the result like Deepy does."""
+        return call("zethus_generate", settings=dict(settings), **arguments)
 
     def web(action: str, arguments: dict | None = None, **kwargs) -> dict:
-        """wangp_web_search from a script, when the user enabled web search: search, news, images, videos, open, download, screenshot, cookies (no clear), lora_search."""
-        return call("wangp_web_search", action=str(action), arguments={**(arguments or {}), **kwargs})
+        """zethus_web_search from a script, when the user enabled web search: search, news, images, videos, open, download, screenshot, cookies (no clear), lora_search."""
+        return call("zethus_web_search", action=str(action), arguments={**(arguments or {}), **kwargs})
 
     def download(url: str, **arguments) -> dict:
-        """Download a page, image, video or file with wangp_web_search (same guards as Deepy's own downloads): the result's path (@documents/web/...)
-        opens with open() or wangp.path(). Pass the address from a variable rather than retyping it."""
+        """Download a page, image, video or file with zethus_web_search (same guards as Deepy's own downloads): the result's path (@documents/web/...)
+        opens with open() or zethus.path(). Pass the address from a variable rather than retyping it."""
         return web("download", url=str(url), **arguments)
 
     def listdir(ref: str, pattern: str = "*", recursive: bool = False) -> list:
@@ -539,22 +539,22 @@ def _build_wangp_module() -> types.ModuleType:
         return entries
 
     def io(action: str, arguments: dict | None = None, **kwargs) -> dict:
-        """wangp_io file actions from a script: list, info, read_text, search_text, mkdir, copy, move, zip (no delete). io('move', source='@test/a.png', destination='@test/dups/a.png') or io('move', {...})."""
-        return call("wangp_io", action=str(action), arguments={**(arguments or {}), **kwargs})
+        """zethus_io file actions from a script: list, info, read_text, search_text, mkdir, copy, move, zip (no delete). io('move', source='@test/a.png', destination='@test/dups/a.png') or io('move', {...})."""
+        return call("zethus_io", action=str(action), arguments={**(arguments or {}), **kwargs})
 
     def plugins(plugin: str | None = None) -> dict:
         """The toolboxes of enabled plugins: plugins() lists them, plugins('media_flow') lists that plugin's actions with their call signatures."""
-        return _rpc({"op": "tool", "tool": "wangp_plugins", "arguments": {} if plugin is None else {"plugin": str(plugin)}})
+        return _rpc({"op": "tool", "tool": "zethus_plugins", "arguments": {} if plugin is None else {"plugin": str(plugin)}})
 
     def plugin(plugin: str, action: str, arguments: dict | None = None, **kwargs) -> dict:
         """Run a plugin action and wait for its result: plugin('media_flow', 'run', process='refocus', source='@documents/clip.mp4')."""
-        return _rpc({"op": "tool", "tool": "wangp_plugins", "arguments": {"plugin": str(plugin), "action": str(action), "arguments": {**(arguments or {}), **kwargs}}})
+        return _rpc({"op": "tool", "tool": "zethus_plugins", "arguments": {"plugin": str(plugin), "action": str(action), "arguments": {**(arguments or {}), **kwargs}}})
 
     progress_state = {"sent": 0.0}
 
     def progress(done, total=None, text: str = "") -> None:
-        """Report a loop's progress to the user: wangp.progress(i, len(items), name) as item i starts shows a progress bar from the first item, with the item
-        running and the time left; wangp.progress(len(items), len(items)) after the loop completes it."""
+        """Report a loop's progress to the user: zethus.progress(i, len(items), name) as item i starts shows a progress bar from the first item, with the item
+        running and the time left; zethus.progress(len(items), len(items)) after the loop completes it."""
         _check_stop()
         done, total = int(done), None if total is None else int(total)
         finished = total is not None and done >= total
@@ -577,17 +577,17 @@ def _truncate(text: str, limit: int) -> str:
     return f"{text[:head]}\n... [{len(text) - head - tail:,} characters omitted: print counts, summaries or the first lines, not whole lists] ...\n{text[-tail:]}"
 
 
-_TOOL_NAMES = {"inspect_media": "wangp.inspect(media, question)", "generate": "wangp.generate(settings)", "wangp_generate": "wangp.generate(settings)", "listdir": "wangp.listdir(folder)",
-               "download": "wangp.download(url)", "wangp_web_search": "wangp.web(action, ...)", "web_search": "wangp.web(action, ...)"}
+_TOOL_NAMES = {"inspect_media": "zethus.inspect(media, question)", "generate": "zethus.generate(settings)", "zethus_generate": "zethus.generate(settings)", "listdir": "zethus.listdir(folder)",
+               "download": "zethus.download(url)", "zethus_web_search": "zethus.web(action, ...)", "web_search": "zethus.web(action, ...)"}
 
 
 def _format_error(exc: BaseException) -> tuple[str, list[str]]:
     message = f"{type(exc).__name__}: {exc}"
     name = getattr(exc, "name", None) if isinstance(exc, NameError) else None
     if name in _TOOL_NAMES:
-        message += f". WanGP's tools are reached through the wangp module here: {_TOOL_NAMES[name]}"
-    elif name and (name.startswith("wangp_") or name in ("view_media", "render_3d_views", "transcribe_media", "inspect_audio", "extract_audio", "remux_media", "merge_videos", "resize_crop")):
-        message += f". WanGP's tools are reached through the wangp module here: wangp.toolbox({name.removeprefix('wangp_')!r}, ...) or wangp.call({name!r}, ...)"
+        message += f". Zethus's tools are reached through the zethus module here: {_TOOL_NAMES[name]}"
+    elif name and (name.startswith("zethus_") or name in ("view_media", "render_3d_views", "transcribe_media", "inspect_audio", "extract_audio", "remux_media", "merge_videos", "resize_crop")):
+        message += f". Zethus's tools are reached through the zethus module here: zethus.toolbox({name.removeprefix('zethus_')!r}, ...) or zethus.call({name!r}, ...)"
     if isinstance(exc, SyntaxError):
         return message, [f"line {exc.lineno}: {(exc.text or '').strip()}"] if exc.lineno else []
     frames = traceback.extract_tb(exc.__traceback__)
@@ -662,10 +662,10 @@ def main() -> None:
     io.FileIO = _GuardedFileIO
     _guard_os()
     _guard_network()
-    wangp = _build_wangp_module()
-    sys.modules["wangp"] = wangp
+    zethus = _build_zethus_module()
+    sys.modules["zethus"] = zethus
     sys.argv = ["<deepy>"]
-    namespace = {"__name__": "__main__", "__builtins__": _safe_builtins(), "wangp": wangp}
+    namespace = {"__name__": "__main__", "__builtins__": _safe_builtins(), "zethus": zethus}
     while line := _IN.readline():
         request = json.loads(line)
         if request.get("op") == "ping":

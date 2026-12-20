@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Host side of the from-scratch HIP/WMMA Veda block-sparse attention for RDNA3 (kernel source: _diag/wmma_ext/veda_sparse_rdna3.hip, built by
 _diag/wmma_ext/build_veda.ps1 into the `zethus_veda` extension next to `zethus_wmma`; without the extension the Triton kernel simply stays in place).
 

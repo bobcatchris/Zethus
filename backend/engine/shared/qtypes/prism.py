@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Prism Hadamard-folded GGUF weights; ordinary GGUF modules are unaffected."""
 from typing import List, Optional
 
@@ -8,11 +8,11 @@ from .gguf import (GGUFFirstRowsLinear, GGUFWeightTensor, PrismQuantizationType,
                    _gguf_get_index, _gguf_cuda_module)
 
 
-@torch.library.custom_op("wangp_prism::linear", mutates_args=())
+@torch.library.custom_op("zethus_prism::linear", mutates_args=())
 def ptq_linear(input: torch.Tensor, raw: torch.Tensor, shape: List[int], bias: Optional[torch.Tensor], dtype: torch.dtype) -> torch.Tensor:
     native = _gguf_cuda_module()
     if native is None or not native.supports_linear_qtype_name("PTQ1_0"):
-        raise RuntimeError("PTQ1_0 requires WanGP llamacpp-gguf-cuda 1.0.22 or newer.")
+        raise RuntimeError("PTQ1_0 requires Zethus llamacpp-gguf-cuda 1.0.22 or newer.")
     return native.linear(raw, "PTQ1_0", shape, input, bias, dtype)
 
 
@@ -21,11 +21,11 @@ def _ptq_linear_fake(input, raw, shape, bias, dtype):
     return input.new_empty((*input.shape[:-1], shape[0]), dtype=dtype)
 
 
-@torch.library.custom_op("wangp_prism::embedding", mutates_args=())
+@torch.library.custom_op("zethus_prism::embedding", mutates_args=())
 def ptq_embedding(indices: torch.Tensor, raw: torch.Tensor, shape: List[int], dtype: torch.dtype) -> torch.Tensor:
     native = _gguf_cuda_module()
     if native is None or not native.supports_embedding_qtype_name("PTQ1_0"):
-        raise RuntimeError("PTQ1_0 requires WanGP llamacpp-gguf-cuda 1.0.22 or newer.")
+        raise RuntimeError("PTQ1_0 requires Zethus llamacpp-gguf-cuda 1.0.22 or newer.")
     return native.embedding(raw, "PTQ1_0", shape, indices, dtype)
 
 
@@ -34,7 +34,7 @@ def _ptq_embedding_fake(indices, raw, shape, dtype):
     return indices.new_empty((*indices.shape, shape[1]), dtype=dtype)
 
 
-@torch.library.custom_op("wangp_prism::hadamard", mutates_args=())
+@torch.library.custom_op("zethus_prism::hadamard", mutates_args=())
 def _hadamard_cuda(x: torch.Tensor, signs: torch.Tensor, inverse: bool, grouped_shape: List[int]) -> torch.Tensor:
     return _gguf_cuda_module().prism_hadamard(x, signs, inverse, grouped_shape)
 
@@ -44,7 +44,7 @@ def _hadamard_fake(x, signs, inverse, grouped_shape):
     return torch.empty_like(x, memory_format=torch.contiguous_format)
 
 
-@torch.library.custom_op("wangp_prism::decode", mutates_args=())
+@torch.library.custom_op("zethus_prism::decode", mutates_args=())
 def _decode_cuda(x: torch.Tensor, raw: torch.Tensor, signs: torch.Tensor, bias: Optional[torch.Tensor], rows: int, grouped_shape: List[int], row_tile: int) -> torch.Tensor:
     return _gguf_cuda_module().prism_decode(x, raw, signs, bias, rows, grouped_shape, row_tile)
 
@@ -228,7 +228,7 @@ def install_prism_transforms(model, metadata):
             raise ValueError(f"Unsupported Prism Hadamard {key}: {metadata.get('prism.hadamard.' + key)!r}")
     native = _gguf_cuda_module()
     if native is None or not native.supports_linear_qtype_name("PTQ1_0") or not callable(getattr(native, "prism_hadamard", None)):
-        raise RuntimeError("Bonsai PTQ1_0 requires WanGP llamacpp-gguf-cuda 1.0.22 or newer, including Prism Hadamard kernels.")
+        raise RuntimeError("Bonsai PTQ1_0 requires Zethus llamacpp-gguf-cuda 1.0.22 or newer, including Prism Hadamard kernels.")
     widths = metadata["prism.hadamard.sign_widths"]
     values = metadata["prism.hadamard.sign_values"]
     if len(set(widths)) != len(widths) or sum(widths) != len(values) or any(s not in (-1, 1) for s in values):

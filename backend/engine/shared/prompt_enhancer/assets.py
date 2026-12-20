@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from typing import Any
@@ -7,7 +7,7 @@ from typing import Any
 FLORENCE2_FOLDER = "Florence2"
 LLAMA32_FOLDER = "Llama3_2"
 LLAMAJOY_FOLDER = "llama-joycaption-beta-one-hf-llava"
-PROMPT_ENHANCER_REPO = "DeepBeepMeep/LTX_Video"
+PROMPT_ENHANCER_REPO = "the mmgp author/LTX_Video"
 
 FLORENCE2_FILES = ["config.json", "configuration_florence2.py", "model.safetensors", "preprocessor_config.json", "tokenizer.json", "tokenizer_config.json"]
 LLAMA32_FILES = ["config.json", "generation_config.json", "Llama3_2_quanto_bf16_int8.safetensors", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json"]
@@ -20,7 +20,7 @@ QWEN35_TEXT_INT8_FILENAME_V2 = "Qwen3.5-9B-Abliterated_v2_quanto_bf16_int8.safet
 QWEN35_TEXT_INT8_FILENAME = QWEN35_TEXT_INT8_FILENAME_V2 if QWEN35_9B_ABLITERATED_TEXT_INT8_VERSION == 2 else QWEN35_TEXT_INT8_FILENAME_V1
 QWEN35_9B_MTP_FILENAME = "Qwen3.5-9B-Abliterated_mtp_int8_convrot.safetensors"
 QWEN35_VISION_FILENAME = "Qwen3.5-9B-vision_bf16.safetensors"
-QWEN35_ABLITERATED_REPO = "DeepBeepMeep/Wan2.1"
+QWEN35_ABLITERATED_REPO = "the mmgp author/Wan2.1"
 QWEN35_ABLITERATED_TEXT_REQUIRED_FILES = (
     "chat_template.jinja",
     "config.json",

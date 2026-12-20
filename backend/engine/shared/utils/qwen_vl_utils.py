@@ -1,6 +1,6 @@
 # Copied from https://github.com/kq-chen/qwen-vl-utils
 # Copyright 2024-2025 The Alibaba Wan Team Authors. All rights reserved.
-# Modified for WanGP.
+# Modified for Zethus.
 from __future__ import annotations
 
 import base64
@@ -218,7 +218,7 @@ def _normalize_video_path(video_path: str) -> str:
 
 
 def _read_video_ffmpeg(ele: dict,) -> torch.Tensor:
-    """read video using WanGP's ffmpeg decoder
+    """read video using Zethus's ffmpeg decoder
 
     Args:
         ele (dict): a dict contains the configuration of video.

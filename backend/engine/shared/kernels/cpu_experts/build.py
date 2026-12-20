@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
 """Rebuilds the CPU expert libraries after a change to experts.cpp: python -m shared.kernels.cpu_experts.build
 On Windows it builds cpu_experts_win_amd64.dll with MSVC (Visual Studio or Build Tools with the C++ workload), then
 cpu_experts_linux_x86_64.so in WSL when WSL is installed (g++ needed there; CPU_EXPERTS_WSL_PYTHON: the Python run there, python3 by

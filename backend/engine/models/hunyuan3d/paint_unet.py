@@ -2,14 +2,14 @@
 # hy3dpaint/hunyuanpaintpbr/unet/{modules.py, attn_processor.py} (Copyright (C) 2025 Tencent; Tencent Hunyuan 3D 2.1 Community License,
 # see models/hunyuan3d/LICENSE and Notice.txt), on a local Stable Diffusion 2.1 UNet whose blocks follow diffusers'
 # UNet2DConditionModel (Apache-2.0, Copyright The HuggingFace Team) with the same parameter names.
-# Modified by DeepBeepMeep for WanGP: no diffusers UNet; inference only; the self-attentions (material-specific, multiview with 3D RoPE)
+# Modified by the mmgp author for Zethus: no diffusers UNet; inference only; the self-attentions (material-specific, multiview with 3D RoPE)
 # through shared.attention_kit and the cross-attentions (material tokens, DINO tokens, reference views) through pay_attention; the
 # three guidance branches (unconditional, reference, full) run one after the other inside each block; the zero-scale reference
 # attention of the unconditional branch is skipped (its contribution is exactly zero); the keys and values of the constant
 # conditionings (material tokens, DINO tokens) are projected once per generation; the reference UNet stops once the last reference
 # feature is captured; feed-forwards run by chunks of rows; the first resnet and the attentions of the first transformer block that see
 # the same inputs in every branch run once; the 3D RoPE as a Triton kernel on CUDA GPUs (triton_kernels.py).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 from dataclasses import dataclass, field
 

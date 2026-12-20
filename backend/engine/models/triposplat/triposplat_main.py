@@ -1,8 +1,8 @@
-# TripoSplat for WanGP: one object image to 3D Gaussian splats, from VAST-AI-Research/TripoSplat triposplat.py (TripoSplatPipeline; MIT
-# License, Copyright (c) 2026 VAST, see LICENSE in this folder). Modified by DeepBeepMeep for WanGP: model loading through MMGP, background
-# removal with WanGP's rembg u2net instead of BiRefNet, WanGP's FLUX.2 VAE encoder and checkpoint, conditioning cache, joint-pass CFG,
-# random draws from the generation's generator, glTF axes and the WanGP splat contract (INRIA PLY bytes and previews).
-# Modifications Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# TripoSplat for Zethus: one object image to 3D Gaussian splats, from VAST-AI-Research/TripoSplat triposplat.py (TripoSplatPipeline; MIT
+# License, Copyright (c) 2026 VAST, see LICENSE in this folder). Modified by the mmgp author for Zethus: model loading through MMGP, background
+# removal with Zethus's rembg u2net instead of BiRefNet, Zethus's FLUX.2 VAE encoder and checkpoint, conditioning cache, joint-pass CFG,
+# random draws from the generation's generator, glTF axes and the Zethus splat contract (INRIA PLY bytes and previews).
+# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import hashlib
 import json
 import math
@@ -37,7 +37,7 @@ PREVIEW_SIZE = 512
 
 
 class Flux2ImageEncoder(nn.Module):
-    """FLUX.2 VAE encoder (WanGP's implementation) with TripoSplat's latent statistics (upstream Flux2VAEEncoder.encode, BatchNorm eps)."""
+    """FLUX.2 VAE encoder (Zethus's implementation) with TripoSplat's latent statistics (upstream Flux2VAEEncoder.encode, BatchNorm eps)."""
 
     def __init__(self, bn_eps):
         super().__init__()

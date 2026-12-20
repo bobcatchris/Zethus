@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import ast
 import json
 import os
@@ -126,7 +126,7 @@ def split_fused_weights(state_dict, fused_split_map, quantization_map=None, allo
 
 
 def _scaled_mm_available(dtype):
-    if os.environ.get("WAN2GP_FORCE_FP8_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on"):
+    if os.environ.get("ZETHUS_FORCE_FP8_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on"):
         return False
     return bool(_FP8_MM_SUPPORT.get(dtype, False))
 
@@ -515,7 +515,7 @@ def scaled_fp8_linear(weight, input, bias=None):
     if is_fake(input) and not torch.compiler.is_compiling():
         # traced below Dynamo (a compiled F.linear(x, weight): Dynamo sees the weight as a plain tensor), in a graph that PyTorch caches
         # without the selected kernels: one op that chooses them when the graph runs
-        return torch.ops.wan2gp_fp8.scaled_linear(input, weight._data, weight._scale, bias, weight.dtype, weight._force_full_precision_mm)
+        return torch.ops.zethus_fp8.scaled_linear(input, weight._data, weight._scale, bias, weight.dtype, weight._force_full_precision_mm)
     backend = fp8_backend.scaled_backend
     if backend == "cuda" and not weight._force_full_precision_mm and weight._scaled_mm_static_ok and _scaled_mm_available(weight._data.dtype):
         if torch.compiler.is_compiling() and input.is_cuda and input.dtype in (torch.float16, torch.bfloat16):  # the same kernels as eager
@@ -532,7 +532,7 @@ def scaled_fp8_linear(weight, input, bias=None):
     return ScaledFP8WeightTensor._linear_fallback(weight, input, bias)
 
 
-@torch.library.custom_op("wan2gp_fp8::scaled_linear", mutates_args=())
+@torch.library.custom_op("zethus_fp8::scaled_linear", mutates_args=())
 def _scaled_linear_op(input: torch.Tensor, data: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor | None, dtype: torch.dtype,
                       force_full_precision_mm: bool) -> torch.Tensor:
     weight = ScaledFP8WeightTensor.create(data, scale, data.shape, data.stride(), dtype, force_full_precision_mm=force_full_precision_mm)

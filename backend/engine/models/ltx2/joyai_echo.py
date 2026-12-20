@@ -22,7 +22,7 @@ Write one story window per line or paragraph, depending on the selected Text Pro
 
 **Window Commands**
 
-WanGP removes `[/...]` commands before sending the text to the model. Brackets that do not start with `/` are preserved for other prompt syntax.
+Zethus removes `[/...]` commands before sending the text to the model. Brackets that do not start with `/` are preserved for other prompt syntax.
 
 Generic window commands:
 
@@ -85,7 +85,7 @@ A warm comic story about a cautious widower who runs a tiny neighborhood restaur
 
 JOYAI_ECHO_INFOS = """**JoyAI-Echo**
 
-JoyAI-Echo is an LTX-2.3 based audio-video model for connected multi-window stories. WanGP generates one sliding window after another and keeps compact memory from previous windows so later windows can reuse people, voices, objects, and places.
+JoyAI-Echo is an LTX-2.3 based audio-video model for connected multi-window stories. Zethus generates one sliding window after another and keeps compact memory from previous windows so later windows can reuse people, voices, objects, and places.
 
 **How Generation Works**
 
@@ -110,7 +110,7 @@ Use several names for an important character when identity matters. For example,
 
 Control Video Memory can predefine named memory before the first generated window. Provide a Control Video with an audio track, choose **JoyAI-Echo Control Video Memory**, and either leave positions empty for automatic non-silent selection or enter frame/second positions.
 
-WanGP uses only the needed moments instead of treating the full control video as the generated source.
+Zethus uses only the needed moments instead of treating the full control video as the generated source.
 
 Example: to use two reference moments from the first 20 seconds of a Control Video, set field **Joy Memory Positions** to `4s, 14s`. Joy names them `control1` and `control2` and loads them into window 1 if there is no other memory instruction. To name them yourself, write `man=4s,woman=14s`; later windows can use `[/load_mem=man,woman]`.
 
@@ -203,7 +203,7 @@ def _memory_selectors_text(selectors: list[str]) -> str:
 
 def _debug_memory(message: str) -> None:
     if JOYAI_DEBUG_MEMORY:
-        print(f"[WAN2GP][JoyAI-Echo][memory] {message}", flush=True)
+        print(f"[ZETHUS][JoyAI-Echo][memory] {message}", flush=True)
 
 
 def _trim_audio_start(audio, trim_frames: int, fps: float, sample_rate: int | None):
@@ -734,7 +734,7 @@ def build_control_video_memory(model, control_video_path: str, positions_text: s
             names.append(name or f"control{len(names) + 1}")
     video = _encode_control_video_slots(model, control_video_path, latent_indices, fps=fps, height=height, width=width, two_phase=two_phase, VAE_tile_size=VAE_tile_size)
     audio = {phase: list(audio_slots) for phase in video}
-    print(f"[WAN2GP][JoyAI-Echo] control_memory_slots={len(latent_indices)} names={_memory_selectors_text(names)} audio_paired={bool(audio_slots)} max_seconds={int(JOYAI_CONTROL_MEMORY_MAX_SECONDS)}", flush=True)
+    print(f"[ZETHUS][JoyAI-Echo] control_memory_slots={len(latent_indices)} names={_memory_selectors_text(names)} audio_paired={bool(audio_slots)} max_seconds={int(JOYAI_CONTROL_MEMORY_MAX_SECONDS)}", flush=True)
     return {"video": video, "audio": audio, "names": names}
 
 
@@ -784,9 +784,9 @@ def prepare_joyai_echo_context(model, gen_state, custom_settings, video_guide, f
     drop_mem = model_options.get("drop_mem", None)
     if drop_mem is not None:
         dropped = memory_bank.drop(parse_drop_mem_option(drop_mem))
-        print(f"[WAN2GP][JoyAI-Echo] window={window_no} dropped memories: {_memory_labels_text(dropped)}", flush=True)
+        print(f"[ZETHUS][JoyAI-Echo] window={window_no} dropped memories: {_memory_labels_text(dropped)}", flush=True)
     if "no_mem" in model_options:
-        print("[WAN2GP][JoyAI-Echo] /no_mem is deprecated because memories are no longer saved automatically; ignoring it.", flush=True)
+        print("[ZETHUS][JoyAI-Echo] /no_mem is deprecated because memories are no longer saved automatically; ignoring it.", flush=True)
     load_mem = model_options.get("load_mem", None)
     if load_mem is not None:
         memory_bank.load(parse_load_mem_option(load_mem))
@@ -810,7 +810,7 @@ def prepare_joyai_echo_context(model, gen_state, custom_settings, video_guide, f
         "memory_labels": memory_bank.labels(),
     }
     active_memory_labels = memory_bank.labels()
-    print(f"[WAN2GP][JoyAI-Echo] window={window_no} loading memories: {_memory_labels_text(active_memory_labels)}", flush=True)
+    print(f"[ZETHUS][JoyAI-Echo] window={window_no} loading memories: {_memory_labels_text(active_memory_labels)}", flush=True)
     clear_control_inputs = control_memory_enabled or "V" in (video_prompt_type or "")
     return reference_context, memory_bank, store_mem_selectors, clear_control_inputs
 
@@ -826,7 +826,7 @@ def record_joyai_echo_memory(model, result, memory_bank, store_mem_selectors, pr
             audio_sample_rate=result.get("audio_sampling_rate"),
             store_selectors=store_mem_selectors,
         )
-        print(f"[WAN2GP][JoyAI-Echo] window={window_no} recorded memories: {_memory_labels_text(stored)}; total active memories={len(memory_bank)} cached memories={len(memory_bank.cache)}", flush=True)
+        print(f"[ZETHUS][JoyAI-Echo] window={window_no} recorded memories: {_memory_labels_text(stored)}; total active memories={len(memory_bank)} cached memories={len(memory_bank.cache)}", flush=True)
         if discarded:
-            print(f"[WAN2GP][JoyAI-Echo] window={window_no} discarded memories: {_memory_labels_text(discarded)}", flush=True)
+            print(f"[ZETHUS][JoyAI-Echo] window={window_no} discarded memories: {_memory_labels_text(discarded)}", flush=True)
     return result

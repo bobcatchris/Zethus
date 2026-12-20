@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Waypoint-1.5 world generation: from a start image, one latent frame (4 video frames, 1/15 s) at a time, each denoised in four Euler
 steps (sigmas 1, 0.9, 0.75, 0.3 rounded to BF16 as released) with the keyboard / mouse input held during it, then committed (a sigma 0
 pass storing its keys and values in the window cache) and decoded at once by TAEHV 1.5's streaming decoder.

@@ -4,7 +4,7 @@
         "architecture": "geosam2",
         "description": "GeoSAM2 (VAST, CVPR 2026) splits an existing mesh into its parts, automatically or from point prompts on rendered views: one GLB with one node per part.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/geosam2_fp32.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/geosam2_fp32.safetensors"
         ]
     },
     "prompt": "segmented mesh",

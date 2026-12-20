@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import ast
 import json
 import os
@@ -264,8 +264,8 @@ def _quantize_activation(input_2d):
 
 
 def _workspace_rows(k, n):
-    workspace_mb = max(1, int(os.environ.get("WAN2GP_W4A8_WORKSPACE_MB", "64")))
-    max_rows = max(256, int(os.environ.get("WAN2GP_W4A8_WORKSPACE_ROWS", "2048")))
+    workspace_mb = max(1, int(os.environ.get("ZETHUS_W4A8_WORKSPACE_MB", "64")))
+    max_rows = max(256, int(os.environ.get("ZETHUS_W4A8_WORKSPACE_ROWS", "2048")))
     rows = max(256, workspace_mb * 1024 * 1024 // k)
     rows = max(256, rows // 256 * 256)
     return min(n, rows, max_rows)

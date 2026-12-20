@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Populate the OS page cache with model files ahead of the reader that faults them in.
 
 mmgp loads weights as lazy read-only mappings. Every tensor that a profile does not pin is
@@ -27,7 +27,7 @@ CHUNK = 16 << 20
 
 # Set once by wgp.load_models from the config key `prefetch_model_files`, so every call site
 # (including the CLIP one in the Wan pipeline) honours the same switch.
-DISABLED = os.environ.get("WANGP_PREFETCH_MODEL_FILES", "1") == "0"
+DISABLED = os.environ.get("ZETHUS_PREFETCH_MODEL_FILES", "1") == "0"
 
 # The cache this fills is reclaimable, but on a machine too small to hold the files it would just
 # evict what mmgp is about to use, so stay out of the way when the working set does not fit.
@@ -99,6 +99,6 @@ def start(paths, enabled=True, chunk=CHUNK, label="models"):
     if ram and total > MAX_RAM_SHARE * ram:
         _note(f"prefetch[{label}] skipped: {total / 2**30:.1f}GB does not fit in {ram / 2**30:.1f}GB of RAM")
         return None
-    thread = threading.Thread(target=_run, args=(unique, chunk, label), name="wangp-file-prefetch", daemon=True)
+    thread = threading.Thread(target=_run, args=(unique, chunk, label), name="zethus-file-prefetch", daemon=True)
     thread.start()
     return thread

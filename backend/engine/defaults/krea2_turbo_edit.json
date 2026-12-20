@@ -4,7 +4,7 @@
         "architecture": "krea2_turbo_edit",
         "description": "Fast instruction-based image editing with identity preservation using Krea 2 Turbo and the full-rank Identity Edit v1.2 LoRA. Up to two Reference Images can be provided.",
         "URLs": "krea2_turbo",
-        "loras": ["https://huggingface.co/DeepBeepMeep/krea-2/resolve/main/krea2_identity_edit_v1_2.safetensors"],
+        "loras": ["https://huggingface.co/the mmgp author/krea-2/resolve/main/krea2_identity_edit_v1_2.safetensors"],
         "loras_multipliers": [1]
     },
     "prompt": "Change the car color to matte black and keep the camera angle and surroundings unchanged.",

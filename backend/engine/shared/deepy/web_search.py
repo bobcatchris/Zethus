@@ -1,5 +1,5 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
-"""Deepy's web toolbox (wangp_web_search): text, news, image and video search through the ddgs metasearch library (MIT), the readable text of
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+"""Deepy's web toolbox (zethus_web_search): text, news, image and video search through the ddgs metasearch library (MIT), the readable text of
 public web pages, screenshots of pages (web_screenshot: a browser driven by Playwright), downloads into the session's web folder, and a cookie
 jar persisted with the session (sent back to matching sites, importable from a browser export)."""
 from __future__ import annotations
@@ -247,7 +247,7 @@ def _http_error(status: int, url: str, body: str, sign_in: bool) -> ValueError:
 
 
 def _check_public(url: str) -> None:
-    """Only public web hosts: no file or other schemes, no loopback, private, link-local or multicast addresses (a prompt-injected url must not reach WanGP's own server or the LAN)."""
+    """Only public web hosts: no file or other schemes, no loopback, private, link-local or multicast addresses (a prompt-injected url must not reach Zethus's own server or the LAN)."""
     parts = urlsplit(url)
     host = (parts.hostname or "").rstrip(".").lower()
     if parts.scheme not in ("http", "https") or not host:
@@ -340,7 +340,7 @@ def pdf_text(data: bytes, scans: Path | None = None, virtualize: Callable[[str],
                     saved.append(virtualize(str(target)))
                 if saved:
                     scanned += 1
-                    pages.append(f"## Page {number}\n[scanned page without text: {', '.join(saved)}; read it with wangp_toolbox view_media, or inspect_media with a question]")
+                    pages.append(f"## Page {number}\n[scanned page without text: {', '.join(saved)}; read it with zethus_toolbox view_media, or inspect_media with a question]")
                 elif undecodable:
                     unreadable += 1
             if size > PAGE_BYTES_MAX:
@@ -503,7 +503,7 @@ class WebSearch:
 
         self.actions = {name: definition for name, definition in ACTIONS.items() if (self.root is not None or name not in ("download", "cookies", "screenshot")) and (name != "screenshot" or web_screenshot.available())}  # screenshots need Playwright
         self.hub = None
-        if catalog is not None and lora_dir is not None:  # LoRA search and installation need WanGP's model catalog and LoRA folders
+        if catalog is not None and lora_dir is not None:  # LoRA search and installation need Zethus's model catalog and LoRA folders
             from shared.deepy.lora_hub import ACTIONS as hub_actions, LoraHub
 
             self.hub = LoraHub(self, catalog, lora_dir, civitai_key or (lambda: ""), hf_token or (lambda: ""))
@@ -625,7 +625,7 @@ class WebSearch:
         length = _int(response.headers.get("content-length"))
         if "pdf" in content_type or (urlsplit(url).path.lower().endswith(".pdf") and "html" not in content_type):
             if length and length > PDF_BYTES_MAX:
-                raise ValueError(f"The PDF is larger than {PDF_BYTES_MAX >> 20} MB: {url} (download it and read it in wangp_python with pypdf)")
+                raise ValueError(f"The PDF is larger than {PDF_BYTES_MAX >> 20} MB: {url} (download it and read it in zethus_python with pypdf)")
             data = response.content
             if not data.startswith(b"%PDF"):
                 raise ValueError(f"This address does not serve a PDF document: {url}")
@@ -863,7 +863,7 @@ class WebSearch:
         path = self._virtualize(str(target))
         response_record = {"status": "done", "path": path, "bytes": written, "content_type": content_type.split(";")[0], "url": final_url, "kind": kind, "source": "Downloaded from the web: rights belong to its owners; it was not run, unpacked or published."}
         if kind != "file":
-            response_record["next"] = f"Use {path} by path (inspect_media, generation media inputs, the toolbox); wangp_toolbox add_to_gallery publishes it to the Gallery when the user wants it there."
+            response_record["next"] = f"Use {path} by path (inspect_media, generation media inputs, the toolbox); zethus_toolbox add_to_gallery publishes it to the Gallery when the user wants it there."
         return response_record
 
     def screenshot(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -887,7 +887,7 @@ class WebSearch:
         path = self._virtualize(str(target))
         result = {"status": "done", "path": path, "kind": "image", "width": size[0], "height": size[1], "url": facts["final_url"], "title": facts["title"], "http_status": facts["http_status"],
                   "source": "Screenshot of a web page: its content belongs to its owners.", "caution": CAUTION,
-                  "next": f"Look at it with wangp_toolbox view_media or inspect_media ({path}); add_to_gallery shows it to the user in the Gallery."}
+                  "next": f"Look at it with zethus_toolbox view_media or inspect_media ({path}); add_to_gallery shows it to the user in the Gallery."}
         if facts["cut"]:
             result["note"] = f"The page is {facts['page_height']} pixels tall: the picture stops at {web_screenshot.FULL_PAGE_MAX_PX}."
         if facts["overlays_removed"]:

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Workspace lifecycle shared by native Gradio and standalone Web access."""
 import logging
 from contextlib import nullcontext
@@ -32,7 +32,7 @@ class WorkspaceSupport:
     def _archive_old_workspaces(self):
         # Startup only: manifests already loaded by WorkspaceStore are enough.
         # Never inspect thumbnails, media metadata, or conversation context here.
-        logger = logging.getLogger('wangp.workspaces')
+        logger = logging.getLogger('zethus.workspaces')
         try:
             expired = self.workspaces.expired(self._deps.get_server_config().get(ARCHIVE_AFTER_DAYS_KEY, 0))
         except ValueError as error:
@@ -118,7 +118,7 @@ class WorkspaceSupport:
             return
         self.require_idle()
         if owned is None and not controller.dedicated_workspace_enabled():
-            raise DeepyBusy('Restart WanGP to activate dedicated workspaces before importing into Deepy.')
+            raise DeepyBusy('Restart Zethus to activate dedicated workspaces before importing into Deepy.')
         if not session.storage_session_id:
             # Import is meaningful content: persist a blank session and give its
             # workspace a provisional title, without starting the engine.

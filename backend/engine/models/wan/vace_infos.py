@@ -29,9 +29,9 @@ The Control Video is the source material that contains the visual instructions. 
 
 For example, an area colored grey, value 127, is treated as an inpainting region and replaced by content from the prompt and/or reference images. If the Control Video contains an Open Pose wireframe, VACE can turn that pose into a generated person based on the prompt and reference images.
 
-You can build a VACE-formatted Control Video with the official VACE annotator tools, or let WanGP generate it from your normal source media.
+You can build a VACE-formatted Control Video with the official VACE annotator tools, or let Zethus generate it from your normal source media.
 
-WanGP needs:
+Zethus needs:
 
 - **Control Video:** the original source video, not already processed by an external annotator.
 - **Control Video Process:** the process to apply, such as `Transfer Human Motion`, `Depth`, `Inpainting`, or `Keep Unchanged`.
@@ -39,7 +39,7 @@ WanGP needs:
 
 If you target an area, provide a Video Mask. You can create masks with the embedded Mask Generator / Matanyone workflow.
 
-WanGP previews the processed Control Video and Video Mask in the Generation Preview area. Launch with `--save-masks` when you need to inspect the complete generated control media.
+Zethus previews the processed Control Video and Video Mask in the Generation Preview area. Launch with `--save-masks` when you need to inspect the complete generated control media.
 
 ### Reference Images
 

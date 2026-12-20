@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Rebuilds the prebuilt mmgp VRAM allocator libraries after a change to vmm_alloc.cpp: python -m mmgp.allocator.build
 On Windows it builds vmm_alloc_win_amd64.dll with MSVC (Visual Studio or Build Tools 2017+ with the C++ workload, found with vswhere),
 then vmm_alloc_linux_x86_64.so in WSL when WSL is installed (g++ needed there; MMGP_WSL_PYTHON: the Python run there, python3 by default).

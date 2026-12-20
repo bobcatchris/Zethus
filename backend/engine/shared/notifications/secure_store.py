@@ -1,8 +1,8 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 
 
-SERVICE_NAME = "WanGP Notifications"
+SERVICE_NAME = "Zethus Notifications"
 STORAGE_HELP = ('Install the Python keyring package and enable an OS credential service '
                 '(on Linux/RunPod: GNOME Keyring with a running D-Bus session), '
                 'or uncheck "Store Destinations in OS Credential Manager" to save destinations in plaintext in wgp_config.json.')

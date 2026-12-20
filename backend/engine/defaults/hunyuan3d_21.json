@@ -4,12 +4,12 @@
         "architecture": "hunyuan3d_21",
         "description": "Tencent Hunyuan3D 2.1: one picture of an object to a 3D asset with PBR textures (base colour and metallic-roughness), or PBR texturing of an existing mesh.",
         "URLs": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/hunyuan3d_21_dit_fp16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/hunyuan3d_21_dit_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/hunyuan3d_21_dit_fp16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/hunyuan3d_21_dit_int8_convrot.safetensors"
         ],
         "URLs2": [
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/hunyuan3d_21_paint_fp16.safetensors",
-            "https://huggingface.co/DeepBeepMeep/3D/resolve/main/hunyuan3d_21_paint_int8_convrot.safetensors"
+            "https://huggingface.co/the mmgp author/3D/resolve/main/hunyuan3d_21_paint_fp16.safetensors",
+            "https://huggingface.co/the mmgp author/3D/resolve/main/hunyuan3d_21_paint_int8_convrot.safetensors"
         ]
     },
     "prompt": "red toy robot",

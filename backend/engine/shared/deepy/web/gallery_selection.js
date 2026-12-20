@@ -1,15 +1,15 @@
-// Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* Only user gestures write gallery selection; Gradio refresh events are read-only. */
 (() => {
   function view() {
-    const value = document.querySelector('#wangp-gallery-view textarea')?.value;
+    const value = document.querySelector('#zethus-gallery-view textarea')?.value;
     return value ? JSON.parse(value) : null;
   }
   let sequence = 0, pendingView = null, acceptedView = null, viewing = null;
   // `index`: position in the whole gallery `source`.
   function request(state, source, index, path) {
     pendingView = state;
-    window.__wangpAssistantChatNS.setBridgeValue('#wangp-gallery-interaction textarea', JSON.stringify({session: state.session, workspace: state.workspace, source, index, path, sequence: ++sequence}));
+    window.__zethusAssistantChatNS.setBridgeValue('#zethus-gallery-interaction textarea', JSON.stringify({session: state.session, workspace: state.workspace, source, index, path, sequence: ++sequence}));
   }
   function select(source, index = null) {
     const state = view();
@@ -19,7 +19,7 @@
     request(state, source, index === null ? null : index + state[source + '_offset'], index === null ? null : paths[index]);
   }
   function selectedSource() {
-    const tab = document.querySelector('#wangp-gallery-tabs [role=tab][aria-selected=true]');
+    const tab = document.querySelector('#zethus-gallery-tabs [role=tab][aria-selected=true]');
     return tab ? tabSource(tab) : 'video';
   }
   // Enlarges the gallery once it shows the media requested by view(). Tabs hiding
@@ -36,12 +36,12 @@
     const container = document.querySelector('#gallery .gallery-container');
     const hosts = [];
     for (let node = container.parentElement; node; node = node.parentElement) if (node.matches('.tabitem') && getComputedStyle(node).display === 'none') hosts.push(node);
-    hosts.forEach(node => node.classList.add('wangp-gallery-viewer-host'));
+    hosts.forEach(node => node.classList.add('zethus-gallery-viewer-host'));
     const focused = document.activeElement;
     const close = () => {
       if (document.fullscreenElement === container) return;
       document.removeEventListener('fullscreenchange', close);
-      hosts.forEach(node => node.classList.remove('wangp-gallery-viewer-host'));
+      hosts.forEach(node => node.classList.remove('zethus-gallery-viewer-host'));
       window.scrollTo(item.pageX, item.pageY);
       if (selectedSource() !== item.source) select(item.source);
       focused?.focus({preventScroll: true});
@@ -57,7 +57,7 @@
     const index = Math.max(0, sources.findIndex(source => source.label.trim() === tab.textContent.trim()));
     return sources[(index + step + sources.length) % sources.length].id;
   }
-  window.WanGPGallerySelection = {
+  window.ZethusGallerySelection = {
     // A strip gallery thumbnail click: index in the visible window of gallery `source`.
     select: (source, index) => {const state = view(); if (state) select(source, Number(index) - state[source + '_offset']);},
     acceptView(value) {
@@ -88,7 +88,7 @@
       const host = document.createElement('div');
       host.innerHTML = markup;
       const viewer = host.firstElementChild;
-      viewer.classList.add('wangp-chat-mesh-viewer');
+      viewer.classList.add('zethus-chat-mesh-viewer');
       const focused = document.activeElement;
       const close = () => {
         if (document.fullscreenElement === viewer) return;
@@ -106,7 +106,7 @@
     return [...thumb.parentElement.querySelectorAll('.thumbnail-item')].indexOf(thumb);
   }
   document.addEventListener('click', event => {
-    const tab = event.target.closest('#wangp-gallery-tabs [role=tab], #wangp-gallery-tabs .overflow-dropdown button');
+    const tab = event.target.closest('#zethus-gallery-tabs [role=tab], #zethus-gallery-tabs .overflow-dropdown button');
     if (tab) {
       select(tabSource(tab));
       return;
@@ -121,7 +121,7 @@
     }
   }, true);
   document.addEventListener('keydown', event => {
-    const tab = event.target.closest('#wangp-gallery-tabs [role=tab]');
+    const tab = event.target.closest('#zethus-gallery-tabs [role=tab]');
     if (tab && ['ArrowLeft', 'ArrowRight'].includes(event.code)) {
       select(tabSource(tab, event.code === 'ArrowRight' ? 1 : -1));
       return;

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Shared, paginated documentation browsing for MCP and Deepy Prime."""
 
 import fnmatch
@@ -8,11 +8,11 @@ import re
 from pathlib import Path
 from typing import Any
 
-WORKFLOWS_URI = "wangp://guides/workflows"
+WORKFLOWS_URI = "zethus://guides/workflows"
 GUIDE_PATH = Path(__file__).parents[1] / "deepy" / "prime_guide.md"
 INDEXED_DOCUMENTS = {WORKFLOWS_URI: GUIDE_PATH}  # index resources whose searches and section reads cover the whole document
-RESOURCE_ALIASES = {"wangp://guides/v2": "wangp://guides/workflows"}
-RESOURCE_DESCRIPTION = "Find documentation, skills and workflows. Without uri, query filters the resource index (e.g. 'skills' or a task). With uri, query searches passages ('*' lists headings), section reads matching headings; omit both for full text. User skills include a revision for updates with wangp_io(action='save_skill'). limit caps results/text blocks per page; cursor continues unchanged filters. Follow next_call for more."
+RESOURCE_ALIASES = {"zethus://guides/v2": "zethus://guides/workflows"}
+RESOURCE_DESCRIPTION = "Find documentation, skills and workflows. Without uri, query filters the resource index (e.g. 'skills' or a task). With uri, query searches passages ('*' lists headings), section reads matching headings; omit both for full text. User skills include a revision for updates with zethus_io(action='save_skill'). limit caps results/text blocks per page; cursor continues unchanged filters. Follow next_call for more."
 _MARKDOWN_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
 
 
@@ -23,7 +23,7 @@ GUIDE_SECTIONS = {  # heading -> when to read it; the workflows index lists thes
     "Speech and chained media": "speech, songs and media made from other generated media, such as talking videos driven by a speech clip",
     "Extraction by spoken words": "cutting audio or video where given words are spoken",
     "Python sandbox": "computing and composing with Python: exact typography over images, charts, grids, palettes, procedural SVG, subtitles from timings, clips frame by frame",
-    "Web research": "looking things up on the web when the toolbox offers wangp_web_search: facts, dates, current events, references, the look of real subjects, reading a page before quoting it, downloading reference files, cookies for signed-in sites, LoRAs from Civitai and Hugging Face",
+    "Web research": "looking things up on the web when the toolbox offers zethus_web_search: facts, dates, current events, references, the look of real subjects, reading a page before quoting it, downloading reference files, cookies for signed-in sites, LoRAs from Civitai and Hugging Face",
     "Visual verification": "checking produced images or videos: content, text spelling, anatomy, artifacts",
     "Long video and sliding windows": "videos longer than one window: window planning, key frames and end-frame anchors, injected frames, continuation",
     "Prompt files and long documents": "skills, long prompts kept in files, and writing long documents",
@@ -54,7 +54,7 @@ def indexed_section_record(uri: str) -> dict[str, Any] | None:
     slug = uri.removeprefix(WORKFLOWS_URI + "/")
     if slug == uri or slug not in (sections := guide_sections()):
         return None
-    return {"server": "wangp", "uri": uri, "name": slug, "title": sections[slug][0], "description": "A section of the WanGP workflows guide.", "mime_type": "text/markdown"}
+    return {"server": "zethus", "uri": uri, "name": slug, "title": sections[slug][0], "description": "A section of the Zethus workflows guide.", "mime_type": "text/markdown"}
 
 
 def plugin_skill_record(uri: str) -> dict[str, Any] | None:
@@ -64,17 +64,17 @@ def plugin_skill_record(uri: str) -> dict[str, Any] | None:
     skill = get_deepy_plugin_skill(uri)
     if skill is None or skill.routing:
         return None
-    return {"server": "wangp", "uri": uri, "name": skill.name, "title": skill.name.replace("-", " ").title(), "description": skill.description, "mime_type": "text/markdown"}
+    return {"server": "zethus", "uri": uri, "name": skill.name, "title": skill.name.replace("-", " ").title(), "description": skill.description, "mime_type": "text/markdown"}
 
 
-def resource_record(item, server="wangp"):
+def resource_record(item, server="zethus"):
     return {"server": server, "uri": str(item.uri), "name": item.name, "title": item.title or item.name, "description": item.description or "", "mime_type": item.mimeType or ""}
 
 
-async def query_resources(pages, resources, read_resource, arguments, *, servers=("wangp",), unavailable_servers=None, read_page_chars=16000):
+async def query_resources(pages, resources, read_resource, arguments, *, servers=("zethus",), unavailable_servers=None, read_page_chars=16000):
     server = str(arguments.get("server", "") or "").strip()
     uri = str(arguments.get("uri", "") or "").strip()
-    if not server or server == "wangp":
+    if not server or server == "zethus":
         uri = RESOURCE_ALIASES.get(uri, uri)
     query = str(arguments.get("query", "") or "").strip()
     section = str(arguments.get("section", "") or "").strip()
@@ -94,10 +94,10 @@ async def query_resources(pages, resources, read_resource, arguments, *, servers
         page = pages.page(["resources", server, query], records, key="resources", limit=arguments.get("limit", 20), cursor=arguments.get("cursor"), metadata={"unavailable_servers": dict(unavailable_servers or {})})
     else:
         matches = [resource for resource in resources if resource["uri"] == uri and (not server or resource["server"] == server)]
-        if not matches and (not server or server == "wangp") and (section_record := indexed_section_record(uri) or plugin_skill_record(uri)) is not None:
+        if not matches and (not server or server == "zethus") and (section_record := indexed_section_record(uri) or plugin_skill_record(uri)) is not None:
             matches = [section_record]
         if not matches:
-            prefix = uri.rsplit("/", 1)[0] + "/" if "/" in uri.removeprefix("wangp://") else ""
+            prefix = uri.rsplit("/", 1)[0] + "/" if "/" in uri.removeprefix("zethus://") else ""
             siblings = sorted(resource["uri"].removeprefix(prefix) for resource in resources if prefix and resource["uri"].startswith(prefix))
             hint = f" Available under {prefix}: {', '.join(siblings)}." if siblings else " Search with query instead of uri."
             raise ValueError(f"Unknown MCP resource: {uri}.{hint}")
@@ -111,12 +111,12 @@ async def query_resources(pages, resources, read_resource, arguments, *, servers
         if arguments.get("cursor"):
             page = pages.page(page_query, cursor=arguments["cursor"], **page_options)
         else:
-            indexed = INDEXED_DOCUMENTS.get(uri) if server == "wangp" and (query or section) else None
+            indexed = INDEXED_DOCUMENTS.get(uri) if server == "zethus" and (query or section) else None
             contents = [{"uri": uri, "mime_type": "text/markdown", "text": indexed.read_text(encoding="utf-8")}] if indexed else await read_resource(server, uri)
             metadata = {"server": server, "uri": uri}
-            if server == "wangp" and uri.startswith("wangp://skills/user/"):
+            if server == "zethus" and uri.startswith("zethus://skills/user/"):
                 metadata["revision"] = hashlib.sha256(contents[0]["text"].encode("utf-8")).hexdigest()
-            if server == "wangp" and uri.startswith("wangp://docs/"):
+            if server == "zethus" and uri.startswith("zethus://docs/"):
                 metadata["applicability"] = matches[0]["description"]
             if query:
                 records = []

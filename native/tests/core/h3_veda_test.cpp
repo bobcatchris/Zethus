@@ -1,7 +1,7 @@
 // The Veda sparse attention of the MiniMax H3 transformer (Z-126) on the mock backend plugin, with a small synthetic predictor bundle. No
 // checkpoint, no GPU.
 //
-//   the bundle     a "wangp-h3-veda-v1" file opens, every head's projections are found and checked before the first job, the projections decode
+//   the bundle     a "zethus-h3-veda-v1" file opens, every head's projections are found and checked before the first job, the projections decode
 //                  as DEQUANT_INT8 does (int8 * the row's scale, one bf16 rounding), and each way a bundle can be wrong is refused by name;
 //   the layer      one layer of the attention against a float64 oracle built from the module's host half (layout, pooling, predictor,
 //                  selection) and an attention written again in double over the tiles the selection kept: with every tile kept the result is
@@ -84,7 +84,7 @@ struct BundleOptions {
   std::uint32_t layers{2};
   std::uint32_t heads{4};
   std::string plans{kPlans};
-  std::string format{"wangp-h3-veda-v1"};
+  std::string format{"zethus-h3-veda-v1"};
   std::string head_dim{"128"};
   std::string keep_ratio{"0.4"};
   std::vector<std::pair<std::string, std::string>> extra;  // more metadata (or a replacement of the above by key)

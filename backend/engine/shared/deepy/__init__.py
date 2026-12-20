@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 from pathlib import Path
@@ -25,7 +25,7 @@ def load_zero_system_prompt() -> str:
 ZERO_SYSTEM_PROMPT = load_zero_system_prompt()
 
 
-# Paragraphs of the Prime system prompt tagged with this prefix are Prime's own; the others are WanGP's agent instructions, shared with external MCP clients.
+# Paragraphs of the Prime system prompt tagged with this prefix are Prime's own; the others are Zethus's agent instructions, shared with external MCP clients.
 _PRIME_ONLY = "[Prime only] "
 
 
@@ -41,7 +41,7 @@ def load_prime_system_prompt() -> str:
 
 
 def load_agent_instructions() -> str:
-    """WanGP's tool-calling and model choice rules for external MCP agents: the Prime system prompt without its Prime-only paragraphs."""
+    """Zethus's tool-calling and model choice rules for external MCP agents: the Prime system prompt without its Prime-only paragraphs."""
     return "\n\n".join(paragraph for paragraph in _read_prime_system_prompt().split("\n\n") if not paragraph.startswith(_PRIME_ONLY))
 
 

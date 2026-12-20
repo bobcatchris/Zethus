@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Gaussian splats in the INRIA 3D Gaussian Splatting PLY layout, point clouds as splats, and plain point-cloud PLYs.
 
 Splat dict (float32 torch tensors on one device; `ply_to_splats` / `points_to_splats` also return "comments"):
@@ -115,7 +115,7 @@ def ply_comments(source) -> list[str]:
 
 def ply_write_comments(data: bytes, comments) -> bytes:
     """PLY bytes with the given comment lines added to the header. An existing comment whose first word is the first
-    word of a new comment is replaced (so rewriting "wangp {...}" replaces the previous settings and keeps
+    word of a new comment is replaced (so rewriting "zethus {...}" replaces the previous settings and keeps
     "sh_degree 0"). Only the header changes; the data that follows is kept byte-identical."""
     lines, body = _header_text(bytes(data[:data.index(b"\n", data.index(b"end_header")) + 1]))
     for comment in comments:

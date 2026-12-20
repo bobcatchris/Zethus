@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Triton kernels of the narrow-band remesh (remesh.py), bit-identical to its PyTorch path.
 
 - Lookups: the grid corners and the crossing cells are unique int32 coordinates sorted in (x, y, z) order, so a column table (the first
@@ -20,7 +20,7 @@ import triton.language as tl
 
 from shared.kernels.triton_tuner import LaunchTuner
 
-_TUNER = LaunchTuner("wan2gp_trellis2_remesh_kernels", 2, "TRELLIS.2 Remesh")
+_TUNER = LaunchTuner("zethus_trellis2_remesh_kernels", 2, "TRELLIS.2 Remesh")
 _TUNE_ROWS = 1 << 20  # calls with at least this many rows (or triangles) tune; the scratch work is bounded to this many
 
 

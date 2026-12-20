@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import torch
 
@@ -6,10 +6,10 @@ from shared.utils.hf import build_hf_url
 from .prompt_enhancer import IDEOGRAM4_PROMPT_ENHANCER, IDEOGRAM4_PROMPT_INFOS
 
 
-_PROJECT_REPO = "DeepBeepMeep/Ideogram4"
+_PROJECT_REPO = "the mmgp author/Ideogram4"
 _PROJECT_FOLDER = "ideogram4"
 _TEXT_ENCODER_FOLDER = "Qwen3-VL-8B-Instruct"
-_VAE_REPO = "DeepBeepMeep/Flux2"
+_VAE_REPO = "the mmgp author/Flux2"
 _VAE_FILENAME = "flux2_vae.safetensors"
 _TURBOTIME_MODEL_TYPE = "ideogram4_turbotime"
 _PRESET_CHOICES = [
@@ -34,12 +34,12 @@ IDEOGRAM4_INFOS = """## Ideogram 4
 
 Ideogram 4 is an image model specialized for prompt-following, text rendering, layout, logos, posters, typography, and graphic design.
 
-It was trained on structured JSON captions; use that format for good results. In WanGP, optional Magic Prompt can convert a normal text brief into Ideogram's JSON caption format. Without Magic Prompt, write the structured caption yourself; directly passing plain text is not the upstream-supported prompting workflow.
+It was trained on structured JSON captions; use that format for good results. In Zethus, optional Magic Prompt can convert a normal text brief into Ideogram's JSON caption format. Without Magic Prompt, write the structured caption yourself; directly passing plain text is not the upstream-supported prompting workflow.
 
 
 ## Guidance phases
 
-Ideogram 4 uses WanGP guidance phases for CFG switching.
+Ideogram 4 uses Zethus guidance phases for CFG switching.
 
 Phase 1 uses Guidance during the high-noise part of denoising. Phase 2 uses Guidance2 after the first switch threshold. If Three Phases is enabled, phase 3 uses Guidance3 after the second switch threshold.
 

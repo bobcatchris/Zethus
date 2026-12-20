@@ -1,10 +1,10 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Policy for optional kernel optimizations.
 Precision: "strict" keeps kernels whose error against a high-precision reference is no larger than PyTorch's (bit identity not
 required); "fast" adds kernels that trade precision for speed.
 Families: the INT8 Math Kernels choice also orders the kernel families of the other fused operations. The selected family comes first;
 when it has no kernel for an operation, or that kernel is unavailable or excluded by the precision, the operation behaves as with Auto
-(RANKING). Auto and Disabled (PyTorch INT8 linears) use RANKING. WanGP's own Triton kernels take the WGPKernels slot of an operation
+(RANKING). Auto and Disabled (PyTorch INT8 linears) use RANKING. Zethus's own Triton kernels take the WGPKernels slot of an operation
 that has no WGPKernels kernel."""
 
 

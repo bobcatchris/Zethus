@@ -1,4 +1,4 @@
-# Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import os
@@ -61,7 +61,7 @@ class Gallery:
     def _register(self, path: str, settings: dict[str, Any] | None = None) -> dict[str, Any] | None:
         settings = settings if isinstance(settings, dict) else None
         client_id = "" if settings is None else str(settings.get("client_id", "") or "").strip()
-        source = "deepy" if client_id.startswith("ai_") else "wangp"
+        source = "deepy" if client_id.startswith("ai_") else "zethus"
         return media_registry.register_media(self._session, path, settings=settings, source=source, client_id=client_id)
 
     def add_path(self, raw_path: str, preferred_type: str = "any") -> dict[str, Any]:
