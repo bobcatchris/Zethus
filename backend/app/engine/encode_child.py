@@ -1,18 +1,12 @@
-"""The cold text encode runs in a child process whose exit returns the commit (Z-343).
+"""A picture's encode runs in a child process whose exit returns the commit (Z-343).
 
-The hybrid pre-stage needs text hidden states before the core can be handed a job. On a worker with
-no resident pipeline that encode builds a gemma encoder **in the worker**, and the HIP runtime keeps
-the segments it committed for that encoder **until the process exits** - `rocm_pacing.py:296-302`,
-`worker.py:824-828` and `config.py:197-199` all say so. G4's own tap recorded the consequence: an
-in-process release, a counter that did not move, and a worker holding 3,543 MB after a new prompt.
+This module was built for the cold text encode: on a worker with no resident pipeline that encode built a Gemma encoder in the worker, and the HIP runtime kept
+the segments it committed until the process exited. The text encodes are the core's own now (2026-12-20, f975d091b) and no child here encodes text.
 
-So the encode moves to a child (`python -m app.engine.encode_child <request.json>`): the encoder and
-its committed segments die with that process, and the parent reads the result back: the plain fields from JSON and the arrays from the .npy files beside it.
-
-The same child also encodes the start picture of an LTX job (``"kind": "first_frame"``): the family's video VAE encoder alone, at the two stage sizes, so the
-core can hold the clip's first frame at the picture (the capability ``ltx.first_frame``). It is the same spawn, the same spill judgement and the same named
-failures, with the sentences saying "first-frame encode" where the text encode's say "cold text encode". The end picture is the same encode with the engine's
-guide recipe (``"kind": "last_frame"``, capability ``ltx.last_frame``): "last-frame encode".
+What remains is the picture child. It encodes the start picture of an LTX job (``"kind": "first_frame"``): the family's video VAE encoder alone, at the two
+stage sizes, so a staged latent can hold the clip's first frame (the capability ``ltx.first_frame``). The end picture is the same encode with the engine's
+guide recipe (``"kind": "last_frame"``, capability ``ltx.last_frame``). It is the spawn the text encode used, with the same spill judgement and the same named
+failures: the sentences say "first-frame encode" and "last-frame encode".
 
 This module holds **both sides** and imports no torch at module scope, so the spawn contract can be
 probed on the CPU with fake children:
@@ -46,7 +40,7 @@ BREACH_EXIT = 9                  # the child's own exit when it breaches the sha
 # earlier, judged 0.0. A real spill persists for seconds; a counter lag does not.
 BREACH_STREAK = 2
 BREACH_FILE = "breach.json"      # written before the exit so the parent can name the figure
-DEFAULT_WHAT = "cold text encode"        # what a child is doing, in the sentences that name it (the first-frame encode says its own)
+DEFAULT_WHAT = "encode"                  # what a child is doing, in the sentences that name it, when a caller names nothing (both children name themselves)
 DEFAULT_SOURCE = "text-encode child"     # the spill block's source
 FIRST_FRAME_WHAT = "first-frame encode"
 FIRST_FRAME_SOURCE = "first-frame encode child"

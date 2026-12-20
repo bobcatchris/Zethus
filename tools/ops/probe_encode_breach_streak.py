@@ -74,7 +74,7 @@ try:
     first = record.get("sentence", "").split(";")[0]
     check(fired == [False, True], "B: [45.6, 45.6] is a breach on the second reading", str(fired))
     check("45.6 MB then 45.6 MB" in record.get("sentence", "") and record.get("sentence", "").startswith(
-        "the cold text encode breached the shared GPU memory bar: judged spill 45.6 MB then 45.6 MB"),
+        "the encode breached the shared GPU memory bar: judged spill 45.6 MB then 45.6 MB"),
           "B: the first sentence names both readings", first[:150])
 
     (work / "breach.json").unlink(missing_ok=True)
