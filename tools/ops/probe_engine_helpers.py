@@ -377,11 +377,12 @@ else:
     served_w, served_h = eb.served_size("h3_eros", 1280, 720)
     check(pack_error(math.ceil(served_h / 16), math.ceil(served_w / 16)) is None, f"and the served size {served_w}x{served_h} packs")
 
-# -- 10. the two defects behind the LTX latent upscalers (the Studio's post-process), found on the 9070 XT 2026-11-06 ----------------------
-# Both stop every upscale job on every card, because the code is shared: (a) _load_ltx_vae_upscalers passed mmgp's load_model_data a `postprocess=` the loader
-# does not take (the engine's own call, ltx2.py _load_component, and the picture stage's use `postprocess_sd`); (b) upscale() handed the engine's encode_video a
-# uint8 clip with no dtype, and _encoder_input turns a uint8 video into floats with an in-place divide, which on a uint8 tensor is "result type Float can't be
-# cast to Byte". Checked on the source (no torch), planted mutants of both, and the cause of (b) on the CPU in a child process.
+# -- 10. the loader keyword behind the LTX latent upscalers (found on the 9070 XT 2026-11-06) ------------------------------------
+# This section was built for two defects in the Python LTX latent upscalers: (a) a load_model_data call that passed a `postprocess=` the
+# engine's loader does not take (its keyword is `postprocess_sd`); (b) a uint8 clip handed to the engine's encode_video with no dtype, which
+# _encoder_input turns into floats with an in-place divide that cannot be cast back to Byte. The upscalers are deleted (handoff 2026-12-20)
+# and (b) has no subject: its source check, its mutant and the CPU reproduction of the cause went with them. (a) is a rule about every
+# load_model_data call the bridge makes, and one is left, in the picture encode path. Checked on the source (no torch), with a planted mutant.
 def call_keywords(source: str, matches) -> list[tuple[int, list[str]]]:
     """(line, keyword names) of every call whose callee ``matches`` says it is the one asked about."""
     return [(n.lineno, [k.arg for k in n.keywords if k.arg]) for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and matches(n.func)]
@@ -391,64 +392,23 @@ def is_load_model_data(func) -> bool:
     return isinstance(func, ast.Attribute) and func.attr == "load_model_data"
 
 
-def is_encode_video_in_modules(func) -> bool:
-    return (isinstance(func, ast.Subscript) and isinstance(func.value, ast.Name) and func.value.id == "modules"
-            and isinstance(func.slice, ast.Constant) and func.slice.value == "encode_video")
-
-
-def upscaler_defects(source: str) -> list[str]:
-    """What is wrong with the bridge's two calls, in words (empty when both are right)."""
-    wrong = [f"line {line}: load_model_data takes no `postprocess` (the engine's keyword is postprocess_sd)"
-             for line, names in call_keywords(source, is_load_model_data) if "postprocess" in names]
-    encode_calls = call_keywords(source, is_encode_video_in_modules)
-    wrong += [f"line {line}: encode_video gets a uint8 clip and no dtype" for line, names in encode_calls if "dtype" not in names]
-    if not encode_calls:
-        wrong.append("the upscaler's encode_video call was not found (the check needs updating)")
-    return wrong
+def loader_defects(source: str) -> list[str]:
+    """What is wrong with the bridge's load_model_data calls, in words (empty when they are right)."""
+    return [f"line {line}: load_model_data takes no `postprocess` (the engine's keyword is postprocess_sd)"
+            for line, names in call_keywords(source, is_load_model_data) if "postprocess" in names]
 
 
 engine_ltx2 = (ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx2.py").read_text(encoding="utf-8")
 engine_keywords = {name for _, names in call_keywords(engine_ltx2, is_load_model_data) for name in names if name.startswith("postprocess")}
 check(engine_keywords == {"postprocess_sd"}, "the engine's own load_model_data calls (ltx2.py) pass a post-processor as postprocess_sd and as nothing else", str(engine_keywords))
-check(not upscaler_defects(bridge_source), "the bridge's load_model_data calls use no `postprocess`, and the upscaler's encode_video call passes a dtype", "; ".join(upscaler_defects(bridge_source)))
-planted_keyword = bridge_source.replace('postprocess_sd=_make_vae_postprocess("vae."),   # the engine', 'postprocess=_make_vae_postprocess("vae."),   # the engine', 1)
-planted_dtype = bridge_source.replace('device=torch.device("cuda"), dtype=torch.bfloat16)', 'device=torch.device("cuda"))', 1)
-check(planted_keyword != bridge_source and any("postprocess" in w for w in upscaler_defects(planted_keyword)), "the check catches the keyword defect planted back (the upscaler's load call)")
-check(planted_dtype != bridge_source and any("no dtype" in w for w in upscaler_defects(planted_dtype)), "the check catches the missing dtype planted back (the upscaler's encode call)")
+bridge_calls = call_keywords(bridge_source, is_load_model_data)
+check(bool(bridge_calls) and not loader_defects(bridge_source),
+      "every load_model_data call the bridge still makes (the picture encode path's) passes no `postprocess`", "; ".join(loader_defects(bridge_source)))
+planted_keyword = bridge_source.replace('postprocess_sd=_make_vae_postprocess("vae."), default_dtype=torch.bfloat16,',
+                                        'postprocess=_make_vae_postprocess("vae."), default_dtype=torch.bfloat16,', 1)
+check(planted_keyword != bridge_source and any("postprocess" in w for w in loader_defects(planted_keyword)),
+      "the check catches the keyword defect planted back (the picture encode path's load call)")
 
-
-def encoder_input_says(dtype_expr: str) -> str:
-    """What the engine's _encoder_input says for a uint8 tile with that dtype (a child process, so this probe stays torch-free): the exception, or OK and the value range."""
-    code = textwrap.dedent(f'''
-        import ast, torch
-        # the function's own source out of the engine file: importing the package asks for a GPU (shared/attention.py reads the device capability at import)
-        source = open(r"{ROOT / 'backend' / 'engine' / 'models' / 'ltx2' / 'ltx_core' / 'model' / 'video_vae' / 'video_vae.py'}", encoding="utf-8").read()
-        node = next(n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name == "_encoder_input")
-        namespace = {{"torch": torch}}
-        exec(compile(ast.Module(body=[node], type_ignores=[]), "video_vae.py", "exec"), namespace)
-        _encoder_input = namespace["_encoder_input"]
-        tile = torch.tensor([0, 255, 128], dtype=torch.uint8).reshape(1, 1, 1, 1, 3)
-        try:
-            out = _encoder_input(tile, None, {dtype_expr})
-        except RuntimeError as err:
-            print("ERR " + str(err))
-        else:
-            print("OK", out.dtype, round(float(out.min()), 3), round(float(out.max()), 3))
-    ''')
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": ""})
-    lines = [line for line in done.stdout.splitlines() if line.startswith(("OK", "ERR"))]       # mmgp prints a banner on import: only the child's own line counts
-    return lines[-1] if lines else "child failed: " + (done.stderr.strip() or done.stdout.strip())[-200:]
-
-
-if importlib.util.find_spec("torch") is None:
-    check(True, "cause of the dtype defect reproduced on CPU: skipped, this interpreter has no torch (run the probe with the engine's python to see it)")
-else:
-    said_none, said_bf16 = encoder_input_says("None"), encoder_input_says("torch.bfloat16")
-    if said_none.startswith("child failed"):
-        check(False, "cause of the dtype defect reproduced on CPU: the child process failed", said_none)
-    else:
-        check("can't be cast" in said_none, "cause reproduced on CPU: a uint8 tile with dtype=None is the in-place divide that cannot be cast to Byte", said_none)
-        check(said_bf16 == "OK torch.bfloat16 -1.0 1.0", "and with dtype=bfloat16 it is a bfloat16 tile in [-1, 1]", said_bf16)
 
 assert "torch" not in sys.modules, "config and the bridge's catalogue half must stay torch-free"
 

@@ -5,9 +5,11 @@ clean photography. It keeps skin texture and small type sharp where a generative
 and it upscales a megapixel in a fraction of a second.
 
 This module is the network and the tile loop, nothing else: it takes a loaded network and uint8 arrays.
-Finding the weights, the memory profile and the job plumbing live in ``engine_bridge`` (``_load_mosr``,
-``upscale``); writing the result lives in ``exporter``. It imports torch, so only the engine worker
-imports it; the gateway never does.
+No job runs it: the upscale is the native core's own (``native/core/src/mosr_upscaler.cpp``, the
+``upscale`` command), and the Python fallback that called this network is gone (handoff 2026-12-20).
+What still reads this module is ``tools/ops/fetch_mosr.py`` (it needs the layer definition to turn the
+author's ``.pth`` into the safetensors the core reads) and the limits below, which the gateway and the
+Studio's size table mirror. It imports torch, so the gateway never imports the network half.
 
 Network: MoSR (umzi2/MoSR, neosr architecture option ``mosr``, Apache-2.0), reimplemented here for
 inference only. Weights: 4xNomos2_hq_mosr by Philip Hofmann, licensed CC BY 4.0

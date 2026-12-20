@@ -7,11 +7,11 @@
      frame with the credit in its comment tag, and no half-written file (and no encoder left running)
      when the source stops part-way, as a cancelled job does.
   C  picture decoding: plain base64, the browser's ``data:`` URL, transparency kept on request.
-  D  the Python fast-upscale network (``_upscale_fast``) on the CPU with a real copy of the weights: a still at
-     4x and at 2x, transparency, the size limit (and the factor the credit line reports when the limit cut it
-     short), cancellation, progress events, a clip. No job reaches it (handoff 2026-12-20: the worker's upscale is
-     the core's ``upscale`` command or a named failure, pinned here); the cases stay until the Python upscale is
-     deleted. The memory-profile load (GPU) is covered by ``probe_mosr.py gpu``.
+  D  the door and the limits: the worker's upscale is the core's ``upscale`` command or a named failure (a still's
+     /outputs path is resolved to a disk path before the core sees it), the shell's limits (frontend/src/lib/gateway.ts)
+     equal the engine's, and the bridge has no Python upscale left. The Python network this section used to run on the
+     CPU (a still, 2x, transparency, the size limit, cancellation, a clip) is gone with the fallback (handoff
+     2026-12-20); the core's own upscaler is native/tests/models/mosr_upscaler_test.cpp's, against a stored PyTorch golden.
   E  the Stage's 2x / 4x menu: the sizes it promises (frontend/src/lib/upscaleChoice.ts, run under node)
      against the engine's ``fit_scale`` for about 2,500 (shape, factor) pairs.
 
@@ -26,7 +26,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 from pathlib import Path
 
 import numpy as np
@@ -207,10 +206,8 @@ for orientation, expected_size, red_at in ((1, (40, 20), (2, 2)), (6, (20, 40), 
           f"EXIF orientation {orientation} is applied (the engine sees what the browser shows)", f"{upright.size}, marker pixel {px}")
 
 # -- D. the engine's fast-upscale job on the CPU ----------------------------------------------------
-print("== D: _upscale_fast on the CPU (real weights, fp32) ==")
-import torch                                            # noqa: E402
-
-from app.engine import mosr                             # noqa: E402
+print("== D: the worker's door and the shell's limits ==")
+from app.engine import mosr                             # noqa: E402  (the engine's limits and fit_scale; imports torch)
 
 check(config.FAST_UPSCALE_MAX_SCALE == float(mosr.SCALE), "the gateway's scale ceiling equals the network's factor")
 shell_source = (ROOT / "frontend" / "src" / "lib" / "gateway.ts").read_text(encoding="utf-8")
@@ -230,110 +227,10 @@ check('client = self._connect_for("Fast4x", "upscales", "upscale")' in worker_so
 check("if input_path:" in worker_source and "resolved_in = _resolve_outputs_path(input_path)" in worker_source
       and "if not is_still:" in worker_source.split("resolved_in = _resolve_outputs_path(input_path)")[1].split("client.run_upscale")[0],
       "the worker resolves a still's /outputs path to a disk path before the core sees it")
-model = mosr.load_weights(mosr.build_network(), str(config.CKPTS_DIR / "upscalers" / mosr.WEIGHTS_FILE))
-eb._UPSCALE_CACHE["handle"] = {"pipe": {"mosr": model}, "device": "cpu"}
-events: list[dict] = []
-flag = threading.Event()
-rng = np.random.default_rng(3)
-rgb = (rng.random((36, 44, 3)) * 255).astype(np.uint8)
-
-
-def run(job: dict, frames=None):
-    events.clear()
-    return eb._upscale_fast({"job_id": "zethus_job_t", **job}, flag, events.append, lambda: (0.0, 0.0), frames or (lambda: iter(())))
-
-
-def png_b64(arr: np.ndarray) -> str:
-    out = io.BytesIO()
-    Image.fromarray(arr).save(out, format="PNG")
-    return base64.b64encode(out.getvalue()).decode()
-
-
-reference4 = mosr.upscale_array(model, rgb, device="cpu", dtype=torch.float32)
-gen = run({"mode": "fast4x", "image_b64": png_b64(rgb)})
-check(gen["fps"] == 0.0 and len(gen["frames"]) == 1 and gen["frames"][0].shape == (144, 176, 3), "a still comes back as one 4x frame, fps 0",
-      str(gen["frames"][0].shape))
-check(np.array_equal(gen["frames"][0], reference4), "the frame is exactly what the network makes")
-check("4xNomos2_hq_mosr" in gen["note"] and "Philip Hofmann" in gen["note"] and "CC BY 4.0" in gen["note"], "the credit names weights, author and licence",
-      gen["note"])
-steps = [e for e in events if e["event"] == "step_progress"]
-check([(e["step"], e["total_steps"]) for e in steps] == [(1, 1)], "one tile: one step_progress, 1 of 1", str([(e["step"], e["total_steps"]) for e in steps]))
-check(all(k in steps[0] for k in ("step_time_s", "eta_seconds", "vram_dedicated_mb", "vram_shared_mb")), "progress carries timing and VRAM fields")
-
-gen = run({"mode": "fast4x", "image_b64": "data:image/png;base64," + png_b64(rgb), "scale": 2})
-expect2 = exporter.resize_frame(reference4, 88, 72)
-check(gen["frames"][0].shape == (72, 88, 3) and np.array_equal(gen["frames"][0], expect2), "scale 2 is the 4x result reduced with Lanczos",
-      str(gen["frames"][0].shape))
-check(gen["width"] == 88 and gen["height"] == 72 and gen["scale"] == 2.0, "the descriptor reports the real size and scale")
-check(gen["note"].startswith("Upscaled 2x with "), "the credit says 2x when 2x was made", gen["note"])
-
-alpha = (np.linspace(0, 255, 36 * 44).reshape(36, 44)).astype(np.uint8)
-gen = run({"mode": "fast4x", "image_b64": png_b64(np.dstack([rgb, alpha]))})
-out = gen["frames"][0]
-check(out.shape == (144, 176, 4) and np.array_equal(out[..., :3], reference4), "transparency: colour planes by the network", str(out.shape))
-check(np.array_equal(out[..., 3], exporter.resize_frame(alpha, 176, 144)), "transparency: the alpha plane by Lanczos")
-gen = run({"mode": "fast4x", "image_b64": png_b64(np.dstack([rgb, np.full((36, 44), 255, np.uint8)]))})
-check(gen["frames"][0].shape == (144, 176, 3), "a solid alpha plane is dropped")
-
-wide = (rng.random((10, 2100, 3)) * 255).astype(np.uint8)
-gen = run({"mode": "fast4x", "image_b64": png_b64(wide)})
-check(gen["frames"][0].shape[1] == 8192 and gen["width"] == 8192 and gen["frames"][0].shape[0] == gen["height"],
-      "a 4x request is held to 8192 px on the longest edge", f"{gen['width']}x{gen['height']}")
-check(gen["scale"] == 3.9 and gen["note"].startswith("Upscaled 3.9x with "),
-      "and the descriptor and the credit line say the factor that was made (3.9x), not the 4x asked for", f"{gen['scale']}  {gen['note'][:40]}")
-steps = [(e["step"], e["total_steps"]) for e in events if e["event"] == "step_progress"]
-check(len(steps) == mosr.tile_count(2100, 10) and steps[-1][0] == steps[-1][1], "a wide still reports each tile", f"{len(steps)} tiles")
-try:
-    run({"mode": "fast4x", "image_b64": png_b64(np.zeros((8, 9000, 3), np.uint8)), "scale": 2})
-    check(False, "a picture past the limit is refused")
-except ValueError as exc:
-    check("size limit" in str(exc), "a picture past the limit is refused with the reason", str(exc))
-try:
-    run({"mode": "fast4x"})
-    check(False, "no input is refused")
-except ValueError as exc:
-    check("no input frames" in str(exc), "no picture and no frames is refused", str(exc))
-
-flag.set()
-try:
-    run({"mode": "fast4x", "image_b64": png_b64(rgb)})
-    check(False, "a cancelled still stops")
-except eb.GenerationCancelled:
-    check(True, "a set cancel flag stops a still before its first tile")
-flag.clear()
-
-# a clip: 12 frames of 64 x 48 from the encoder, upscaled lazily, encoded by the exporter
-job = {"mode": "fast4x", "fps": 12.0, "scale": 2}
-gen = run(job, lambda: exporter.decode_video_frames(clip))
-check(not isinstance(gen["frames"], list) and gen["fps"] == 12.0, "a clip comes back as a generator at its frame rate")
-check([e for e in events if e["event"] == "step_progress"] == [], "nothing runs until the exporter pulls the frames")
-info = exporter.finalize("zethus_job_probe4", gen["frames"], gen["fps"], "h264", note=gen["note"])
-shape = exporter.probe_video(Path(info["file"]))
-progress = [(e["step"], e["total_steps"]) for e in events if e["event"] == "step_progress"]
-check(info["frames"] == 12 and (shape["width"], shape["height"]) == (128, 96) and gen["width"] == 128,
-      "the clip is upscaled 2x frame by frame", f"{info['frames']} frames {shape['width']}x{shape['height']}")
-check(progress == [(i, 12) for i in range(1, 13)], "a clip reports once per frame, 12 of 12", str(progress[-2:]))
-
-counter = {"n": 0}
-
-
-def cancel_after_five(*_args):
-    counter["n"] += 1
-    if counter["n"] > 5:
-        flag.set()
-
-
-events.clear()
-gen = eb._upscale_fast({"job_id": "zethus_job_t", **job}, flag, lambda e: cancel_after_five() if e["event"] == "step_progress" else None,
-                       lambda: (0.0, 0.0), lambda: exporter.decode_video_frames(clip))
-before = {p.name for p in config.OUTPUTS_DIR.iterdir()}
-try:
-    exporter.finalize("zethus_job_probe5", gen["frames"], gen["fps"], "h264")
-    check(False, "a clip cancelled part-way stops")
-except eb.GenerationCancelled:
-    check(True, "a clip cancelled part-way stops")
-check({p.name for p in config.OUTPUTS_DIR.iterdir()} == before, "and leaves no half-written file")
-flag.clear()
+bridge_source = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+check(all(name not in bridge_source for name in ("def upscale(", "_upscale_fast", "_load_mosr", "_UPSCALE_CACHE", "_load_ltx_vae_upscalers",
+                                                 "_load_wan_upscale_vae", "_release_upscale_cache")),
+      "the bridge has no Python upscale left: the core writes the file (its upscaler is native/tests/models/mosr_upscaler_test.cpp's)")
 
 # -- E. the studio's size preview against the engine ----------------------------------------------------
 print("== E: the Stage's sizes (frontend/src/lib/upscaleChoice.ts) against fit_scale ==")

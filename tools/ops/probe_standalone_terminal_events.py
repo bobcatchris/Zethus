@@ -119,8 +119,10 @@ class Tripwires:
     """Every Python model door this commit closes, wrapped to record a call and refuse it (the standalone upscale door itself is the code under
     test and is not wrapped)."""
 
-    NAMES = {"prompt_plus": ("rewrite",), "engine_bridge": ("upscale", "_prompt_plus_stage"),
-             "worker.EngineWorker": ("_real_generate_job", "_synthetic_pipeline")}
+    NAMES = {"engine_bridge": ("generate",)}       # the Python doors the tree still has: wrapped, so a call is the failure
+    # closed by 27769eaa7 and 05c4ee138 and now deleted: none of these names may come back
+    GONE = {"prompt_plus": ("rewrite",), "engine_bridge": ("upscale", "_prompt_plus_stage", "_upscale_fast"),
+            "worker.EngineWorker": ("_real_generate_job", "_synthetic_pipeline")}
 
     def __init__(self):
         self.hits: list[str] = []
@@ -147,6 +149,11 @@ class Tripwires:
 
     def still_here(self) -> list[str]:
         return sorted(set(self.hits))
+
+    def back(self) -> list[str]:
+        """The names in GONE the tree has again."""
+        return sorted(f"{module_name}.{name}" for module_name, names in self.GONE.items() for name in names
+                      if hasattr(self._module(module_name), name))
 
     def __exit__(self, *exc):
         for (module_name, name), real in self.saved.items():
@@ -307,6 +314,8 @@ def main() -> int:
         ipc_package.ZethusCoreClient, nc.ZethusCoreClient, Core.reachable, Core.commands = saved
         shutil.rmtree(work, ignore_errors=True)
     check("no Python enhancer, Python upscale or Python generator was entered by any job above", not wires.still_here(), json.dumps(wires.still_here()))
+    check("the Python enhancer, the Python upscale and the Python generator are deleted: none of their names is back",
+          not wires.back(), json.dumps(wires.back()))
 
     failed = CHECKS["fail"]
     print(f"{CHECKS['pass']}/{CHECKS['pass'] + failed} checks PASS" + (" (no receipt)" if NO_RECEIPT else "") + f" ({time.time() - started:.1f} s)")
