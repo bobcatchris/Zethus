@@ -591,11 +591,12 @@ def section_dispatch() -> None:
     from app.engine.ipc import mock_core, protocol as P
 
     root = Path(tempfile.mkdtemp(prefix="core_pictures_dispatch_", dir=os.environ.get("TMPDIR") or None))
+    from app.engine import encode_child
     data_start, data_end = png(picture(640, 384, seed=11)), png(picture(384, 640, seed=12))
     calls = {"child": [], "text": [], "latent": []}
-    real = (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram, bridge._encode_picture_via_child,
-            bridge.first_frame_prestage, bridge.last_frame_prestage)
-    real_first_px, real_last_px, _real_text, _real_flush, _real_child, real_first_latent, real_last_latent = real
+    real = (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram)
+    real_first_px, real_last_px, _real_text, _real_flush = real
+    # the latent-child stage is deleted (handoff 2026-12-20): calls["child"] and calls["latent"] stay as the record nothing can fill any more
     ids = [2, 5, 11, 1]
 
     def text_tokens(job, *, emit, flush=None, encoder_file=None):
@@ -605,24 +606,7 @@ def section_dispatch() -> None:
                 "staging": {"family": "ltx25_distilled", "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
                             "token_ids_sha256": bridge.text_token_ids_digest(ids)}}
 
-    def no_child(request, work, note=None, job_id=None, *, last=False):
-        calls["child"].append(("last" if last else "first", job_id))
-        raise bridge.HybridStagingRefused("an encoder child must not be started on the picture stage's route")
-
-    def fake_latents(request, work, note=None):
-        calls["latent"].append(request["family"])
-        side = request["height"] // 32, request["width"] // 32
-        half = request["height"] // 64, request["width"] // 64
-        return {"stage_1": np.zeros((1, 128, 1, *half), dtype="<f4"), "stage_2": np.zeros((1, 128, 1, *side), dtype="<f4"), "family": request["family"],
-                "video_vae": "x", "picture_size": [1, 1], "served_size": [request["width"], request["height"]], "encoder_load_ms": 1.0,
-                "encode_ms": {"stage_1": 1.0, "stage_2": 1.0}, "dtype": "bfloat16"}
-
-    bridge.first_frame_pixels_prestage = lambda job, *, emit, **_k: real_first_px(job, emit=emit, staging_root=root)
-    bridge.last_frame_pixels_prestage = lambda job, *, emit, **_k: real_last_px(job, emit=emit, staging_root=root)
-    bridge.first_frame_prestage = lambda job, *, emit, **_k: real_first_latent(job, emit=emit, encode=fake_latents, staging_root=root)
-    bridge.last_frame_prestage = lambda job, *, emit, **_k: real_last_latent(job, emit=emit, encode=fake_latents, staging_root=root)
     bridge.core_text_prestage = lambda job, *, emit, **_k: text_tokens(job, emit=emit)
-    bridge._encode_picture_via_child = no_child
 
     base = {"model_id": LTX_ID, "prompt": "a lighthouse in fog", "resolution": "640x384", "steps": 2}
     first_job = {**base, "image_b64": base64.b64encode(data_start).decode()}
@@ -749,9 +733,14 @@ def section_dispatch() -> None:
             mock.stop()
         check("a picture that cannot be prepared is the job's error by the preparation's own sentence, and the core was never handed the job",
               "last frame could not be prepared for the core's picture stage" in failure and not seen, failure)
+        check("the worker's latent-child stage is gone from the tree: no pre-stage stages a latent, no function encodes a picture here, the child module "
+              "has neither a parent's nor a child's side, and none of the three was called in this section",
+              not any(hasattr(bridge, name) for name in ("first_frame_prestage", "last_frame_prestage", "_picture_prestage", "_encode_picture_only",
+                                                         "_encode_picture_via_child"))
+              and not any(hasattr(encode_child, name) for name in ("run_child", "child_main"))
+              and not calls["child"] and not calls["latent"])
     finally:
-        (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram, bridge._encode_picture_via_child,
-         bridge.first_frame_prestage, bridge.last_frame_prestage) = real
+        (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram) = real
         shutil.rmtree(root, ignore_errors=True)
 
 

@@ -115,7 +115,7 @@ class Tripwires:
     """Every Python model, loader and child of the retired routes, wrapped to raise: one that runs is the failure this probe exists to catch."""
 
     NAMES = {
-        "engine_bridge": ("generate", "first_frame_prestage", "last_frame_prestage"),
+        "engine_bridge": ("generate",),
     }
     # The worker's text encoders, the H3 Python stages and the encode child's text kinds: wrapped where the tree still has one (a trip is the
     # failure this probe exists to catch), and named as gone once the pre-stage stages inputs only (14e, 15z)
@@ -124,7 +124,9 @@ class Tripwires:
                           "warm_encoder_wanted", "warm_encoder_state", "_arm_warm_timer", "_encode_text_only", "_build_text_only_encoder",
                           "_encode_raw_states", "stack_text_states", "_hybrid_flush_policy", "_hybrid_last_family", "_free_host_ram_gb",
                           "_prompt_plus_stage", "upscale", "_upscale_fast", "_load_mosr", "_load_ltx_vae_upscalers",
-                          "_load_wan_upscale_vae", "_release_upscale_cache", "_UPSCALE_CACHE"),
+                          "_load_wan_upscale_vae", "_release_upscale_cache", "_UPSCALE_CACHE",
+                          # the latent picture stage and its child (handoff 2026-12-20): the core encodes a job's pictures from pixels
+                          "first_frame_prestage", "last_frame_prestage", "_picture_prestage", "_encode_picture_only", "_encode_picture_via_child"),
         "h3_hybrid": ("_encode_conditioning_via_child", "_encode_prompt_via_child", "_encode_prompt_worker", "encode_prompt_standalone",
                       "encode_conditioning_latents", "h3_poststage", "load_standalone_vaes", "native_video_decode", "native_vae_requested",
                       "_run_h3_child", "_checked_states", "_frames_view"),

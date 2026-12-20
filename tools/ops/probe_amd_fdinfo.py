@@ -448,33 +448,6 @@ def layer_d(rec, rp, scratch):
     w.emit({"event": "step", "job_id": "j"})
     e = sent[-1]
     c("emit(): before the first reading, and on any other host, the event keeps its shape (no AMD field)", not any(k in e for k in ("vram_gtt_process_mb", "vram_evicted_process_mb", "vram_counter_source", "vram_spill_figure", "vram_spill_judged")), repr(sorted(e)))
-    # the encode child's sampler (the worker route's cold text encode and the picture encodes run in a child that judges its own spill)
-    ec = importlib.import_module("app.engine.encode_child")
-    with mock.patch.object(rp, "_gpu_memory_counters", lambda: None):
-        rp.last_process_evicted_vram_mb, rp.last_process_dedicated_mb = 0.0, 2048.0
-        quiet_read = attempt(ec._SpillSampler(interval=0.01)._read)
-        rp.last_process_evicted_vram_mb = 48.0
-        spill_read = attempt(ec._SpillSampler(interval=0.01)._read)
-        rp.last_process_evicted_vram_mb = None
-        none_read = attempt(ec._SpillSampler(interval=0.01)._read)
-    c("the encode child's sampler on this host: 0.0 evicted is a judged spill of 0.0 with no floor, and the reading names the evicted VRAM as its bar",
-      quiet_read[1] is None and quiet_read[0] is not None and quiet_read[0]["judged_mb"] == 0.0 and quiet_read[0]["floor_mb"] == 0.0 and quiet_read[0].get("bar") == "evicted VRAM", repr(quiet_read))
-    c("... 48 MiB evicted is a judged spill of 48.0 in full: no 256 MiB floor and no pinned figure comes off it",
-      spill_read[1] is None and spill_read[0] is not None and spill_read[0]["judged_mb"] == 48.0 and spill_read[0]["raw_mb"] == 48.0 and spill_read[0]["floor_mb"] == 0.0, repr(spill_read))
-    c("... a kernel that prints no evicted line gives no reading (None): a reading that was not made is not a sample, and not a clean one", none_read == (None, None), repr(none_read))
-    sampler = ec._SpillSampler(interval=0.01)
-    said = io.StringIO()
-    with redirect_stderr(said):
-        first_over = sampler.observe(spill_read[0], 0.0)
-        second_over = sampler.observe(spill_read[0], 0.0)
-    c("... two successive readings of 48 MiB end the child, and the sentence names the evicted VRAM bar and not the shared GPU memory one",
-      first_over is False and second_over is True and "breached the evicted VRAM bar: judged spill 48.0 MB then 48.0 MB" in said.getvalue() and "shared GPU memory bar" not in said.getvalue(), said.getvalue()[:200])
-    plain = ec._SpillSampler(interval=0.01)
-    said_plain = io.StringIO()
-    with redirect_stderr(said_plain):
-        plain.observe({"raw_mb": 400.0, "judged_mb": 144.0, "floor_mb": 256.0, "pinned_registered_mb": 0.0, "pinned_allocator_mb": 0.0}, 0.0)
-        plain.observe({"raw_mb": 400.0, "judged_mb": 144.0, "floor_mb": 256.0, "pinned_registered_mb": 0.0, "pinned_allocator_mb": 0.0}, 0.0)
-    c("a reading that names no bar (every other host's) keeps the sentence the other probes pin: 'breached the shared GPU memory bar'", "breached the shared GPU memory bar" in said_plain.getvalue(), said_plain.getvalue()[:160])
 
     tree = ast.parse((BACKEND / "app" / "engine" / "amd_fdinfo.py").read_text(encoding="utf-8"))
     imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} | {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
@@ -580,20 +553,6 @@ def mutant(name):
                 return out
             rp._amd_linux_core_memory = always_stamping
         hooks.append(hook)
-    elif name == "the encode child's sampler keeps the shared accounting on this host":
-        def old_read(self):
-            from app import config
-            from app.engine import rocm_pacing, shared_accounting
-            try:
-                rocm_pacing._gpu_memory_counters()
-            except Exception:                                                       # noqa: BLE001
-                return None
-            raw = float(rocm_pacing.last_process_shared_mb)
-            registered, allocator = rocm_pacing.pinned_registered_mb(), rocm_pacing.pinned_allocator_mb()
-            return {"raw_mb": raw, "dedicated_mb": float(rocm_pacing.last_process_dedicated_mb), "pinned_registered_mb": registered, "pinned_allocator_mb": allocator,
-                    "floor_mb": float(config.VRAM_SHARED_FLOOR_MB), "judged_mb": shared_accounting.spill_mb(raw, registered, allocator)}
-        ec = importlib.import_module("app.engine.encode_child")
-        patches.append(mock.patch.object(ec._SpillSampler, "_read", old_read))
     elif name == "the core's judged figure is its GTT":
         def hook(rp):
             real = rp._amd_linux_core_memory
@@ -633,7 +592,6 @@ MUTANTS = (
     "the core's query stamps nothing for the guard",
     "the core's query stamps the guard when the evicted line was not printed",
     "the core's judged figure is its GTT",
-    "the encode child's sampler keeps the shared accounting on this host",
 )
 
 

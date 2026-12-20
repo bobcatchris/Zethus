@@ -109,34 +109,23 @@ class _Cell:
         routing.capability_cell = self.real
 
 
-class TripwireHit(RuntimeError):
-    """The worker's picture encoder was entered: nothing may call it any more."""
-
-
 class Tripwires:
-    """Every door into the worker's latent-child stage raises and is counted."""
+    """The worker's latent-child stage is deleted (handoff 2026-12-20): its doors are named here, and none may be back on the tree. While the
+    tree still had one each was wrapped to raise and count (C2 keeps reading ``hits``)."""
+
+    GONE = (("bridge", "first_frame_prestage"), ("bridge", "last_frame_prestage"), ("bridge", "_encode_picture_via_child"),
+            ("bridge", "_encode_picture_only"), ("child", "run_child"), ("child", "child_main"))
 
     def __enter__(self):
         import app.engine.engine_bridge as bridge
         from app.engine import encode_child
+        self.modules = {"bridge": bridge, "child": encode_child}
         self.hits: list[str] = []
-        self.real: list[tuple[object, str, object]] = []
-        for owner, name in ((bridge, "first_frame_prestage"), (bridge, "last_frame_prestage"), (bridge, "_encode_picture_via_child"),
-                            (encode_child, "run_child")):
-            self.real.append((owner, name, getattr(owner, name)))
-            setattr(owner, name, self._arm(name))
+        self.back = [f"{owner}.{name}" for owner, name in self.GONE if hasattr(self.modules[owner], name)]
         return self
 
-    def _arm(self, name):
-        def trip(*args, **kwargs):
-            self.hits.append(name)
-            raise TripwireHit(f"the worker's picture encoder was entered: {name}")
-        return trip
-
     def __exit__(self, *exc) -> None:
-        for owner, name, real in self.real:
-            setattr(owner, name, real)
-
+        pass
 
 def png(width: int = 48, height: int = 32, seed: int = 7) -> bytes:
     from PIL import Image
@@ -382,7 +371,8 @@ def main() -> int:
             print("\n-- B. the dispatch")
             with Tripwires() as wires:
                 section_dispatch(fixture)
-        check("C2 the worker's picture encoder was never entered anywhere in this probe", not wires.hits, json.dumps(wires.hits))
+        check("C2 the worker's picture encoder was never entered anywhere in this probe, and the stage that could enter it is gone from the tree",
+              not wires.hits and not wires.back, json.dumps({"hits": wires.hits, "back": wires.back}))
         print("\n-- C/D. source")
         section_sources()
     finally:
@@ -396,7 +386,8 @@ def main() -> int:
     receipt = receipts / f"{time.strftime('%Y%m%d-%H%M%S')}_ltx_picture_stage.json"
     receipt.write_text(json.dumps({"task": "commit 1B (LTX): an admitted first/last picture needs ltx.picture_encode",
                                    "verdict": "PASS" if not failed else "FAIL", "checks": len(results), "failed": len(failed),
-                                   "tripwires": wires.hits if wires else [], "duration_s": round(time.time() - started, 2),
+                                   "tripwires": wires.hits if wires else [], "back": wires.back if wires else [],
+                                   "duration_s": round(time.time() - started, 2),
                                    "results": results}, indent=2), encoding="utf-8")
     print(f"\n{len(results) - len(failed)}/{len(results)} checks PASS -> receipt {receipt.name}")
     return 1 if failed else 0
