@@ -126,7 +126,6 @@ class Tripwires:
                       "_run_h3_child", "_checked_states", "_frames_view"),
         "encode_child": ("_run_h3_conditioning_child", "_run_h3_prompt_child"),
     }
-    METHODS = ("_real_generate_job", "_synthetic_pipeline")
 
     def __enter__(self) -> "Tripwires":
         from app.engine import encode_child, engine_bridge, h3_hybrid, krea_pose, prompt_plus, worker
@@ -145,9 +144,6 @@ class Tripwires:
                     setattr(self.modules[module], name, self._trip(f"{module}.{name}"))
         self.saved[("engine_bridge", "PipelineCache.ensure")] = engine_bridge.PipelineCache.ensure
         engine_bridge.PipelineCache.ensure = self._trip("engine_bridge.PipelineCache.ensure")
-        for name in self.METHODS:
-            self.saved[("worker", name)] = getattr(worker.EngineWorker, name)
-            setattr(worker.EngineWorker, name, self._trip(f"worker.EngineWorker.{name}"))
         return self
 
     def still_here(self) -> list[str]:
@@ -161,11 +157,9 @@ class Tripwires:
         return tripped
 
     def __exit__(self, *exc) -> None:
-        from app.engine import engine_bridge, worker
+        from app.engine import engine_bridge
         for (module, name), original in self.saved.items():
-            if module == "worker":
-                setattr(worker.EngineWorker, name, original)
-            elif module == "engine_bridge" and name == "PipelineCache.ensure":
+            if module == "engine_bridge" and name == "PipelineCache.ensure":
                 engine_bridge.PipelineCache.ensure = original
             else:
                 setattr(self.modules[module], name, original)
@@ -1235,10 +1229,12 @@ def main() -> int:
     check("10 no Python model, loader or child ran anywhere in this probe", not wires.hits, json.dumps(wires.hits))
     worker_src = (BACKEND / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
     bridge_src = (BACKEND / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
-    check("10b the worker's job loop no longer calls the Python generator or the synthetic stand-in",
+    from app.engine import worker
+    check("10b the worker's job loop no longer calls the Python generator or the synthetic stand-in, and neither is on the worker any more",
           "result = self._real_generate_job(job, flag, family)" not in worker_src
           and "result = self._synthetic_pipeline(job, flag)" not in worker_src
-          and "the dispatch returned no result" in worker_src)
+          and "the dispatch returned no result" in worker_src
+          and not any(hasattr(worker.EngineWorker, name) for name in ("_real_generate_job", "_synthetic_pipeline", "_alloc_scratch")))
     check("10c the dispatch seam has no legacy hand-off left (no loader-table test, the ordinary error with the route's reason)",
           "and family not in _LOADERS:" not in bridge_src and "raise NativeCoreUnavailable(" in bridge_src
           and "runnable = key in _LOADERS" not in bridge_src)
