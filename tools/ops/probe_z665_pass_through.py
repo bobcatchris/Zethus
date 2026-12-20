@@ -152,8 +152,11 @@ def main() -> int:
     check("D7 the steer record rides cont_record into the LTX return",
           "cont_record = {**cont_record, **steer_record}" in btext)
     wtext = WORKER.read_text(encoding="utf-8")
-    check("D8 the receipt path: worker features carry feature_outcome(family, job, gen)",
-          "engine_bridge.feature_outcome(family, job, gen)" in wtext)
+    # the worker's legacy receipt path (feature_outcome(family, job, gen) in _real_generate_job) went with the Python generator (27769eaa7);
+    # a core result's features are stamped by the native dispatch
+    check("D8 the receipt path: the native dispatch stamps feature_outcome on the core's result, and the worker no longer has a legacy one",
+          "engine_bridge.feature_outcome(family, job, gen)" not in wtext
+          and 'result["features"] = {**(result.get("features") or {}), **feature_outcome(family, job, _gen)}' in btext)
     gen = {"loras_passed": [IC], "ic_lora_downscale_factor": 2, "ic_lora_phase2_multiplier": 0.0,
            "guide_frames_sent": 64, "guide_frames_used": 57, "guide_indices": [0, 1]}
     out = bridge.feature_outcome("ltx25_distilled", {}, gen)
