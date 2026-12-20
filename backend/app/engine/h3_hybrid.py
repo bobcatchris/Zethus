@@ -660,7 +660,8 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                     continue
                 ratio = image.width / image.height
                 short_edge = math.sqrt(budget / max(ratio, 1.0 / ratio))
-                rw, rh = _resolve_canvas(image.width, image.height, short_edge)
+                # _resolve_canvas answers (height, width), as _prepare_image_reference reads it: a landscape reference keeps a landscape canvas
+                rh, rw = _resolve_canvas(image.width, image.height, short_edge)
                 wanted.append((f"ref{index}", src_b64 or data, None if src_b64 else data, rw, rh))
         if width % 16 or height % 16:
             if note is not None:
@@ -873,7 +874,9 @@ def h3_prestage(job: dict, *, emit, encode=None, draw=None, flush=None,
                                         resample=Image.Resampling.LANCZOS if is_ref else None)
                 if pixels is None:
                     raise engine_bridge.HybridStagingRefused(f"{family}: the {anchor} picture could not be read")
-                name = f"{anchor}_{pw}x{ph}.rgb" if is_ref else ("first_picture.rgb" if anchor == "first" else "last_picture.rgb")
+                # a reference's file is named as the core reads it (native/core/src/ipc_engine.cpp, read_raw_reference_name):
+                # reference_<index>_<width>x<height>.rgb
+                name = f"reference_{anchor[3:]}_{pw}x{ph}.rgb" if is_ref else ("first_picture.rgb" if anchor == "first" else "last_picture.rgb")
                 (directory / name).write_bytes(pixels)
                 if is_ref:
                     ref_paths.append(str(directory / name))

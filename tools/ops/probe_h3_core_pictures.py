@@ -364,17 +364,43 @@ def section_prestage() -> None:
                    "image_refs": ["data:image/png;base64," + base64.b64encode(picture_png(200, 80, 9)).decode()],
                    "image_refs_relative_size": 100}
         with_refs = h3_hybrid.h3_prestage(ref_job, core_pictures=True, **base)
-        ref_files = [str(p) for p in Path(with_refs["staging"]["dir"]).glob("ref0_*.rgb")]
+        ref_files = [str(p) for p in Path(with_refs["staging"]["dir"]).glob("reference_0_*.rgb")]
         check("a references-only job stages the reference as raw RGB, with one placeholder and no worker model",
               len(ref_files) == 1 and with_refs.get("image_ref_latent_paths") == ref_files
               and with_refs["text_token_ids"].count(qwen_tokens.IMAGE_PAD) == 1
               and ran == {"encode": 0, "draw": 0, "conditioning": 0}
               and "initial_video_noise_path" not in with_refs and "text_hidden_states_path" not in with_refs, str(ran))
-        check("the reference file is 8-bit RGB at the engine's 32-snapped size",
-              Path(ref_files[0]).stat().st_size == int(Path(ref_files[0]).name.split("_")[1].split("x")[0]) * int(Path(ref_files[0]).name.split("x")[1].split(".rgb")[0]) * 3)
+        ref_name = re.fullmatch(r"reference_(\d+)_(\d+)x(\d+)\.rgb", Path(ref_files[0]).name) if ref_files else None
+        check("the reference file is 8-bit RGB at the engine's 32-snapped size, as its name says",
+              ref_name is not None and Path(ref_files[0]).stat().st_size == int(ref_name[2]) * int(ref_name[3]) * 3, str([Path(p).name for p in ref_files]))
         ref_spec = native_client.ZethusCoreClient._generate_spec(None, {**ref_job, **with_refs})
         check("the spec sends the reference RGB paths in image_refs, not staged latents",
               ref_spec.get("image_refs") == [{"path": p} for p in ref_files] and "text_token_ids" in ref_spec, str(ref_spec.get("image_refs")))
+
+        # The name is the core's to read (native/core/src/ipc_engine.cpp, read_raw_reference_name): reference_<index>_<width>x<height>.rgb, the indices
+        # counting from 0 in the order sent, each reference at its own size. The gateway named them ref<i>_..., a name the core never took; and it read
+        # the canvas resolver's (height, width) as (width, height), so a landscape reference was staged on a portrait canvas.
+        # 832x480 at 100 percent is a 399360 pixel budget: a 2.5:1 picture takes a 399.68 pixel short edge, snapped to 384 x 992.
+        two = {**ref_job, "job_id": "h3_core_pictures_two_refs",
+               "image_refs": ["data:image/png;base64," + base64.b64encode(picture_png(200, 80, 9)).decode(),
+                              "data:image/png;base64," + base64.b64encode(picture_png(80, 200, 17)).decode()]}
+        with_two = h3_hybrid.h3_prestage(two, core_pictures=True, **base)
+        names = [Path(path).name for path in with_two["image_ref_latent_paths"]]
+        check("each reference file is named as the core reads it: reference_<index>_<width>x<height>.rgb, the indices counting from 0 in the order sent",
+              names == ["reference_0_992x384.rgb", "reference_1_384x992.rgb"], str(names))
+        check("...a landscape reference keeps a landscape canvas and a portrait one a portrait canvas, each file as large as its name says",
+              [(picture["width"], picture["height"]) for picture in with_two["staging"]["pictures"]] == [(992, 384), (384, 992)]
+              and [Path(path).stat().st_size for path in with_two["image_ref_latent_paths"]] == [992 * 384 * 3, 384 * 992 * 3],
+              str(with_two["staging"].get("pictures")))
+        check("...and each file is its picture resized into that canvas, width by height, rows from the top",
+              Path(with_two["image_ref_latent_paths"][0]).read_bytes() == h3_hybrid.picture_pixels(two["image_refs"][0], None, width=992, height=384, resample=Image.Resampling.LANCZOS)
+              and Path(with_two["image_ref_latent_paths"][1]).read_bytes() == h3_hybrid.picture_pixels(two["image_refs"][1], None, width=384, height=992, resample=Image.Resampling.LANCZOS),
+              str(names))
+        check("...the two placeholders sit in the ids, once per reference", with_two["text_token_ids"].count(qwen_tokens.IMAGE_PAD) == 2, str(with_two["text_token_ids"].count(qwen_tokens.IMAGE_PAD)))
+        core_src = (ROOT / "native" / "core" / "src" / "ipc_engine.cpp").read_text(encoding="utf-8")
+        check("the two sides read one name: the core reads reference_%d_%dx%d.rgb, and every file the gateway staged matches it",
+              '"reference_%d_%dx%d.rgb"' in core_src and all(re.fullmatch(r"reference_\d+_\d+x\d+\.rgb", name) for name in names)
+              and ref_name is not None, str(names))
 
         rotated = h3_hybrid.h3_prestage({**job, "job_id": job_ids[3], "image_b64": base64.b64encode(picture_png(60, 100, 3, orientation=6)).decode(), "image_end_b64": None},
                                         core_pictures=True, **base)
