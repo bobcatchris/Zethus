@@ -9,7 +9,8 @@ sampler's own `observe`, the same code `run` calls once a second.
   D  one lone reading is no breach, and with one sample the single reading stands as the judged peak
   E  breach.json carries the raw, both pinned figures, the floor and the judged figure; a child that ends on it makes
      run_child raise with a spill block, and the vram event folded from that block shows the figures
-  F  engine_bridge records that block for the job (the next vram event, or the last one on failure, folds it)
+  (engine_bridge once recorded that block for the text child's job, check F; that call is gone with the worker's text encoders, 2026-12-20,
+   and the picture child's block still rides its own failure)
   G  MUTANT: BREACH_STREAK = 1 makes [0, 45.6, 0] a breach, the exact failure W2 read on 832x480x17 (check A goes red)
 
     python tools/ops/probe_encode_breach_streak.py
@@ -25,7 +26,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 
-from app.engine import encode_child, engine_bridge              # noqa: E402
+from app.engine import encode_child                              # noqa: E402
 
 assert "torch" not in sys.modules, "the gateway side must stay torch-free"
 
@@ -117,24 +118,6 @@ try:
           and folded["child_spill_floor_mb"] == FLOOR and "child_spill_pinned_registered_mb" in folded
           and "child_spill_pinned_allocator_mb" in folded and folded["vram_shared_mb"] == 45.6,
           "E: the folded vram event shows raw, judged, floor and both pinned figures", str({k: v for k, v in folded.items() if k.startswith('child_')}))
-
-    # F  engine_bridge keeps the block for the job when the child fails
-    def failing(*a, **k):
-        raise encode_child.EncodeChildFailed(record["sentence"], spill=spill)
-
-    saved = encode_child.run_child
-    encode_child.run_child = failing
-    try:
-        engine_bridge._encode_text_via_child("ltx25_uncensored", "p", "", None, "job-z409")
-        refused = None
-    except engine_bridge.HybridStagingRefused as exc:
-        refused = str(exc)
-    finally:
-        encode_child.run_child = saved
-    kept = engine_bridge.pop_child_spill("job-z409")
-    check(refused == record["sentence"] and kept and kept.get("breach") and kept["peak_judged_mb"] == 45.6,
-          "F: the refusal keeps the error sentence and the job's next vram event gets the child's figures", str(kept)[:120])
-    check(engine_bridge.pop_child_spill("job-z409") is None, "F: the figures are taken once")
 
     # G  mutant
     saved_streak = encode_child.BREACH_STREAK

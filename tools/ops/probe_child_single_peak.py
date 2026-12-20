@@ -91,7 +91,7 @@ check("child_peak_single_judged_mb" not in gone and R.summarise_vram([gone], "j"
       "F: MUTANT: a block that drops the single peak loses it in the event and the receipt (B and C would go red)")
 
 # G-H. Z-409 clause 3: a forced breach reaches the RECEIPT's vram block with raw, both pinned figures, the floor and the judged figure.
-# The event half is probe_encode_breach_streak.py (checks E and F); `summarise_vram` copied only five child keys and dropped the breach's.
+# The event half is probe_encode_breach_streak.py (check E); `summarise_vram` copied only five child keys and dropped the breach's.
 breach_block = {"peak_shared_process_mb": 301.6, "peak_judged_mb": 45.6, "peak_single_judged_mb": 45.6, "peak_dedicated_mb": 9000.0, "samples": 3,
                 "source": "text-encode child (breach)", "breach": True, "pinned_registered_mb": 11.5, "pinned_allocator_mb": 7.25,
                 "floor_mb": 256.0, "previous_judged_mb": 45.6, "streak": 2}

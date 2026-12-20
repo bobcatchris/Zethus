@@ -76,7 +76,7 @@ REAL_WORKER = re.compile(r"\bawait\s+state\.ensure_worker\(")
 # probe_guide_conditioning.py and probe_ltx_dtype.py are NOT CPU only: both import backend/engine/shared/attention.py, whose line 25 calls
 # torch.cuda.get_device_capability(None) at import, so they need the card visible and stay out of this set.
 # probe_z642_first_block.py joins only in a tree that has 2e8245a3 (its H pin and G8 anchor were stale before).
-CPU_ONLY_TORCH = {"probe_ltx_rope.py", "probe_h3_poststage_release.py", "probe_hip_precision.py", "probe_upscale_plumbing.py"}
+CPU_ONLY_TORCH = {"probe_ltx_rope.py", "probe_hip_precision.py", "probe_upscale_plumbing.py"}
 
 
 def classify(path: Path) -> str:
