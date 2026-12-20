@@ -34,8 +34,9 @@ def main() -> int:
           "def _load_qwen21(" not in bridge and "def _load_krea(" not in bridge)
     stray = [f for f in FAMILIES if f'"{f}": lambda note' in bridge]
     check("B  no worker loader entries for the six DiT families", not stray, f"stray: {stray}")
-    check("C  runnable accounts for native routes",
-          'runnable = key in _LOADERS or native_route' in bridge and 'load_manifest()' in bridge)
+    check("C  runnable comes from the route table, not from a Python loader table",
+          'runnable = key in _LOADERS' not in bridge
+          and 'r.get("mode") in ("native", "hybrid")' in bridge and 'load_manifest()' in bridge)
 
     routes = json.loads((ROOT / "backend" / "app" / "engine" / "ipc" / "native_routes.json").read_text(encoding="utf-8"))
     by_family = {r["family"]: r for r in routes.get("routes", [])}

@@ -27,9 +27,9 @@ Proof for BOARD row Z-060 (docs/NATIVE_BACKEND_ARCHITECTURE_PLAN.md sections 3 a
   E. shared regions  — descriptor read-back with CRC, out-of-range and checksum
                        failures refused
   F. routing         — capability cells, the qualification manifest matrix, route +
-                       reason in the model catalogue, dispatch_generate in all three
-                       modes (legacy default, native happy path, native-without-core
-                       failing explicitly), torch-free import scan
+                       reason in the model catalogue, dispatch_generate (a decision the
+                       core cannot take ends the job by its reason, the native happy path,
+                       native-without-core failing explicitly), torch-free import scan
   G. forced A/B      — ZETHUS_FORCE_ROUTE=native differential (Z-072): the manifest's
                        diagnostic route is inert without the env; with it the same job
                        dispatches through the IPC bridge (execution_mode native, the
@@ -872,22 +872,26 @@ def section_routing() -> None:
     events: list[dict] = []
     emit = events.append
     # the Z-094 promotion put ltx25_distilled on the shipped manifest (windows+gfx1100,
-    # e2e_verified, hybrid): with no core advertising it the family still routes to the
-    # worker, but the reason must name the unavailability explicitly - a promoted family
-    # never silently looks unqualified (route-promotion gate, Z-129 era)
+    # e2e_verified, hybrid): with no core advertising it the core cannot take the job, and
+    # the reason must name the unavailability explicitly - a promoted family never silently
+    # looks unqualified (route-promotion gate, Z-129 era). The job ends at the dispatch by
+    # that reason: the core is the only executor.
     from app.engine.ipc import routing as _routing
     _routing.reset_core_caps_cache()
-    result = engine_bridge.dispatch_generate(
-        {"job_id": "d1", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
-         "prompt": "p", "resolution": "640x384", "steps": 4},
-        emit=emit, hardware=gfx)
-    check("dispatch default manifest -> promoted but unconnected routes legacy, "
-          "naming the unavailability (returns None, route event carries reason)",
-          result is None
+    ended = ""
+    try:
+        engine_bridge.dispatch_generate(
+            {"job_id": "d1", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
+             "prompt": "p", "resolution": "640x384", "steps": 4},
+            emit=emit, hardware=gfx)
+    except NativeCoreUnavailable as exc:
+        ended = str(exc)
+    check("dispatch default manifest -> promoted but unconnected ends the job at the dispatch, "
+          "naming the unavailability (NativeCoreUnavailable carries the route's reason)",
+          bool(ended) and ended == events[0]["route"]["reason"]
           and events[0]["event"] == "route_selected"
           and events[0]["route"]["mode"] == "legacy"
-          and "no connected core advertises it" in events[0]["route"]["reason"]
-          and "the supervised Python worker runs it" in events[0]["route"]["reason"],     # Argon msg-602 (c): names the mode it returns
+          and "no connected core advertises it" in events[0]["route"]["reason"],
           events[0]["route"]["reason"])
 
     # the dispatch tests route through the temp manifest (ZETHUS_NATIVE_ROUTES),
@@ -1020,10 +1024,14 @@ def section_force_differential() -> None:
         events: list[dict] = []
         engine_bridge.generate = _legacy_must_not_run
         os.environ.pop(env_key, None)
-        control = engine_bridge.dispatch_generate(job, emit=events.append, hardware=gfx)
+        control = None
+        try:
+            control = engine_bridge.dispatch_generate(job, emit=events.append, hardware=gfx)
+        except NativeCoreUnavailable:
+            pass                        # the control leg's decision is one the core cannot take: the job ends there
         control_route = events[-1]["route"]
         os.environ[env_key] = "native"
-        check("force A/B legacy leg: control routes legacy, core untouched",
+        check("force A/B control leg: routes legacy and ends at the dispatch, core untouched",
               control is None and control_route["mode"] == "legacy"
               and control_route["forced"] is False,
               control_route["reason"][:110])

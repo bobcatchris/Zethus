@@ -3,11 +3,11 @@
 The Coordinator's three cases plus the discipline the plan requires:
 
   a. native route when a qualified core is connected (no env override)
-  b. Python fallback when nothing is connected (route reason names it)
+  b. nothing connected: the job ends at the dispatch, by the route's own reason
   c. ZETHUS_FORCE_ROUTE override still wins (priority 1)
   d. a connected core BELOW the manifest's qualification floor does not get
      promoted (the flat "family: native" form would have promoted it)
-  e. rollback: the manifest line removed returns the same job to the worker
+  e. rollback: the manifest line removed ends the job by the route's own reason
 
 CPU only, in-process mock core, no GPU, no lease.
 
@@ -76,6 +76,19 @@ def gateway_probe_settled(gateway) -> None:
     deadline = time.monotonic() + 5.0
     while gateway._core_probe["refreshing"] and time.monotonic() < deadline:
         time.sleep(0.02)
+
+
+def ended_at_dispatch(engine_bridge, job: dict, emit) -> str:
+    """One dispatch whose decision the core cannot take: the reason the job ended with.
+
+    The core is the only executor, so a ``legacy`` decision ends the job inside the dispatch
+    (``NativeCoreUnavailable`` carrying the route's own reason). An empty string means it returned
+    instead, which no path does any more."""
+    try:
+        engine_bridge.dispatch_generate(job, emit=emit, hardware=HARDWARE)
+    except P.NativeCoreUnavailable as exc:
+        return str(exc)
+    return ""
 
 
 def wan22_staging_probe() -> None:
@@ -218,8 +231,9 @@ def wan22_staging_probe() -> None:
         finally:
             staging.write_safetensors = original_write
         os.environ["ZETHUS_FORCE_ROUTE"] = "legacy"
-        result = engine_bridge.dispatch_generate(dict(job), emit=lambda event: None, hardware=HARDWARE)
-        check("Wan legacy dispatch neither tokenizes nor stages", result is None and not staging.stage_dir(ROOT, job["job_id"]).exists())
+        ended = ended_at_dispatch(engine_bridge, dict(job), lambda event: None)
+        check("Wan forced-legacy dispatch neither tokenizes nor stages, and ends by the route's reason",
+              bool(ended) and not staging.stage_dir(ROOT, job["job_id"]).exists(), ended[:160])
     finally:
         staging.remove_stage_dir(ROOT, job["job_id"])
         engine_bridge.checkpoint_search_roots = old_roots
@@ -243,14 +257,15 @@ def main() -> int:
     engine_bridge.generate = lambda *a, **k: legacy_calls.append(1) or {"legacy": True}
 
     try:
-        # ---- b. nothing connected: the worker path, reason names the absence ---------------
+        # ---- b. nothing connected: the job ends at the dispatch, reason names the absence ---------------
         routing.connected_core_capabilities(refresh=True)          # prime: nothing is up
         events: list[dict] = []
-        result = engine_bridge.dispatch_generate(job, emit=events.append, hardware=HARDWARE)
+        ended = ended_at_dispatch(engine_bridge, job, events.append)
         route = next(e for e in events if e.get("event") == "route_selected")["route"]
-        check("b. no core connected -> the Python worker runs it, reason names it",
-              result is None and route["mode"] == "legacy" and route["forced"] is False
-              and "no connected core" in route["reason"], route["reason"][:110])
+        check("b. no core connected -> the job ends at the dispatch by the route's own reason, which names the absence; "
+              "nothing else is asked to run it",
+              bool(ended) and ended == route["reason"] and route["mode"] == "legacy" and route["forced"] is False
+              and "no connected core" in route["reason"] and not legacy_calls, route["reason"][:110])
         _down = engine_bridge.native_execution_report(HARDWARE)["native_core"]
         check("Z-100: with nothing answering, native_core.connected is false and names no family",
               _down.get("connected") is False and not _down.get("families"), json.dumps(_down))
@@ -362,11 +377,11 @@ def main() -> int:
         try:
             routing.connected_core_capabilities(refresh=True)
             events.clear()
-            result = engine_bridge.dispatch_generate(job, emit=events.append, hardware=HARDWARE)
+            ended = ended_at_dispatch(engine_bridge, job, events.append)
             route = next(e for e in events if e.get("event") == "route_selected")["route"]
-            check("d. a core below the qualification floor does not get promoted",
-                  result is None and route["mode"] == "legacy"
-                  and "below the required" in route["reason"], route["reason"][:110])
+            check("d. a core below the qualification floor does not get promoted: the job ends at the dispatch by the route's reason",
+                  bool(ended) and ended == route["reason"] and route["mode"] == "legacy"
+                  and "below the required" in route["reason"] and not legacy_calls, route["reason"][:110])
         finally:
             low.stop()
 
@@ -394,11 +409,11 @@ def main() -> int:
         os.environ["ZETHUS_NATIVE_ROUTES"] = str(rolled_back)
         routing.connected_core_capabilities(refresh=True)
         events.clear()
-        result = engine_bridge.dispatch_generate(job, emit=events.append, hardware=HARDWARE)
+        ended = ended_at_dispatch(engine_bridge, job, events.append)
         route = next(e for e in events if e.get("event") == "route_selected")["route"]
-        check("e. rollback (line removed) returns the job to the worker",
-              result is None and route["mode"] == "legacy"
-              and "no native qualification" in route["reason"], route["reason"][:110])
+        check("e. rollback (line removed) ends the job at the dispatch by the route's reason",
+              bool(ended) and ended == route["reason"] and route["mode"] == "legacy"
+              and "no native qualification" in route["reason"] and not legacy_calls, route["reason"][:110])
         rolled_back.unlink(missing_ok=True)
 
         # ---- the wiring is visible in health ------------------------------------------------

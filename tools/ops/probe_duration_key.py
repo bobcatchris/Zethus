@@ -94,6 +94,7 @@ class _Client:
 
 def dispatch(family: str, mode: str, payload: dict, model_id: str):
     from app.engine import ipc as engine_ipc
+    from app.engine.ipc.protocol import NativeCoreUnavailable
     real = (eb.route_for, eb.hybrid_prestage, engine_ipc.ZethusCoreClient)
 
     class Factory:
@@ -107,6 +108,9 @@ def dispatch(family: str, mode: str, payload: dict, model_id: str):
     try:
         job = {"job_id": f"probe_{family}", "model_id": model_id, "prompt": "p", "resolution": "832x512", "steps": 2}
         return eb._dispatch_generate(job, emit=lambda e: None, core_capabilities={f"model.{family}": "e2e_verified"})
+    except NativeCoreUnavailable:
+        # the core is the only executor: a decision it cannot take ends the job inside the dispatch, by the route's own reason
+        return None
     finally:
         eb.route_for, eb.hybrid_prestage, engine_ipc.ZethusCoreClient = real
 
@@ -121,7 +125,7 @@ for family, mode in (("ltx25_distilled", "hybrid"), ("ltx25_uncensored", "hybrid
           f"{family} ({mode}): the dispatch returns the clip's length and keeps the wall seconds",
           f"duration_s={got and got.get('duration_s')} native_wall_s={got and got.get('native_wall_s')}")
 legacy = dispatch("ltx25_distilled", "legacy", payload, MODELS["ltx25_distilled"])
-check(legacy is None, "the legacy route returns None to the worker, which writes its own clip length")
+check(legacy is None, "the legacy route ends the job at the dispatch: nothing writes a clip, and the normaliser leaves None alone")
 
 # -- D. the gateway's fps is the core's fps ----------------------------------------------------------
 manifests = {"ltx25_distilled": "ltx2_5_distilled.json", "ltx25_uncensored": "ltx25_uncensored.json",

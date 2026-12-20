@@ -1545,17 +1545,16 @@ def section_z241_staging_release() -> None:
                 def refuse_connect(*args, **kwargs):
                     raise RuntimeError("no core to connect to")
 
-                # Z-511: the capability read the dispatch seam makes (CORE_CAPS_TTL_S, 5 s) must find the mock core, and the
-                # swap below makes every later connect fail: refresh the cache first, so this job's route does not depend on how
-                # long the earlier jobs took (faster jobs, a cache aged past 5 s, route 'legacy', dispatch returns None).
-                routing.connected_core_capabilities(refresh=True)
+                # The dispatch reads the connected core's capabilities live for every job (never a cached answer), so the swap
+                # below is seen by this job's route itself: the job ends at the dispatch by the route's reason, and nothing is staged.
                 ZethusCoreClient.connect = staticmethod(refuse_connect)
                 try:
                     run(ltx_job("c1", f"unreachable {token}"))
                     check("a job whose core cannot be reached fails", False, "did not raise")
-                except RuntimeError as exc:
+                except (RuntimeError, P.NativeCoreUnavailable) as exc:
                     check("a job whose core cannot be reached fails, and its staging is released",
-                          "no core" in str(exc) and not (stage2 / f"{token}_c1").exists(), str(exc))
+                          ("no core" in str(exc) or "no connected core" in str(exc)) and not (stage2 / f"{token}_c1").exists(),
+                          f"{type(exc).__name__}: {exc}")
                 finally:
                     ZethusCoreClient.connect = real_connect
 

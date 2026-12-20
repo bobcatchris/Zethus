@@ -619,6 +619,7 @@ def section_dispatch() -> None:
     base = {"model_id": LTX_ID, "prompt": "a lighthouse in fog", "resolution": "640x384", "steps": 2}
     first_job = {**base, "image_b64": base64.b64encode(data_start).decode()}
     both_job = {**first_job, "image_end_b64": base64.b64encode(data_end).decode()}
+    ended: list[str] = []                                       # the reason of each dispatch that ended at the route
 
     def run(core_caps: dict, job: dict, hardware: dict = NVIDIA, **env):
         """One job through dispatch_generate against a live mock core that advertises ``core_caps``: (result, route, events, specs)."""
@@ -630,7 +631,12 @@ def section_dispatch() -> None:
             with _Env(**{"ZETHUS_PICTURE_CORE": None, **env}):
                 events: list = []
                 # a prompt of its own for every job: the staged text is cached by prompt, and the checks below count the text stage's runs
-                result = bridge.dispatch_generate({**job, "prompt": f"{job.get('prompt', '')} [{job.get('job_id')}]"}, emit=events.append, hardware=hardware)
+                try:
+                    result = bridge.dispatch_generate({**job, "prompt": f"{job.get('prompt', '')} [{job.get('job_id')}]"}, emit=events.append, hardware=hardware)
+                except P.NativeCoreUnavailable as exc:
+                    # the core is the only executor: a decision it cannot take ends the job inside the dispatch, by the route's own reason
+                    result = None
+                    ended.append(str(exc))
             route = next(e for e in events if e.get("event") == "route_selected")["route"]
             return result, route, events, list(mock.received_specs)
         finally:
@@ -675,13 +681,14 @@ def section_dispatch() -> None:
 
         # not taken: the worker, with the way to take the stage; or the staged-latent route, as it ran
         result_u, route_u, _e, unclaimed_specs = run(carried, {**both_job, "job_id": "cp_d6"})
-        check("a core that carries the stage with no claim: the worker runs the job (the dispatch returns None) and the reason names the way to take the stage, nothing is staged",
-              result_u is None and route_u["mode"] == "legacy" and "ZETHUS_PICTURE_CORE=1" in route_u["reason"] and not unclaimed_specs and not calls["child"] and not calls["latent"], route_u["reason"][:200])
+        check("a core that carries the stage with no claim: the job ends at the dispatch by the route's reason, which names the way to take the stage, nothing is staged",
+              result_u is None and ended[-1:] == [route_u["reason"]] and route_u["mode"] == "legacy" and "ZETHUS_PICTURE_CORE=1" in route_u["reason"] and not unclaimed_specs and not calls["child"] and not calls["latent"], route_u["reason"][:200])
         result_w, route_w, _e, word_specs = run(carried, {**both_job, "job_id": "cp_d7"}, ZETHUS_PICTURE_CORE="1")
         check("ZETHUS_PICTURE_CORE=1 on a core that carries the stage with no claim: the pixels go to it", route_w["mode"] == "hybrid" and word_specs and word_specs[0].get("first_frame_pixels")
               and word_specs[0].get("end_frame_pixels"), route_w["reason"][:160])
         result_o, route_o, _e, off_specs = run(claimed, {**both_job, "job_id": "cp_d8"}, ZETHUS_PICTURE_CORE="0")
-        check("ZETHUS_PICTURE_CORE=0 on a core that claims it: the worker runs it", result_o is None and route_o["mode"] == "legacy" and not off_specs and "ZETHUS_PICTURE_CORE=0" in route_o["reason"])
+        check("ZETHUS_PICTURE_CORE=0 on a core that claims it: the job ends at the dispatch by the route's reason",
+              result_o is None and ended[-1:] == [route_o["reason"]] and route_o["mode"] == "legacy" and not off_specs and "ZETHUS_PICTURE_CORE=0" in route_o["reason"])
         latent_caps = {**claimed, STAGE: "build_verified", routing.FIRST_FRAME_CAPABILITY: "e2e_verified", routing.LAST_FRAME_CAPABILITY: "e2e_verified"}
         before = len(calls["latent"])
         result_l, route_l, _e, latent_specs = run(latent_caps, {**both_job, "job_id": "cp_d9"})
@@ -707,7 +714,7 @@ def section_dispatch() -> None:
             try:
                 with _Env(ZETHUS_PICTURE_CORE=None):
                     bridge.dispatch_generate({**both_job, "job_id": "cp_d12", "image_end_b64": base64.b64encode(b"never prepared" * 5).decode()}, emit=lambda e: None, hardware=NVIDIA)
-            except bridge.HybridStagingRefused as exc:
+            except (bridge.HybridStagingRefused, P.NativeCoreUnavailable) as exc:     # a route the core cannot take ends the job there too
                 failure = str(exc)
             seen = list(mock.received_specs)
         finally:

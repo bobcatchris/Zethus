@@ -172,13 +172,18 @@ def section_dispatch() -> None:
                "prompt": "p", "resolution": "832x480", "steps": None, "cfg": None,
                "preset": "fast", "loras": [user_lora]}
         events: list[dict] = []
-        result = engine_bridge._dispatch_generate(job, emit=events.append,
-                                                  core_capabilities={"model.wan22": "e2e_verified"})
+        from app.engine.ipc.protocol import NativeCoreUnavailable
+        try:
+            engine_bridge._dispatch_generate(job, emit=events.append,
+                                             core_capabilities={"model.wan22": "e2e_verified"})
+            ended = ""
+        except NativeCoreUnavailable as exc:
+            ended = str(exc)
         record = job.get("_preset_record") or {}
-        check("legacy route returns None (the worker runs it) and still records the expansion on the job",
-              result is None and record.get("name") == "fast" and record.get("steps") == 4
+        check("legacy route ends the job at the dispatch by the route's reason (nothing else runs it) and still records the expansion on the job",
+              ended == "probe: forced legacy" and record.get("name") == "fast" and record.get("steps") == 4
               and record.get("cfg") == 1.0,
-              json.dumps(record))
+              f"{ended!r} {json.dumps(record)}")
         check("...the recipe's values reach the job (steps 4, cfg 1.0)",
               job.get("steps") == 4 and job.get("cfg") == 1.0,
               json.dumps({"steps": job.get("steps"), "cfg": job.get("cfg")}))

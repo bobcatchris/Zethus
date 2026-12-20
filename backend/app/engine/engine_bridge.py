@@ -1077,7 +1077,7 @@ def describe_model(model_id: str, folder: str) -> dict:
     """Catalogue facts for one checkpoint (torch-free: the gateway calls this while listing models).
 
     ``kind`` is "image" / "video" (None when the engine does not know the checkpoint), ``runnable`` says
-    whether a loader exists for it, ``role`` says whether it is a checkpoint to render with or a raw file
+    whether the route table has a row for its family, ``role`` says whether it is a checkpoint to render with or a raw file
     (see ``ROLE_CHECKPOINT``), ``features`` is the Composer capability map described above, ``clip`` is the
     frame grid and rate of a video family (see ``clip_spec``; None for everything else), and ``route`` is
     where a job for it runs today (native core or the supervised Python worker) with the reason (plan
@@ -1090,13 +1090,13 @@ def describe_model(model_id: str, folder: str) -> dict:
     if key is not None:
         spec = FAMILY_SPECS[key]
         route = _route_summary(key)
-        # Worker-retired families have no loader; they are still runnable on a native route.
+        # A family is runnable when the route table has a row for it (a hybrid row runs on the core too); no Python
+        # loader exists for any family, so a table of loaders is no reason to call a checkpoint runnable.
         # Read the manifest statically: the effective route above is "legacy" while no core is
         # connected, which must not make a promoted family look unrunnable in the catalogue.
         from .ipc import routing as _routing
-        native_route = any(r.get("family") == key and r.get("mode") == "native"
-                           for r in _routing.load_manifest().get("routes", []))
-        runnable = key in _LOADERS or native_route
+        runnable = any(r.get("family") == key and r.get("mode") in ("native", "hybrid")
+                       for r in _routing.load_manifest().get("routes", []))
         # a family claims several files (both Wan experts, an older LTX distil), but its loader reads
         # one set of weights whichever is picked: every transformer-side file of the family is a
         # checkpoint of it (Z-844: the Wan low expert is not a raw file), and a variant the family's
@@ -6099,7 +6099,7 @@ def _bank_plan_on_live_card(plan: dict, family: str, job: dict, hardware: dict |
 
 
 def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
-                      core_capabilities: dict[str, str] | None = None) -> dict | None:
+                      core_capabilities: dict[str, str] | None = None) -> dict:
     """Dispatch one generate request to its executor, and clean up after it (Z-241).
 
     :func:`_dispatch_generate` is the routing seam and its docstring the contract for the
@@ -6126,17 +6126,16 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
 
 
 def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | None = None,
-                       core_capabilities: dict[str, str] | None = None) -> dict | None:
+                       core_capabilities: dict[str, str] | None = None) -> dict:
     """Dispatch one generate request to its executor (the engine's single routing seam).
 
-    Returns the result dict when the job ran on the native ``zethus-core`` backend (every core event
-    having been relayed through ``emit`` exactly as the Python worker would have emitted it), or
-    ``None`` when the request belongs to the supervised Python worker — the caller then runs its
-    legacy path. The decision is :func:`route_for`'s, from the qualification manifest and the
-    core's handshake capabilities.
+    Returns the result dict: the job ran on ``zethus-core``, every core event having been relayed
+    through ``emit``. The decision is :func:`route_for`'s, from the qualification manifest and the
+    connected core's handshake capabilities.
 
-    A route that says native with no core able to take the job raises ``NativeCoreUnavailable`` —
-    it never degrades into a legacy run (plan section 1.1: no silent fallback).
+    The core is the only executor. A decision the core cannot take raises ``NativeCoreUnavailable``
+    with the route's reason - a disconnected core, an unsupported input, an unavailable stage -
+    before anything is staged or loaded (plan section 1.1: no silent fallback).
     """
     family = resolve_family(job.get("model_id") or "")
     normalize_native_only_cfg(job)   # CFG-free image families: the core takes 1.0, never the slider's 6
@@ -6145,9 +6144,8 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # one recorded expansion. The request's own opinions win: a steps/cfg the caller chose
     # is never overruled, and quality (or no choice) expands to nothing.
     # Z-248: the expansion is kept on the job as `_preset_record` and stamped on the result
-    # as `preset` on both routes (native here, the worker at the seam where the two meet),
-    # so a receipt reads back the name, the adapters the recipe added with their strengths
-    # and which of the request's own values stood - without the gateway log.
+    # as `preset`, so a receipt reads back the name, the adapters the recipe added with their
+    # strengths and which of the request's own values stood - without the gateway log.
     preset_loras: list = []
     preset_record: dict | None = None
     if job.get("preset"):
@@ -6159,10 +6157,10 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         if expansion["cfg"] is not None and job.get("cfg") in (None, 0):
             job["cfg"] = expansion["cfg"]
         preset_record = studio_presets.expansion_record(job.get("preset"), expansion, preset_loras)
-        job["_preset_record"] = preset_record     # the worker route stamps it on its own result
-    # Z-114 + Z-187: the legacy path loads the pipeline AFTER this returns, so the validated
-    # LoRA set is recorded here for PipelineCache.ensure to attach at load time - the
-    # recipe's adapters first (they define the wan22 loras_slists order), the user's after.
+        job["_preset_record"] = preset_record     # stamp_preset_record copies it onto the result
+    # Z-114 + Z-187: the validated LoRA set is recorded here for PipelineCache.ensure to
+    # attach at load time - the recipe's adapters first (they define the wan22 loras_slists
+    # order), the user's after.
     # Z-248: these are the set the worker's profile attaches. No native family publishes a
     # fast recipe carrying adapters today, and `native_client._generate_spec` carries the
     # request's own `loras` only - if one ever does, the spec must carry this merged set or
@@ -6192,32 +6190,15 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         # not define) instead of just running from noise.
         if not (job.get("image_b64") or job.get("image_path") or job.get("image_start")):
             job["denoising_strength"] = 1.0
-    # Z-102 priority 2: when the manifest qualifies this family on this machine, ask a
-    # connected core for its capabilities (TTL-cached) so the grant can happen without
-    # the caller passing them. FORCE_ROUTE still wins inside route_for (priority 1);
-    # no manifest route at all means no negotiation is attempted (priority 3).
-    # A native-only family has NO legacy Python pipeline (_load_h3 refuses by name). If its route lands on the
-    # worker, the decision was made from a stale 'no core' reading (a negative probe is cached for 5 s, and a
-    # gateway started before the core can carry one across a whole session). Re-probe the core beyond the cache
-    # before accepting that legacy decision - the family cannot run that way at all.
-    # Native-only families (owner direction: these run on the GPU, in zethus-core, and nowhere else). The
-    # decision is native, unconditionally - no capability probe gates it, and no legacy worker exists for
-    # them to fall back to (the loader refuses by name). The manifest's standing qualification rides as the
-    # capability claim; the core still refuses by name at submit if it does not carry the family, and a
-    # down core fails loudly at the dispatch connection instead of as a worker crash.
-    native_only = (
-        family in NATIVE_ONLY_IMAGE_FAMILIES
-        or (family is not None and family in NATIVE_DIT2D_FAMILIES)
-    )
-    if native_only:
-        from .ipc import production_route_for
-        production_entry = production_route_for(family, hardware)
-        core_capabilities = {f"model.{family}": (production_entry or {}).get("qualification") or "e2e_verified"}
-    elif core_capabilities is None:
-        from .ipc import force_route, production_route_for, connected_core_capabilities
-        should_probe = force_route() is None and production_route_for(family, hardware) is not None
-        if should_probe:
-            core_capabilities = connected_core_capabilities()
+    # The connected core's own handshake decides, read live for this job: never a cached negative (a core that came up seconds
+    # ago), and never the manifest's standing qualification standing in for a core that is not there. FORCE_ROUTE still wins
+    # inside route_for; a family with no route row for this cell is decided by the table alone.
+    if core_capabilities is None:
+        from .ipc import force_route, production_route_for
+        if force_route() is None and (production_route_for(family, hardware) is not None
+                                      or family in NATIVE_ONLY_IMAGE_FAMILIES or family in NATIVE_DIT2D_FAMILIES):
+            from .ipc import connected_core_capabilities
+            core_capabilities = connected_core_capabilities(refresh=True)
     decision = route_for(job.get("model_id") or "", family, hardware=hardware,
                          core_capabilities=core_capabilities, shape=_job_shape(job, family),
                          inputs=_job_inputs(job))
@@ -6225,17 +6206,11 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
           # owner msg-55: what the card had free when this route was decided (absent where the rule decided: Windows, a pinned cap, no reading)
           **({"vram_budget": dict(hardware["vram_live"])} if isinstance(hardware, dict) and isinstance(hardware.get("vram_live"), dict) else {})})
     if decision.mode == "legacy":
-        if family is not None and family in FAMILY_SPECS and family not in _LOADERS:
-            why = (decision.reason or "").replace("; the supervised Python worker runs it", "")
-            raise ValueError(
-                f"{family} is a native-only family (no Python worker loader exists) and cannot run this request"
-                + (f": {why}" if why else "")
-            )
-        if decision.reason:
-            # A qualified-native family that lands on the worker is the one failure mode that hides (the event
-            # only reaches the WS hub, and a native-only family then dies inside a loader). One stdout line.
-            print(f"[zethus.engine] {job.get('job_id')}: routed to the Python worker - {decision.reason}", flush=True)
-        return None
+        # The core is the only executor: a legacy decision ends the job here, with the route's own reason - the input the
+        # route does not define, the qualification this cell lacks, or the core that is not there. Nothing is staged or loaded.
+        from .ipc.protocol import NativeCoreUnavailable
+        raise NativeCoreUnavailable(
+            decision.reason or f"{family or job.get('model_id')}: the native core does not take this request")
     # M1-048: a route that takes the camera move folds its words into the prompt here, before any text stage reads it, and the core is not told of it
     if decision.camera_motion:
         job = fold_camera_move(job)

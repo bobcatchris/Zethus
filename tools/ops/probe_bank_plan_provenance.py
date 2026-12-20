@@ -441,10 +441,34 @@ def section_d(results_check) -> None:
             # Z-547 v4: D5 is a TEXT check and a count moved to the result satisfied it (measured GREEN). This is the
             # behavioural form: a job whose core raises must still count, so the NEXT job is not "first" again.
             from app.engine.ipc import ZethusCoreClient as _ZCC
+            from app.engine.ipc.protocol import NativeCoreUnavailable
             _real_connect = _ZCC.connect
             _before_count = engine_bridge._BANK_PLANS_MADE
+            _ended_early = None
             try:
                 _ZCC.connect = staticmethod(lambda *a, **k: (_ for _ in ()).throw(RuntimeError("core unavailable")))
+                try:
+                    real_dispatch({**job, "job_id": job["job_id"] + "-gone"}, emit=lambda e: None, hardware=hardware)
+                except NativeCoreUnavailable as exc:                 # the route is read live now: no core, no plan
+                    _ended_early = str(exc)
+                except Exception:                                   # noqa: BLE001
+                    pass
+            finally:
+                _ZCC.connect = staticmethod(_real_connect)
+            results_check("D5c. a job whose core cannot be reached when the route is read ends before any plan is made",
+                          _ended_early is not None and engine_bridge._BANK_PLANS_MADE == _before_count,
+                          f"counter {_before_count} -> {engine_bridge._BANK_PLANS_MADE}; ended with {_ended_early!r}")
+
+            class _RaisesAfterPlan:
+                capabilities = {"model.ltx25_distilled": "e2e_verified"}
+
+                def run_generate(self, *a, **k):
+                    raise RuntimeError("core unavailable")
+
+                def close(self):
+                    pass
+            try:
+                _ZCC.connect = staticmethod(lambda *a, **k: _RaisesAfterPlan())
                 try:
                     real_dispatch({**job, "job_id": job["job_id"] + "-boom"}, emit=lambda e: None, hardware=hardware)
                 except Exception:                                   # noqa: BLE001 - the raise is the point

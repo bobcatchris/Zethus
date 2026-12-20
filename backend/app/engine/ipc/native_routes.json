@@ -5,7 +5,7 @@
     "One entry per engine family + capability cell that has passed native qualification.",
     "A family runs on the native core only when an entry matches this machine's cell AND the",
     "connected core advertises model.<family> at the same or better state during handshake.",
-    "Everything else routes to the supervised Python worker with an explicit reason.",
+    "Everything else is not runnable: the decision carries an explicit reason, and the job fails with it.",
     "Promotion = add an entry here. Rollback = remove it. No code change, no restart.",
     "diagnostic_routes are consulted ONLY while ZETHUS_FORCE_ROUTE is set (mock-core A/B); they",
     "can never promote a family for production traffic.",

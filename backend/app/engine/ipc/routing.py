@@ -1,4 +1,4 @@
-"""Model qualification routing: native core vs the supervised Python worker.
+"""Model qualification routing: which jobs the native core takes, and why it does not take the others.
 
 Policy lives in a manifest, not in code, so native promotion is reversible by
 editing one file (plan section 3.4). A route entry qualifies one engine family
@@ -11,10 +11,10 @@ agree:
 * a connected core advertises the same family (capability ``model.<family>``
   at the same or better state) during handshake.
 
-Anything else routes to the legacy Python worker **with an explicit reason**
-that lands in the model catalogue and the job receipt. A route that says
-native but finds no core fails the job — it never silently becomes a legacy
-run (plan section 1.1).
+Anything else is not runnable: the decision carries **an explicit reason**
+that lands in the model catalogue and the job record, and the dispatch fails
+the job with it (plan section 1.1: no silent fallback). The mode label of such
+a decision is ``legacy`` on the wire; nothing runs that way.
 
 Torch-free: the manifest read and the decision are plain file + dict work.
 """
@@ -860,8 +860,7 @@ def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape:
         if tokens is not None and tokens > int(cap):
             return "ceiling", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is "
                                f"{tokens:,} stage-2 tokens, over this route's ceiling of {int(cap):,} "
-                               f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'}); "
-                               "the supervised Python worker runs it")
+                               f"({entry.get('ceiling_reason') or 'the default-settings receipts stop there'})")
     h3_cap = None if advisory else entry.get("max_h3_tokens")
     if h3_cap is not None:
         try:
@@ -872,7 +871,7 @@ def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape:
             why = entry.get("ceiling_reason") or "the receipts of this cell stop there"
             return "ceiling", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames is "
                                f"{h3_count:,} H3 video and audio tokens, over this route's ceiling of {int(h3_cap):,} "
-                               f"({why}); the supervised Python worker runs it")
+                               f"({why})")
     memory_model = entry.get("memory_model")
     if memory_model:
         cap_mb = card_cap_mb(hardware)
@@ -893,7 +892,7 @@ def shape_refusal_detail(family: str, entry: dict, hardware: dict | None, shape:
                 less = f", less the {share:,.0f} MB of desktop in them" if share > 0.0 else ""
                 return "card", (f"{family}: {shape['width']}x{shape['height']} at {shape['frames']} frames{with_guides} is {count:,} tokens, which the core "
                                 f"is expected to hold {need:,.0f} MB for (its measured peaks{less}{lora}, {(margin - 1.0) * 100:.0f} % margin), over "
-                                f"{_cap_words(hardware, cap_mb)}; the supervised Python worker, which streams its weights, runs it")
+                                f"{_cap_words(hardware, cap_mb)}")
     return None
 
 
@@ -1014,24 +1013,24 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     """Where one generation request runs, with the reason it runs there.
 
     ``core_capabilities`` is the connected core's handshake capability map;
-    ``None`` (nothing connected) can only ever route legacy-with-reason or
-    raise-and-fail later at the dispatch, never silently.
+    ``None`` (nothing connected) can only ever be a decision the core cannot
+    take, with its reason; the dispatch fails the job by it, never silently.
 
     The decision names the manifest it was read from (``manifest_target``), so a grant
     made through ``ZETHUS_NATIVE_ROUTES`` carries its file on the record.
 
     ``shape`` is the request's ``{"width", "height", "frames"}`` when the caller knows it (Z-251). An entry
-    may carry ``max_stage2_tokens``: a clip whose :func:`stage2_tokens` is larger runs on the Python worker
+    may carry ``max_stage2_tokens``: a clip whose :func:`stage2_tokens` is larger is not runnable on the core,
     with the reason naming both numbers, and a call that passes no shape is granted as before (the catalogue
     and health ask about a family, not a clip).
 
     ``inputs`` is :func:`job_inputs` of the request when the caller has one (Z-411). An input the entry's
-    ``accepts`` declaration does not take sends the job to the Python worker, with the reason naming the first
+    ``accepts`` declaration does not take is not runnable on the core, with the reason naming the first
     input the core would refuse; a call that passes none is granted as before.
 
     An entry may also carry a ``memory_model`` (see :func:`core_peak_mb`): with a shape and a ``hardware`` block that
-    names the card's cap (:func:`card_cap_mb`), a clip the core is expected to need more than that cap for runs on the
-    Python worker, with both numbers in the reason. It only ever adds a refusal on a card smaller than the one the
+    names the card's cap (:func:`card_cap_mb`), a clip the core is expected to need more than that cap for is not
+    runnable on the core, with both numbers in the reason. It only ever adds a refusal on a card smaller than the one the
     entry's ceiling was measured on.
     """
     manifest_path = manifest_target(manifest_path)
@@ -1060,29 +1059,25 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
         base.reason = "forced by ZETHUS_FORCE_ROUTE (diagnostic override, not a setting)"
         return base
     if family is None:
-        base.reason = f"{model_id}: no engine family; the legacy worker owns every unknown checkpoint"
+        base.reason = f"{model_id}: no engine family"
         return base
     minimum = manifest.get("minimum_qualification", DEFAULT_MINIMUM_QUALIFICATION)
     entry = next((r for r in manifest["routes"]
                   if r.get("family") == family and (not r.get("capability_cell") or r["capability_cell"] == cell)),
                  None)
     if entry is None:
-        base.reason = (f"{family}: no native qualification for capability cell {cell}; "
-                       "the supervised Python worker runs it")
+        base.reason = f"{family}: no native qualification for capability cell {cell}"
         return base
     qualification = entry.get("qualification")
     if _rank(qualification) < _rank(minimum):
-        base.reason = (f"{family}: native qualification {qualification} is below the required "
-                       f"{minimum}; the supervised Python worker runs it")
+        base.reason = f"{family}: native qualification {qualification} is below the required {minimum}"
         return base
     core_state, spelling = _core_family_state(core_capabilities or {}, family)
     if core_state is None:
-        base.reason = (f"{family}: manifest qualifies it natively on {cell}, but no connected core "
-                       "advertises it; the supervised Python worker runs it")
+        base.reason = f"{family}: manifest qualifies it natively on {cell}, but no connected core advertises it"
         return base
     if _rank(core_state) < _rank(minimum):
-        base.reason = (f"{family}: the connected core reports {core_state}, below the required "
-                       f"{minimum}; the supervised Python worker runs it")
+        base.reason = f"{family}: the connected core reports {core_state}, below the required {minimum}"
         return base
     first_frame, first_frame_why = first_frame_stage(entry, core_capabilities, minimum)
     last_frame, last_frame_why = last_frame_stage(entry, core_capabilities, minimum)
@@ -1095,7 +1090,7 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
             verb = ("would drop it without a trace" if name in GATEWAY_ONLY_INPUTS
                     else "would skip it without a note" if name in SILENT_SKIP_INPUTS else "would refuse it")
             base.reason = (f"{family}: the request carries {carries}, which the native route does not define "
-                            f"(the core {verb}: {core_says}{hint}); the supervised Python worker runs it")
+                            f"(the core {verb}: {core_says}{hint})")
             return base
     # the last frame the core guides the clip with adds one latent frame to the stream (stage2_tokens' ``guides``): the ceiling and the memory curve are
     # read at the length the core will actually run, not at the clip's own. A job that carries a LoRA is read with the entry's adapter allowance.

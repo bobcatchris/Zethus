@@ -1332,6 +1332,12 @@ def check_cheap_cpu_probes():
         "probe_z834_eros_native_scope.py",
         "probe_z834_eros_native_scope.py --mutants",
         "probe_z623_veda_budget.py",
+        # handoff 2026-12-20, commit 1A: the generation fallback edge is gone. A REAL gateway request on a loopback server,
+        # the real dispatch seam over an in-process mock core, and a tripwire on every Python model, loader and child: a
+        # valid native job, no core, a core that goes away, a wrong cell, a manifest without the family, a forced legacy
+        # route, an input the route does not take, 409, 503, a cancel and the recovery after it. CPU only, no checkpoint;
+        # writes only under Temp in the stage's mode (a core whose pipes cannot open is a SKIP, and reads as one here).
+        "probe_native_only_generate.py --no-receipt",
     )
     failed = False
     for probe in probes:

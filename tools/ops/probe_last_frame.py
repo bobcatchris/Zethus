@@ -789,6 +789,7 @@ def section_dispatch() -> None:
     base = {"model_id": LTX_ID, "prompt": "a lighthouse in fog", "resolution": "640x384", "steps": 2}
     end_job = {**base, "image_end_b64": base64.b64encode(end_picture).decode()}
     both_job = {**end_job, "image_b64": base64.b64encode(picture).decode(), "image_end_b64": base64.b64encode(both_end).decode()}
+    ended: list[str] = []                                       # the reason of each dispatch that ended at the route
 
     def run(core_caps: dict, job: dict, first_word: str | None, last_word: str | None):
         """One job through dispatch_generate against a live mock core that advertises ``core_caps``: (result, route, events, specs)."""
@@ -799,7 +800,12 @@ def section_dispatch() -> None:
         try:
             with ff._Env(first_word), _LastEnv(last_word):
                 events: list = []
-                result = bridge.dispatch_generate(dict(job), emit=events.append, hardware=NVIDIA)
+                try:
+                    result = bridge.dispatch_generate(dict(job), emit=events.append, hardware=NVIDIA)
+                except P.NativeCoreUnavailable as exc:
+                    # the core is the only executor: a decision it cannot take ends the job inside the dispatch, by the route's own reason
+                    result = None
+                    ended.append(str(exc))
             route = next(e for e in events if e.get("event") == "route_selected")["route"]
             return result, route, events, list(mock.received_specs)
         finally:
@@ -812,11 +818,11 @@ def section_dispatch() -> None:
         both_claimed = {**claimed, routing.FIRST_FRAME_CAPABILITY: "e2e_verified"}
         routing.connected_core_capabilities(refresh=True)
 
-        # a core that carries the stage with no claim: the worker runs it, with the way to take it
+        # a core that carries the stage with no claim: the job ends at the dispatch, with the way to take it
         before = len(calls["last_frame"])
         result, route, events, specs = run({**carried, "job": "a"}, {**end_job, "job_id": "lf_d1"}, None, None)
-        check("build_verified, no word: the job goes to the worker (the dispatch returns None) and the reason names how to take the stage",
-              result is None and route["mode"] == "legacy" and "ZETHUS_LAST_FRAME_CORE=1" in route["reason"] and not specs and len(calls["last_frame"]) == before, route["reason"][:200])
+        check("build_verified, no word: the job ends at the dispatch by the route's reason, and the reason names how to take the stage",
+              result is None and ended[-1:] == [route["reason"]] and route["mode"] == "legacy" and "ZETHUS_LAST_FRAME_CORE=1" in route["reason"] and not specs and len(calls["last_frame"]) == before, route["reason"][:200])
 
         # the owner's word
         result, route, events, specs = run(carried, {**end_job, "job_id": "lf_d2"}, None, "1")
@@ -878,13 +884,13 @@ def section_dispatch() -> None:
         # one stage claimed: the job is the worker's and nothing is staged for either picture
         n1, n2 = len(calls["first_frame"]), len(calls["last_frame"])
         result_o, route_o, _e, only_specs = run(claimed, {**both_job, "job_id": "lf_d8"}, None, None)
-        check("a first and a last frame with only the last frame's stage claimed go to the worker, naming the first, and nothing is staged for either",
+        check("a first and a last frame with only the last frame's stage claimed end the job at the dispatch, naming the first, and nothing is staged for either",
               result_o is None and route_o["mode"] == "legacy" and "first frame" in route_o["reason"] and not only_specs
               and len(calls["first_frame"]) == n1 and len(calls["last_frame"]) == n2, route_o["reason"][:200])
 
         # the owner turned it off
         result_f, route_f, _e, off_specs = run(claimed, {**end_job, "job_id": "lf_d9"}, None, "0")
-        check("ZETHUS_LAST_FRAME_CORE=0: the worker runs it even for a claimed stage", result_f is None and route_f["mode"] == "legacy" and not off_specs
+        check("ZETHUS_LAST_FRAME_CORE=0: the job ends at the dispatch even for a claimed stage", result_f is None and route_f["mode"] == "legacy" and not off_specs
               and "ZETHUS_LAST_FRAME_CORE=0" in route_f["reason"], route_f["reason"][:200])
         result_g, route_g, _e, first_only = run(both_claimed, {**both_job, "job_id": "lf_d10"}, None, "0")
         check("...and the first frame's word is not the last frame's: with the last frame off, a job that carries both is the worker's, naming the last",
@@ -903,7 +909,7 @@ def section_dispatch() -> None:
         try:
             try:
                 bridge.dispatch_generate({**end_job, "job_id": "lf_d11", "image_end_b64": base64.b64encode(b"never encoded" * 5).decode()}, emit=lambda e: None, hardware=NVIDIA)
-            except bridge.HybridStagingRefused as exc:
+            except (bridge.HybridStagingRefused, P.NativeCoreUnavailable) as exc:     # a route the core cannot take ends the job there too
                 failure = str(exc)
             specs_seen = list(mock.received_specs)
         finally:

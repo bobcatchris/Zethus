@@ -82,9 +82,14 @@ def dispatch(job: dict, mode: str = "legacy", fake_resolve: bool = True):
         if fake_resolve:
             engine_bridge.resolve_loras = _fake_resolver
         engine_bridge.route_for = lambda *a, **kw: _Decision(mode)
+        from app.engine.ipc.protocol import NativeCoreUnavailable
         try:
             return engine_bridge._dispatch_generate(job, emit=events.append,
                                                     core_capabilities={"model.wan22": "e2e_verified"}), events, None
+        except NativeCoreUnavailable:
+            # the route's own end: the core is the only executor, so a legacy decision ends the job here - after the
+            # expansion these cases read off the job (the refusals they look for raise before any route does)
+            return None, events, None
         except Exception as exc:  # noqa: BLE001 - the edge is that it raises, and what it leaves behind
             return None, events, exc
     finally:
@@ -321,8 +326,10 @@ def section_worker() -> None:
     line = "engine_bridge.stamp_preset_record(result, job)"
     check("W[one seam] worker.run_job stamps the record on its result exactly once", src.count(line) == 1)
     i = src.index(line)
-    check("W[after both routes] the stamp sits after the native result and the legacy result are both in hand",
-          src.index("result = native", 0, i) < i and src.index("result = self._real_generate_job(job, flag, family)", 0, i) < i)
+    check("W[after the result] the stamp sits after the core's result is in hand, behind the guard on a missing one, and no "
+          "Python result is built any more",
+          src.index("result = native", 0, i) < i and src.index("if native is None:", 0, i) < i
+          and "self._real_generate_job(job, flag, family)" not in src)
 
 
 def main() -> int:

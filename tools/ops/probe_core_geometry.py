@@ -120,13 +120,19 @@ def _dispatch(eb, family, mode, resolution, components=()):
     engine_ipc.ZethusCoreClient = _FakeFactory
     job = {"job_id": f"probe_{family}_{mode}", "model_id": _MODEL_IDS[family],
            "prompt": "p", "resolution": resolution, "steps": 2}
+    from app.engine.ipc.protocol import NativeCoreUnavailable
+    ended = ""
     try:
         result = eb._dispatch_generate(job, emit=lambda e: None,
                                        core_capabilities={f"model.{family}": "e2e_verified"})
-        return {"job": job, "result": result, "staged": staged_seen, "client": _FakeFactory.seen}
+    except NativeCoreUnavailable as exc:
+        # the core is the only executor: a decision it cannot take ends the job inside the dispatch, by the route's own reason
+        result = None
+        ended = str(exc)
     finally:
         eb.route_for, eb.hybrid_prestage = real_route, real_prestage
         engine_ipc.ZethusCoreClient = real_client
+    return {"job": job, "result": result, "staged": staged_seen, "client": _FakeFactory.seen, "ended": ended}
 
 
 _MODEL_IDS = {
@@ -160,8 +166,8 @@ def section_dispatch() -> None:
           json.dumps((native["result"] or {}).get("geometry")))
 
     legacy = _dispatch(eb, "ltx25_distilled", "legacy", "832x480")
-    check("D. worker route: the dispatch returns None, no geometry record, the size untouched",
-          legacy["result"] is None and "_geometry" not in legacy["job"]
+    check("D. legacy route: the job ends at the dispatch by the route's reason, no geometry record, the size untouched",
+          legacy["result"] is None and legacy["ended"] == "probe: forced route" and "_geometry" not in legacy["job"]
           and legacy["job"].get("resolution") == "832x480" and not legacy["staged"],
           json.dumps({"result": legacy["result"], "resolution": legacy["job"].get("resolution")}))
 

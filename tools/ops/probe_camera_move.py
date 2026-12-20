@@ -188,6 +188,7 @@ class _Dispatch:
         self.mock_core, self.P = mock_core, P
         self.root = Path(tempfile.mkdtemp(prefix="camera_move_dispatch_"))
         self.seen: list[dict] = []
+        self.ended: list[str] = []
         self.real_text, self.real_flush = bridge.hybrid_prestage, bridge._flush_worker_vram
 
         def text_encode(job, note=None):
@@ -212,7 +213,12 @@ class _Dispatch:
         try:
             events: list = []
             given = dict(job)
-            result = bridge.dispatch_generate(given, emit=events.append, hardware=hardware)
+            try:
+                result = bridge.dispatch_generate(given, emit=events.append, hardware=hardware)
+            except self.P.NativeCoreUnavailable as exc:
+                # the core is the only executor: a decision it cannot take ends the job inside the dispatch, by the route's own reason
+                result = None
+                self.ended.append(str(exc))
             route = next((e for e in events if e.get("event") == "route_selected"), {}).get("route", {})
             return result, route, events, list(mock.received_specs), given
         finally:
@@ -267,10 +273,10 @@ def section_dispatch() -> None:
         n = len(d.seen)
         legacy_result, legacy_route, _e, legacy_specs, legacy_given = d.run(
             {"model_id": EROS_ID, "job_id": "cm_6", "prompt": "a fox", "camera_motion": "zoom_in", "resolution": "832x480"}, caps=H3_CAPS)
-        check("an H3 job with a move goes to the worker (the dispatch returns None) naming the move, and nothing is staged or sent",
-              legacy_result is None and legacy_route.get("mode") == "legacy" and "camera move 'zoom_in'" in legacy_route.get("reason", "") and not legacy_specs and len(d.seen) == n,
+        check("an H3 job with a move ends at the dispatch by the route's reason, naming the move, and nothing is staged or sent",
+              legacy_result is None and d.ended[-1:] == [legacy_route.get("reason")] and legacy_route.get("mode") == "legacy" and "camera move 'zoom_in'" in legacy_route.get("reason", "") and not legacy_specs and len(d.seen) == n,
               json.dumps(legacy_route)[:240])
-        check("...and the job the worker is given still carries the move and the prompt as typed (the worker folds it itself)",
+        check("...and the job is left carrying the move and the prompt as typed (nothing folds it: the job has ended)",
               legacy_given.get("camera_motion") == "zoom_in" and legacy_given.get("prompt") == "a fox" and "_camera_record" not in legacy_given)
 
     # the core's own text stage tokenises the folded prompt: the ids are those of the worker's words

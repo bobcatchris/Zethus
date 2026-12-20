@@ -207,7 +207,7 @@ try:
     check(at.mode == "hybrid", "G: a clip at the ceiling is granted", at.reason[:90])
     check(over.mode == "legacy", "G: a clip one frame step over the ceiling runs on the worker", over.reason[:140])
     check("832x480" in over.reason and "192 frames" in over.reason and f"{routing.h3_tokens(832, 480, 192):,}" in over.reason
-          and "20,874" in over.reason and "Python worker" in over.reason,
+          and "20,874" in over.reason and "worker" not in over.reason,
           "G: the reason names the clip, its tokens and the ceiling", over.reason)
     check(none.mode == "hybrid", "G: a call with no shape is granted (the catalogue asks about a family)", none.reason[:90])
     check(decide_h3(cap_path, {"width": 1280, "height": 720, "frames": 22}).mode == "hybrid"
@@ -313,7 +313,7 @@ try:
     check(on8_short.mode == "hybrid", "H: an 8 GB-class cap is granted a clip whose expected peak fits (22 frames, 2,814 tokens)", on8_short.reason[:90])
     check(on8_long.mode == "legacy", "H: the same cap sends 124 frames to the worker", on8_long.reason[:150])
     check("832x480" in on8_long.reason and "124 frames" in on8_long.reason and "14,854 tokens" in on8_long.reason and "9,314 MB" in on8_long.reason
-          and "6,103 MB cap" in on8_long.reason and "Python worker" in on8_long.reason and "5 % margin" in on8_long.reason,
+          and "6,103 MB cap" in on8_long.reason and "worker" not in on8_long.reason and "5 % margin" in on8_long.reason,
           "H: the reason names the clip, its tokens, the expected peak, the card's cap and the margin", on8_long.reason)
     on12 = (decide_on(with_model, CARD_12, 85), decide_on(with_model, CARD_12, 175))
     check(on12[0].mode == "hybrid" and on12[1].mode == "legacy",

@@ -4,9 +4,10 @@
      5 + 17n (5, 22, 39, 56 inside the 64-picture cap), with the count and the rule in the text; it never snaps the user's
      pictures; VG is unchanged on the masked pair; FastH3 keeps refusing VG by the letter rule; reference pictures do not
      hide the count refusal
-  B  a job that asks for Prompt+ on the hybrid route (h3_staged) goes to the worker with a route reason naming Prompt+;
-     a job without Prompt+ stays hybrid; a two-stage route is not touched by the new refusal
-  C  the no-core reason names the mode it returns (the supervised Python worker), not a downgrade it does not make
+  B  Prompt+ is not a route input: a job that asks for it gets the same route as one that does not (the core's enhancer
+     rewrites the prompt before the text stage), and nothing about it moves a job off the core
+  C  with no core connected the decision is the one the core cannot take, and the reason says only that - no worker runs it,
+     and the source carries no worker wording
   D  source pins: the pipeline rule the gateway mirrors, the H3 branch passes its guide clip without a stride, and the
      no-core wording is the one checked above
 
@@ -97,8 +98,8 @@ def bridge_source() -> str:
 
 
 def no_core_wording_ok(src: str) -> bool:
-    return ("advertises it; the supervised Python worker runs it" in src
-            and "never downgrades to the legacy worker" not in src)
+    return ("but no connected core advertises it" in src
+            and "supervised Python worker" not in src and "never downgrades" not in src)
 
 
 def run_suite() -> int:
@@ -148,27 +149,20 @@ def run_suite() -> int:
     # -- B. the route: Prompt+ on the native/hybrid route ------------------------------------------------------
     d = decide("h3_fl2va", hybrid_job(""))
     check(d.mode in ("hybrid", "native"), "B h3_fl2va, negative cleared, first frame, no Prompt+: stays hybrid or native", f"mode={d.mode}")
-    d = decide("h3_fl2va", hybrid_job("T"))
-    check(d.mode == "legacy" and "Prompt+ (prompt_enhancer)" in d.reason and "would skip it without a note" in d.reason,
-          "B h3_fl2va, Prompt+ on: the worker runs it, the reason names Prompt+", f"mode={d.mode}: {d.reason}")
-    d = decide("h3_fasth3_omni", hybrid_job(""))
-    check(d.mode in ("hybrid", "native"), "B h3_fasth3_omni, no Prompt+: stays hybrid or native", f"mode={d.mode}")
-    d = decide("h3_fasth3_omni", hybrid_job("T"))
-    check(d.mode == "legacy" and "Prompt+ (prompt_enhancer)" in d.reason,
-          "B h3_fasth3_omni, Prompt+ on: the worker runs it, the reason names Prompt+", f"mode={d.mode}: {d.reason}")
-    check((routing.job_inputs({"prompt_enhancer": "T"}) or {}).get("prompt_enhancer") is True
-          and (routing.job_inputs({}) or {}).get("prompt_enhancer") is False,
-          "B job_inputs carries Prompt+ as a flag (on when T, off when absent)")
-    two_stage = {"accepts": {"kind": "two_stage", "adapters": True}}
-    check(routing._refused_input(two_stage, routing.job_inputs({"prompt_enhancer": "T"})) is None,
-          "B the two-stage route is not touched by the Prompt+ refusal")
+    plain, plus = decide("h3_fl2va", hybrid_job("")), decide("h3_fl2va", hybrid_job("T"))
+    check(plus.mode == plain.mode in ("hybrid", "native") and "Prompt+" not in plus.reason,
+          "B h3_fl2va, Prompt+ on: the same route as without it, and no Prompt+ in the reason", f"mode={plus.mode}: {plus.reason}")
+    plain, plus = decide("h3_fasth3_omni", hybrid_job("")), decide("h3_fasth3_omni", hybrid_job("T"))
+    check(plus.mode == plain.mode in ("hybrid", "native") and "Prompt+" not in plus.reason,
+          "B h3_fasth3_omni, Prompt+ on: the same route as without it", f"mode={plus.mode}: {plus.reason}")
+    check("prompt_enhancer" not in (routing.job_inputs({"prompt_enhancer": "T"}) or {}),
+          "B Prompt+ is not a route input: nothing about it is handed to the route as something the core must take")
 
     # -- C. the no-core reason names the mode it returns -----------------------------------------------------
     d = decide("h3_fl2va", hybrid_job(""), caps=None)
-    check(d.mode == "legacy" and "no connected core advertises it" in d.reason
-          and "the supervised Python worker runs it" in d.reason and "never downgrades" not in d.reason,
-          "C no core connected: legacy, and the reason says the worker runs it", d.reason)
-    check(no_core_wording_ok(routing_source()), "C the routing source carries the new no-core wording, not the old one")
+    check(d.mode == "legacy" and "no connected core advertises it" in d.reason and "worker" not in d.reason,
+          "C no core connected: the decision the core cannot take, and the reason says only that", d.reason)
+    check(no_core_wording_ok(routing_source()), "C the routing source carries the no-core wording and no worker wording")
 
     # -- D. source pins the gateway and the route depend on ---------------------------------------------------
     pipe = pipeline_source()
@@ -206,18 +200,21 @@ def main() -> int:
     def _apply_accept_24():
         gateway.h3_video_count_ok = lambda n: saved_count(n) or n == 24
 
-    def _apply_drop_prompt_input():
-        routing.job_inputs = lambda job: None if job is None else {k: v for k, v in saved_job_inputs(job).items() if k != "prompt_enhancer"}
+    def _apply_prompt_is_a_route_input():
+        # Prompt+ rides the job as a route input again, and an input the entry does not take moves the job off the core
+        routing.job_inputs = lambda job: None if job is None else {**saved_job_inputs(job), "prompt_enhancer": bool(job.get("prompt_enhancer"))}
 
-    def _apply_ignore_prompt_refusal():
-        routing._refused_input = lambda entry, inputs: saved_refused(entry, {**inputs, "prompt_enhancer": False})
+        def refuse(entry, inputs, *a, **k):
+            if inputs and inputs.get("prompt_enhancer"):
+                return "prompt_enhancer", "Prompt+ (prompt_enhancer)", "the core would skip it without a note"
+            return saved_refused(entry, inputs, *a, **k)
+        routing._refused_input = refuse
 
     def _apply_old_no_core_wording():
         global _ROUTING_SRC_OVERRIDE
         _ROUTING_SRC_OVERRIDE = routing_source().replace(
-            "the supervised Python worker runs it\")\n        return base", "a native route never downgrades to the legacy worker\")\n        return base", 1)
-        assert "never downgrades" in _ROUTING_SRC_OVERRIDE
-
+            "but no connected core advertises it", "but no connected core advertises it; the supervised Python worker runs it", 1)
+        assert "supervised Python worker" in _ROUTING_SRC_OVERRIDE
     def _restore_all():
         global _ROUTING_SRC_OVERRIDE
         gateway.H3_VIDEO_COUNT_FAMILIES = saved_set
@@ -232,8 +229,7 @@ def main() -> int:
     mutant("M1 the count set emptied (no V count refusal)", _apply_empty_set, _restore_all)
     mutant("M2 the count rule accepts 24", _apply_accept_24, _restore_all)
     mutant("M6 FastH3 left out of the count set (msg-604)", _apply_fasth3_left_out, _restore_all)
-    mutant("M3 job_inputs drops Prompt+", _apply_drop_prompt_input, _restore_all)
-    mutant("M4 the hybrid refusal of Prompt+ removed", _apply_ignore_prompt_refusal, _restore_all)
+    mutant("M3 Prompt+ is a route input again (a job that asks for it leaves the core)", _apply_prompt_is_a_route_input, _restore_all)
     mutant("M5 the old no-core wording comes back", _apply_old_no_core_wording, _restore_all)
 
     caught = 0

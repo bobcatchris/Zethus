@@ -1420,21 +1420,20 @@ class EngineWorker:
                         engine_bridge.FAMILY_SPECS[family].get("kind", "video"), family)
                     # native bridge (Z-060): the qualification manifest and the core's
                     # handshake capabilities decide the route before any allocation.
-                    # A native result comes back finished; None means the supervised
-                    # Python worker runs it. A native route with no reachable core
-                    # raises NativeCoreUnavailable -> job_failed, never a silent
-                    # downgrade (plan section 1.1).
+                    # The core is the only executor: the result comes back finished, and a route
+                    # the connected core cannot take raises NativeCoreUnavailable -> job_failed,
+                    # never a silent downgrade (plan section 1.1).
                     # owner msg-55: the route is decided by the memory the card has free NOW (read at this job's start; a Linux host only),
                     # not by the rule's cap. The gateway recycled a worker that held more than the recycle line before it sent a native job, so what this
                     # process holds is what the card really lacks and nothing is added back here. A copy for the decision alone: `hardware`
                     # above is what job_started published, and the hub merges that into the block it keeps, so a reading must never ride in it.
                     native = engine_bridge.dispatch_generate(job, emit=self._relay_emit(),
                                                              cancel_flag=flag, hardware=engine_bridge.with_live_card(hardware, fresh=True))
-                    if native is not None:
-                        self.lock.release()      # the core owns the hardware lease from here
-                        result = native
-                    else:
-                        result = self._real_generate_job(job, flag, family)
+                    if native is None:
+                        # The seam's contract: a dispatch that ever returns None again fails the job here - nothing else runs a job.
+                        raise RuntimeError(f"{family}: the dispatch returned no result")
+                    self.lock.release()          # the core owns the hardware lease from here
+                    result = native
                     # Z-248: the preset expansion this job ran (None when the request carried
                     # no preset word) rides the result at the one seam both routes pass, so
                     # the job_completed receipt says what the gateway did with the preset
@@ -1457,10 +1456,8 @@ class EngineWorker:
                     # Z-630: the layer that decided that profile ("user", "model" or "kind"), beside it
                     result["memory_profile_layer"] = config.MEMORY_PROFILE_LAYER
                 else:
-                    torch = self.torch()
-                    scratch = self._alloc_scratch(int(job.get("scratch_mb", 512)) << 20)   # step-0 scratchpad allocation
-                    result = self._synthetic_pipeline(job, flag)
-                    del scratch
+                    # a model id that resolves to no family has nothing that runs it (the gateway refuses such an id before a job exists)
+                    raise ValueError(f"{job.get('model_id')!r}: no engine family")
             self.emit({"event": "job_completed", "job_id": job_id, "result": result,
                        "cancel_latency_ms": self._cancel_latency_ms(job_id),
                        "wall_s": round(time.perf_counter() - t_start, 3),
