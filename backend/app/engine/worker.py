@@ -613,210 +613,79 @@ class EngineWorker:
         finally:
             self._teardown_job(job_id)
 
-    # ---- pipelines ---------------------------------------------------------
-    def _alloc_scratch(self, bytes_budget: int):
-        """The step-0 scratchpad: real VRAM allocation sized by the budget, freed by cancel."""
-        torch = self.torch()
-        n = bytes_budget // 2                  # bf16 elements
-        return torch.empty(n, dtype=torch.bfloat16, device="cuda")
-
-    def _synthetic_pipeline(self, job: dict, flag: threading.Event, preview_rate=1.0 / config.LATENT_PREVIEW_FPS):
-        """Placeholder forward traffic shaped like a DiT step (real paced GEMMs on the GPU) until the
-        model factories land. Emits PRD 6.2 progress packets and 10 fps latent frames; honours the
-        cancel flag at launch-chunk granularity via rocm_pacing."""
-        from . import rocm_pacing
-        from .preview import encode_latent_webp
-        torch = self.torch()
-        steps = int(job.get("steps", 8))
-        rows, k, n = 15055, 5376, 7168          # the H3 480p token shape
-        w1 = torch.randn(k, n, dtype=torch.bfloat16, device="cuda")
-        w2 = torch.randn(n, k, dtype=torch.bfloat16, device="cuda")
-        x = torch.randn(rows, k, dtype=torch.bfloat16, device="cuda")
-        last_preview = 0.0
-        step_times = []
-        for step in range(steps):
-            if flag.is_set():
-                raise JobCancelled()
-            t0 = time.perf_counter()
-            h = rocm_pacing.paced_matmul(x, w1, "fc1")          # dense BF16 GEMM at the DiT shape, launch-paced
-            flops = 2.0 * rows * k * n
-            torch.cuda.synchronize()
-            step_s = time.perf_counter() - t0
-            now = time.perf_counter()
-            step_times.append(step_s)
-            remaining = max(0.0, step_s * (steps - step - 1))
-            used_mb, shared_mb = self._vram_sample()
-            self.emit({
-                "event": "step_progress", "job_id": job["job_id"], "step": step + 1, "total_steps": steps,
-                "step_time_s": round(step_s, 4), "eta_seconds": round(remaining, 2),
-                "tflops_sustained": round(flops / step_s / 1e12, 1),
-                "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
-            })
-            if now - last_preview >= preview_rate:              # 10 fps latent relay (synthetic field, light PCIe copy)
-                webp = encode_latent_webp(h[:1024, :1024].float().cpu())
-                self.emit({"event": "latent_frame", "job_id": job["job_id"], "step": step + 1,
-                           "frame_idx": step, "webp": webp})
-                last_preview = now
-            del h
-        return {"steps": steps, "mean_step_s": round(sum(step_times) / len(step_times), 4)}
-
-    # ---- real model pipelines (native Zethus execution engine) ----------------
-    def _note(self, job_id: str, message: str):
+    # ---- standalone jobs: the core's own stages --------------------------------
+    def _connect_for(self, what: str, side: str, command: str):
+        """The client of the connected core for a standalone job that needs ``command``. A job without a core, or with a core that lacks the
+        command, fails by name: nothing on this side rewrites a prompt or upscales a picture (the Python enhancer and the Python upscale are
+        gone, handoff 2026-12-20). ``side`` completes "nothing on this side ...". The caller closes the client."""
+        from .ipc import ZethusCoreClient
         try:
-            used_mb, shared_mb = self._vram_sample()
-        except Exception:
-            used_mb, shared_mb = 0.0, 0.0
-        self.emit({"event": "model_load", "job_id": job_id, "phase": message,
-                   "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
-
-    def _real_generate_job(self, job: dict, flag: threading.Event, family: str) -> dict:
-        """Load (or reuse) a real family pipeline, generate, export the artifact to disk."""
-        from . import exporter
-        job_id = job["job_id"]
-        stage = None
-        if job.get("prompt_enhancer") and family in engine_bridge.PROMPT_PLUS_FAMILIES:
-            # Clean VRAM: Prompt+ must rewrite in clean VRAM before diffusion pipeline loads
-            self._pipeline_cache.release()
-            torch = self.torch()
-            if torch.cuda.is_available():
-                try:
-                    torch.cuda.synchronize()
-                    torch.cuda.empty_cache()
-                    torch.cuda.ipc_collect()
-                except Exception:
-                    pass
-            prompt = job.get("prompt") or ""
-            seed = int(job.get("seed") if job.get("seed") is not None else 42)
-            rgba = bool(job.get("rgba")) and family.startswith("qwen21") and not (job.get("mask_png") or job.get("base_image_url"))
-            stage = engine_bridge._prompt_plus_stage(
-                family, job, prompt, seed, flag, self.emit, self._vram_sample, cutout=rgba
-            )
-            if stage.get("applied") and stage.get("prompt"):
-                job = {**job, "prompt": stage["prompt"]}
-
-        t_load = time.perf_counter()
-        handle = self._pipeline_cache.ensure(family, lambda msg: self._note(job_id, msg))
-        self._active_interrupt = handle["interrupt"]
-        load_s = round(time.perf_counter() - t_load, 1)
-        used_mb, shared_mb = self._vram_sample()
-        self.emit({"event": "model_loaded", "job_id": job_id, "family": family,
-                   "label": engine_bridge.FAMILY_SPECS[family]["label"], "load_s": load_s,
-                   "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3),
-                   # Z-183/P0-5: the manager that just loaded THIS job's pipeline - the
-                   # authoritative stamp a receipt lifts over job_started's
-                   "memory_manager": engine_bridge.memory_manager_stamp()})
-        gen = engine_bridge.generate(handle, job, flag, self.emit, self._vram_sample, stage=stage)
-        codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
-        info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
-                                 audio=gen.get("audio"), sample_rate=gen.get("audio_sample_rate"))
-        return {
-            "family": gen["family"], "seed": gen.get("seed"),
-            # Z-654: the bridge's resolved count (what the family ran); the request is the fallback.
-            "steps": int(gen.get("steps") or job.get("steps") or 0),
-            "frames": info["frames"], "fps": gen["fps"], "width": gen.get("width") or info["width"],
-            "height": gen.get("height") or info["height"], "codec": info["codec"],
-            "duration_s": info["duration_s"], "load_s": load_s,
-            "output_file": info["file"], "video_url": info["url"],
-            "image_url": info["url"] if info["codec"] == "png" else None,
-            "file_size_bytes": info["bytes"],
-            # Z-347: the exporter's own durations ride the job's finished event, so a 721-frame mux
-            # can be compared with the 30 s and 120 s waits around its ffmpeg calls
-            "export": {"encode_s": info.get("encode_s"), "audio_mux_s": info.get("audio_mux_s")},
-            "execution_mode": "legacy",
-            "attention_sparsity": gen.get("attention_sparsity"),   # Z-627: the tau that ran, carried from the bridge's descriptor
-            "outpaint_applied": bool(gen.get("outpaint_applied")),
-            "features": engine_bridge.feature_outcome(family, job, gen),   # Prompt+ / RGBA: applied or reported back
-            # diagnostics: the quantized-linear kernels that ran this job, and which modules had a
-            # mismatched float dtype cast at their boundary
-            "kernels": dict(engine_bridge.kernels_in_use),
-            "dtype_guards": {g["name"]: {"dtype": g["dtype"], "calls": g["calls"], "casts": g["casts"],
-                                         "from": sorted(g["from"])} for g in handle.get("dtype_guards", [])},
-        }
+            client = ZethusCoreClient.connect(timeout_s=0.5)
+        except Exception as exc:
+            raise RuntimeError(f"{what} is the native core's: no core is connected, and nothing on this side {side}") from exc
+        offered = [name for name in client.capabilities.get("commands", "").split(",") if name]
+        if command not in offered:
+            client.close()
+            raise RuntimeError(f"{what} needs the core's {command} command: this core has {', '.join(offered) or 'none'} - and nothing on this side {side}")
+        return client
 
     def _real_upscale_job(self, job: dict, flag: threading.Event) -> dict:
+        """The standalone upscale: the core's Fast4x of a still or a clip. spatial, temporal and image2x were Python routes and went with the
+        Python upscale (handoff 2026-12-20): a job that asks for one fails by name here, as a job with no core does."""
         from pathlib import Path
         from . import exporter
         job_id = job["job_id"]
-        mode = job.get("mode", "spatial")
-        if mode not in ("spatial", "temporal", "image2x", "fast4x"):
-            raise ValueError(f"unknown upscale mode {mode!r}")
+        mode = str(job.get("mode") or "fast4x").strip()
+        if mode != "fast4x":
+            raise ValueError(f"the native core has one upscale, fast4x; {mode!r} is not it (spatial, temporal and image2x were Python routes and "
+                             "are gone), and nothing on this side upscales")
         input_path = job.get("input_path")
         is_still = bool(job.get("image_b64") or job.get("image_path") or
                         (input_path and Path(str(input_path)).suffix.lower() in config.PICTURE_SUFFIXES))
-        if mode == "fast4x":
-            from .ipc import ZethusCoreClient
-            client = None
-            try:
-                client = ZethusCoreClient.connect(timeout_s=0.5)
-            except Exception:
-                client = None
-            if client is not None:
-                commands = client.capabilities.get("commands", "").split(",")
-                if "upscale" in commands:
-                    native_job = dict(job)
-                    if input_path:
-                        # Both branches: the core opens the path verbatim, so a web-relative
-                        # /outputs/... URL must become a disk path first (T5 live: stills
-                        # skipped the resolve and the core failed to open the URL).
-                        resolved_in = _resolve_outputs_path(input_path)
-                        native_job["input_path"] = str(resolved_in)
-                        if not is_still:
-                            if not native_job.get("fps"):
-                                native_job["fps"] = exporter.probe_video(resolved_in)["fps"]
-                            if native_job.get("format") not in ("h264", "prores"):
-                                native_job["format"] = "h264"
-                    try:
-                        res = client.run_upscale(native_job, emit=self.emit, cancel_flag=flag)
-                    finally:
-                        client.close()
-                    out_path = Path(str(res["output_file"]))
-                    is_video_out = out_path.suffix.lower() in (".mp4", ".mov", ".webm")
-                    url = f"/outputs/videos/{out_path.name}" if is_video_out else f"/outputs/images/{out_path.name}"
-                    frames_out = int(res.get("frames", 1))
-                    fps_out = float(res.get("fps", 0.0))
-                    duration_s = round(frames_out / fps_out, 2) if (is_video_out and fps_out > 0.0) else 0.0
-                    return {
-                        "family": res.get("family", "fast_4x_upscale"),
-                        "mode": mode,
-                        "frames": frames_out,
-                        "fps": fps_out,
-                        "width": int(res["width"]),
-                        "height": int(res["height"]),
-                        "codec": res.get("codec", "h264" if is_video_out else "png"),
-                        "duration_s": duration_s,
-                        "input": input_path or job.get("image_path"),
-                        "output_file": str(out_path),
-                        "video_url": url,
-                        "image_url": None if is_video_out else url,
-                        "file_size_bytes": int(res.get("file_size_bytes") or out_path.stat().st_size),
-                        "scale": res.get("scale"),
-                        "credit": res.get("credit"),
-                        "execution_mode": res.get("execution_mode", "native"),
-                        "engine": res.get("engine", "zethus-core"),
-                    }
-                client.close()
-        def decode_frames():
-            return exporter.decode_video_frames(_resolve_outputs_path(input_path))
-        fps = job.get("fps")
-        if mode == "fast4x" and not fps and input_path:
-            fps = exporter.probe_video(_resolve_outputs_path(input_path))["fps"]      # a clip keeps its own frame rate
-        gen = engine_bridge.upscale({"job_id": job_id, "mode": mode, "fps": fps,
-                                     "scale": job.get("scale"),
-                                     "image_b64": job.get("image_b64"),
-                                     "image_path": job.get("image_path")},
-                                    flag, self.emit, self._vram_sample, decode_frames)
-        codec = job.get("format") if job.get("format") in ("h264", "prores") else "h264"
-        # a fast-x4 still is tens of megapixels, so it is written at the quick PNG level (see exporter for the
-        # measured size/time trade); the note carries the credit of the weights that did the work
-        info = exporter.finalize(job_id, gen["frames"], gen["fps"], codec,
-                                 png_level=exporter.QUICK_PNG_LEVEL if mode == "fast4x" else None,
-                                 note=gen.get("note"))
-        return {"family": gen["family"], "mode": mode, "frames": info["frames"], "fps": gen["fps"],
-                "width": info["width"], "height": info["height"], "codec": info["codec"],
-                "duration_s": info["duration_s"], "input": input_path or job.get("image_path"),
-                "output_file": info["file"], "video_url": info["url"],
-                "image_url": info["url"] if info["codec"] == "png" else None,
-                "file_size_bytes": info["bytes"], "scale": gen.get("scale"), "credit": gen.get("note")}
+        client = self._connect_for("Fast4x", "upscales", "upscale")
+        native_job = dict(job)
+        if input_path:
+            # Both branches: the core opens the path verbatim, so a web-relative
+            # /outputs/... URL must become a disk path first (T5 live: stills
+            # skipped the resolve and the core failed to open the URL).
+            resolved_in = _resolve_outputs_path(input_path)
+            native_job["input_path"] = str(resolved_in)
+            if not is_still:
+                # a clip keeps its own frame rate and is written as h264 unless the request names prores
+                if not native_job.get("fps"):
+                    native_job["fps"] = exporter.probe_video(resolved_in)["fps"]
+                if native_job.get("format") not in ("h264", "prores"):
+                    native_job["format"] = "h264"
+        # the relay, as a generate job hands the client: the core's lifecycle events are this worker's to emit, once each
+        try:
+            res = client.run_upscale(native_job, emit=self._relay_emit(), cancel_flag=flag)
+        finally:
+            client.close()
+        out_path = Path(str(res["output_file"]))
+        is_video_out = out_path.suffix.lower() in (".mp4", ".mov", ".webm")
+        url = f"/outputs/videos/{out_path.name}" if is_video_out else f"/outputs/images/{out_path.name}"
+        frames_out = int(res.get("frames", 1))
+        fps_out = float(res.get("fps", 0.0))
+        duration_s = round(frames_out / fps_out, 2) if (is_video_out and fps_out > 0.0) else 0.0
+        return {
+            "family": res.get("family", "fast_4x_upscale"),
+            "mode": mode,
+            "frames": frames_out,
+            "fps": fps_out,
+            "width": int(res["width"]),
+            "height": int(res["height"]),
+            "codec": res.get("codec", "h264" if is_video_out else "png"),
+            "duration_s": duration_s,
+            "input": input_path or job.get("image_path"),
+            "output_file": str(out_path),
+            "video_url": url,
+            "image_url": None if is_video_out else url,
+            "file_size_bytes": int(res.get("file_size_bytes") or out_path.stat().st_size),
+            "scale": res.get("scale"),
+            "credit": res.get("credit"),
+            "execution_mode": res.get("execution_mode", "native"),
+            "engine": res.get("engine", "zethus-core"),
+        }
 
     def _enhance_prompt_job(self, job: dict, flag: threading.Event) -> dict:
         # Z-416: the whole job, release and load included, runs under a heartbeat (see _ProgressHeartbeat)
@@ -825,93 +694,36 @@ class EngineWorker:
             return self._enhance_prompt_body(job, flag, beat)
 
     def _enhance_prompt_body(self, job: dict, flag: threading.Event, beat: "_ProgressHeartbeat") -> dict:
-        prompt = job.get("prompt", "")
-        from .ipc import ZethusCoreClient
-        client = None
+        """The standalone Prompt+ rewrite: the core's own enhancer, or the job fails by name. Nothing on this side rewrites a prompt (the Python
+        writer went with the worker's encoders, handoff 2026-12-20). The client is handed the lifecycle-filtering relay, as a generate job hands
+        it: this worker emits the job's lifecycle events itself, once each, after the client is closed."""
+        client = self._connect_for("Prompt+", "rewrites a prompt", "enhance_prompt")
+        lifecycle_relay = self._relay_emit()
+
+        def relay(event):
+            # Z-416: the heartbeat repeats the stage the job is really in, which is the one the core last named (stage or title, as the gateway's
+            # hub reads it); with none named it repeats its default
+            stage = event.get("stage") or event.get("title")
+            if isinstance(stage, str) and stage.strip():
+                beat.stage = stage
+            lifecycle_relay(event)
+
         try:
-            client = ZethusCoreClient.connect(timeout_s=0.5)
-        except Exception:
-            client = None                   # no core reachable: the Python enhancer below answers
-        if client is not None:
-            commands = client.capabilities.get("commands", "").split(",")
-            if "enhance_prompt" in commands:
-                # Z-845: with a core that advertises the enhancer its answer is the answer. A failure
-                # here is the job's outcome, not a cue to run the legacy torch path and pretend the
-                # caller's own prompt was the enhancement.
-                try:
-                    res = client.run_enhance_prompt(job, emit=self.emit, cancel_flag=flag)
-                finally:
-                    client.close()
-                out = {
-                    "text": res["text"],
-                    "seconds": res.get("seconds", 0.0),
-                    "tokens": res.get("tokens_generated", 0),
-                    # the core's own proof fields, so a job record is a receipt by itself
-                    "execution_mode": res.get("execution_mode", "native"),
-                    "engine": res.get("engine", "zethus-core"),
-                }
-                # Z-845: reading + uploading the enhancer's weights, which the core reloads for every job
-                if res.get("load_seconds") is not None:
-                    out["load_seconds"] = res["load_seconds"]
-                return out
+            res = client.run_enhance_prompt(job, emit=relay, cancel_flag=flag)
+        finally:
             client.close()
-
-        import io
-        import base64
-        from PIL import Image
-        from . import prompt_plus
-
-        # Clean VRAM: release any resident diffusion pipeline so Prompt+ has 100% free VRAM
-        self._pipeline_cache.release()
-        torch = self.torch()
-        if torch.cuda.is_available():
-            try:
-                torch.cuda.synchronize()
-                torch.cuda.empty_cache()
-                torch.cuda.ipc_collect()
-            except Exception:
-                pass
-
-        prompt = job.get("prompt", "")
-        seed = int(job.get("seed", 42))
-        family = job.get("family", "qwen21_turbo")
-        kind = job.get("generation_kind", "image")
-        mode = job.get("mode", "text")
-        image_data = job.get("image")
-        image_obj = None
-        if image_data:
-            try:
-                if isinstance(image_data, str) and image_data.startswith("data:"):
-                    b64 = image_data.split(",", 1)[1]
-                    image_obj = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
-                elif isinstance(image_data, str) and os.path.isfile(image_data):
-                    image_obj = Image.open(image_data).convert("RGB")
-                elif isinstance(image_data, str) and (image_data.startswith("/outputs/") or image_data.startswith("outputs/")):
-                    clean_path = _resolve_outputs_path(image_data)
-                    if os.path.isfile(clean_path):
-                        image_obj = Image.open(clean_path).convert("RGB")
-            except Exception as e:
-                print(f"[worker] could not decode image for prompt enhance: {e}")
-
-        def progress(done, total, title):
-            self.emit({"event": "step_progress", "job_id": job.get("job_id"), "step": done, "total_steps": total, "unit": "tokens", "stage": title})
-
-        def note(msg):
-            beat.stage = msg                  # Z-416: the heartbeat repeats the stage the job really is in
-            self.emit({"event": "stage_changed", "job_id": job.get("job_id"), "stage": msg})
-
-        res = prompt_plus.rewrite(
-            prompt=prompt,
-            seed=seed,
-            cancel_flag=flag,
-            on_progress=progress,
-            note=note,
-            family=family,
-            kind=kind,
-            image=image_obj,
-            duration_seconds=job.get("duration_seconds"),
-        )
-        return res
+        out = {
+            "text": res["text"],
+            "seconds": res.get("seconds", 0.0),
+            "tokens": res.get("tokens_generated", 0),
+            # the core's own proof fields, so a job record is a receipt by itself
+            "execution_mode": res.get("execution_mode", "native"),
+            "engine": res.get("engine", "zethus-core"),
+        }
+        # reading + uploading the enhancer's weights, which the core reloads for every job
+        if res.get("load_seconds") is not None:
+            out["load_seconds"] = res["load_seconds"]
+        return out
 
     def _benchmark_gemm(self, flag: threading.Event) -> dict:
         """Milestone-1 acceptance (PRD 5.1): dense BF16 GEMM throughput of a steady-state diffusion

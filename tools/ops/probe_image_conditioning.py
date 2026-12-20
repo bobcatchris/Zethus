@@ -4,7 +4,7 @@ Verifies:
 1. engine_bridge._prompt_plus_stage extracts image from image_b64 / image_path and passes image to prompt_plus.rewrite
 2. engine_bridge._prompt_plus_stage retains already structured Prompt+ prompts (e.g. integrated_multimodal_description) without re-running
 3. engine_bridge.generate passes input_ref_images for qwen21 when image is present
-4. worker._enhance_prompt_job decodes base64 data: URLs regardless of mime type
+4. the core's enhancer is handed the job's picture (native_client.run_enhance_prompt: a data URL or a path rides as a PayloadRef)
 5. InspectorDeck.tsx wires imageStartUrl in both imageMode and video handleGenerate paths
 """
 import io
@@ -41,12 +41,13 @@ check("engine_bridge passes input_ref_images for qwen21 when image is present",
       "elif image is not None:\n                masked = {\"input_ref_images\": [image]}" in eb_src or
       "\"input_ref_images\": [image]" in eb_src)
 
-# 3. Inspect worker._enhance_prompt_job source
-worker_path = REPO_ROOT / "backend" / "app" / "engine" / "worker.py"
-worker_src = worker_path.read_text(encoding="utf-8")
+# 3. The core's enhancer reads the picture itself: the client hands it over as a PayloadRef (a data URL inline, a path as a path)
+client_src = (REPO_ROOT / "backend" / "app" / "engine" / "ipc" / "native_client.py").read_text(encoding="utf-8")
+worker_src = (REPO_ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
 
-check("worker decodes image for enhance when image_data is provided",
-      "if image_data:" in worker_src and "image_data.startswith(\"data:\")" in worker_src)
+check("the core's enhancer is handed the job's picture, as a data URL or a path",
+      "if image_value.startswith(\"data:\"):" in client_src and "image_ref = {\"path\": image_value}" in client_src
+      and "\"image\": image_ref" in client_src and "client.run_enhance_prompt(job" in worker_src)
 
 # 4. Inspect frontend InspectorDeck.tsx
 deck_path = REPO_ROOT / "frontend" / "src" / "components" / "inspector" / "InspectorDeck.tsx"

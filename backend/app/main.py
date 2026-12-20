@@ -892,12 +892,12 @@ class GenerateRequest(BaseModel):
 
 
 class UpscaleRequest(BaseModel):
-    mode: str = Field("spatial", description="spatial (LTX latent 2x) | temporal (LTX temporal 2x) | image2x (Wan VAE) | "
-                                             "fast4x (fast sharp 4x for a still or a clip)")
+    mode: str = Field("fast4x", description="fast4x: the fast sharp 4x of a still or a clip, the core's own. (spatial, temporal and image2x were "
+                                             "Python routes and are gone: a request for one is answered 422.)")
     job_id: str | None = Field(None, description="use this job's output (video, or a still for fast4x) as the input")
     input_url: str | None = Field(None, description="input /outputs/... URL (or an absolute path): a video, or a picture for fast4x")
-    image_b64: str | None = Field(None, description="fast4x / image2x: the picture, base64 or a data URL")
-    image_path: str | None = Field(None, description="fast4x / image2x: the picture as a path or /outputs/... URL")
+    image_b64: str | None = Field(None, description="the picture, base64 or a data URL")
+    image_path: str | None = Field(None, description="the picture as a path or /outputs/... URL")
     fps: float | None = Field(None, description="output fps of a re-encoded video (default: 24, or the clip's own for fast4x)")
     format: str = "h264"
     scale: float | None = Field(None, description="fast4x only: result size as a multiple of the input, above 1 and at most 4 "
@@ -2324,13 +2324,12 @@ def plan_upscale(req: UpscaleRequest, finished_job: dict | None = None) -> tuple
     that carries ``image_b64`` has neither). ``finished_job`` is the telemetry record of ``req.job_id``.
     Raises the HTTP error the endpoint answers with; no worker is involved, so it runs anywhere."""
     import pathlib
-    if req.mode not in ("spatial", "temporal", "image2x", "fast4x"):
-        raise HTTPException(status_code=422, detail="mode must be spatial, temporal, image2x or fast4x")
-    if req.mode == "image2x" and not (req.image_b64 or req.image_path):
-        raise HTTPException(status_code=422, detail="image2x requires image_b64 or image_path")
-    if req.mode == "fast4x" and req.scale is not None and not 1.0 < req.scale <= config.FAST_UPSCALE_MAX_SCALE:
+    if req.mode != "fast4x":
+        # the core has one upscale; spatial, temporal and image2x were Python routes and are gone (handoff 2026-12-20)
+        raise HTTPException(status_code=422, detail="mode must be fast4x: the core's one upscale (spatial, temporal and image2x were Python routes and are gone)")
+    if req.scale is not None and not 1.0 < req.scale <= config.FAST_UPSCALE_MAX_SCALE:
         raise HTTPException(status_code=422, detail=f"scale must be above 1 and at most {config.FAST_UPSCALE_MAX_SCALE:g}")
-    if req.mode == "image2x" or (req.mode == "fast4x" and (req.image_b64 or req.image_path)):
+    if req.image_b64 or req.image_path:
         # A still travels in the request itself - but a web-relative /outputs/... path
         # must become a disk path here: the core opens image_path verbatim (T5 live).
         still = req.image_path
@@ -2345,21 +2344,18 @@ def plan_upscale(req: UpscaleRequest, finished_job: dict | None = None) -> tuple
     elif req.input_url:
         named = req.input_url
     else:
-        raise HTTPException(status_code=422, detail=(
-            "fast4x requires image_b64, image_path, job_id or input_url" if req.mode == "fast4x"
-            else "spatial/temporal upscale requires job_id or input_url"))
+        raise HTTPException(status_code=422, detail="fast4x requires image_b64, image_path, job_id or input_url")
     resolved = named if not named.startswith("/outputs/") else str(config.OUTPUTS_ROOT / named[len("/outputs/"):])
     if not pathlib.Path(resolved).is_file():
         raise HTTPException(status_code=404, detail=f"input not found: {named}")
-    if req.mode == "fast4x" and pathlib.Path(resolved).suffix.lower() in config.PICTURE_SUFFIXES:
+    if pathlib.Path(resolved).suffix.lower() in config.PICTURE_SUFFIXES:
         return None, resolved                                   # the named file is a picture: a still
     return resolved, None
 
 
 @app.post("/api/v1/upscale")
 async def upscale(req: UpscaleRequest):
-    """Spatial/temporal video upscaling (LTX latent upsamplers), image 2x (Wan VAE) or the fast sharp 4x
-    (``fast4x``) of a still or a clip. Dispatches through the same one-job-at-a-time engine worker as generate."""
+    """The core's fast sharp 4x (``fast4x``) of a still or a clip. Dispatches through the same one-job-at-a-time engine worker as generate."""
     input_path, image_path = plan_upscale(req, state.hub.job_status.get(req.job_id) if req.job_id else None)
     if not await state.ensure_worker():
         raise HTTPException(status_code=503, detail=state.unavailable_detail())

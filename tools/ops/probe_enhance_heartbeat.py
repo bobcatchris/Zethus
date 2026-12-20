@@ -7,9 +7,11 @@ enhance job now runs under `worker._ProgressHeartbeat`: a side thread re-emits t
 every `ENHANCE_HEARTBEAT_S` seconds, stops when the job ends (normally or by an exception) and when the
 cancel flag is seen. The gateway's bound is untouched.
 
-The probe runs the real `EngineWorker._enhance_prompt_job` with the language-model load replaced by a
-silent stand-in, and feeds its events into a real `TelemetryHub` waiting with an injected short idle
-bound (0.6 s against a 2.0 s silent load, heartbeat 0.1 s). Hygiene only: no model, no engine, no card.
+The probe runs the real `EngineWorker._enhance_prompt_job` with the core's enhancer replaced by a
+silent stand-in at the client's door (ZethusCoreClient; the job goes to the core or fails by name - the
+Python writer it used to fall to is gone, handoff 2026-12-20), and feeds its events into a real
+`TelemetryHub` waiting with an injected short idle bound (0.6 s against a 2.0 s silent load, heartbeat
+0.1 s). Hygiene only: no model, no engine, no card.
 
   A  a silent load longer than the idle bound completes, and the beats name the stage the job is in
   B  the same load with no heartbeat is the defect: the idle bound fires and names that stage
@@ -28,7 +30,6 @@ import asyncio
 import sys
 import threading
 import time
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,26 +54,38 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
 
 def main() -> int:
     print("== Z-416: a silent Prompt+ load keeps the gateway's wait alive ==")
-    from app.engine import prompt_plus, worker
+    from app.engine import worker
+    from app.engine.ipc import ZethusCoreClient as real_client
+    import app.engine.ipc as ipc_package
     from app.ws.telemetry import TelemetryHub
 
     def make_worker(emit):
         w = object.__new__(worker.EngineWorker)          # no queues, no GPU: only what the enhance job touches
         w.emit = emit
-        w._pipeline_cache = types.SimpleNamespace(release=lambda: None)
-        w._torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
+        w._core_guard, w._core_job = None, None          # the relay the job hands the client reads these; no core guard on a standalone job
         return w
 
-    def silent_rewrite(load_s: float, fail: bool = False):
-        def rewrite(prompt, seed, cancel_flag=None, on_progress=None, note=None, **kwargs):
-            note(STAGE)                                   # the one thing the real load says
-            end = time.monotonic() + load_s
-            while time.monotonic() < end:                 # ... and then nothing, for as long as it takes
-                time.sleep(0.02)
-            if fail:
-                raise ValueError("the load failed")
-            return {"text": "a rewritten prompt", "seconds": load_s, "load_s": load_s}
-        return rewrite
+    def silent_core(load_s: float, fail: bool = False):
+        """The core's enhancer as a stand-in at the client's door: the one stage the real load says, then nothing for as long as it takes."""
+        class Client:
+            capabilities = {"commands": "generate,enhance_prompt,upscale,cancel"}
+
+            @classmethod
+            def connect(cls, timeout_s=None, **_more):
+                return cls()
+
+            def run_enhance_prompt(self, job, *, emit=None, cancel_flag=None, timeout_s=None):
+                emit({"event": "stage_changed", "job_id": job.get("job_id"), "stage": STAGE})   # the one thing the real load says
+                end = time.monotonic() + load_s
+                while time.monotonic() < end:             # ... and then nothing, for as long as it takes
+                    time.sleep(0.02)
+                if fail:
+                    raise ValueError("the load failed")
+                return {"text": "a rewritten prompt", "seconds": load_s, "load_s": load_s, "tokens_generated": 0}
+
+            def close(self):
+                pass
+        return Client
 
     async def scenario(*, load_s=2.0, interval=0.1, idle_s=0.6, drop_after=None, fail=False):
         """One enhance job against a real hub; returns (outcome, events, thread names alive afterwards)."""
@@ -89,7 +102,7 @@ def main() -> int:
             asyncio.run_coroutine_threadsafe(hub.ingest(dict(evt)), loop)
 
         worker.ENHANCE_HEARTBEAT_S = interval
-        prompt_plus.rewrite = silent_rewrite(load_s, fail)
+        ipc_package.ZethusCoreClient = silent_core(load_s, fail)
         w = make_worker(emit)
         flag = threading.Event()
         await hub.ingest({"event": "enhance_started", "job_id": "job_h", "stage": "queued"})   # as main.py does
@@ -122,7 +135,7 @@ def main() -> int:
     async def cancel_scenario():
         events: list[dict] = []
         worker.ENHANCE_HEARTBEAT_S = 0.1
-        prompt_plus.rewrite = silent_rewrite(1.2)
+        ipc_package.ZethusCoreClient = silent_core(1.2)
         w = make_worker(lambda evt: events.append(dict(evt)))
         flag = threading.Event()
         task = asyncio.ensure_future(asyncio.to_thread(w._enhance_prompt_job, {"job_id": "job_c"}, flag))
@@ -177,6 +190,7 @@ def main() -> int:
         from app import main as gateway
         import importlib
         fresh = importlib.reload(worker)           # drop what the cases patched
+        ipc_package.ZethusCoreClient = real_client
         check("F. the production heartbeat interval is at most a third of the gateway's idle bound",
               fresh.ENHANCE_HEARTBEAT_S * 3 <= gateway.ENHANCE_IDLE_S,
               f"{fresh.ENHANCE_HEARTBEAT_S} s against {gateway.ENHANCE_IDLE_S} s")

@@ -1,15 +1,17 @@
 """CPU probe: everything around the fast upscaler that is not the network. No GPU is touched.
 
-  A  the gateway's request planning (``plan_upscale``): modes, scale limits, which input is a still and
-     which is a clip, the answers for missing input. The gateway side stays torch-free.
+  A  the gateway's request planning (``plan_upscale``): the one mode (fast4x; the Python spatial, temporal and
+     image2x routes are refused by name), scale limits, which input is a still and which is a clip, the answers
+     for missing input. The gateway side stays torch-free.
   B  the exporter: PNG level and text chunks, Lanczos resize, a clip encoded from a generator frame by
      frame with the credit in its comment tag, and no half-written file (and no encoder left running)
      when the source stops part-way, as a cancelled job does.
   C  picture decoding: plain base64, the browser's ``data:`` URL, transparency kept on request.
-  D  the engine's fast-upscale job (``_upscale_fast``) end to end on the CPU with a real copy of the
-     weights: a still at 4x and at 2x, transparency, the size limit (and the factor the credit line
-     reports when the limit cut it short), cancellation, progress events, a clip. The memory-profile load
-     (GPU) is covered by ``probe_mosr.py gpu``.
+  D  the Python fast-upscale network (``_upscale_fast``) on the CPU with a real copy of the weights: a still at
+     4x and at 2x, transparency, the size limit (and the factor the credit line reports when the limit cut it
+     short), cancellation, progress events, a clip. No job reaches it (handoff 2026-12-20: the worker's upscale is
+     the core's ``upscale`` command or a named failure, pinned here); the cases stay until the Python upscale is
+     deleted. The memory-profile load (GPU) is covered by ``probe_mosr.py gpu``.
   E  the Stage's 2x / 4x menu: the sizes it promises (frontend/src/lib/upscaleChoice.ts, run under node)
      against the engine's ``fit_scale`` for about 2,500 (shape, factor) pairs.
 
@@ -78,8 +80,23 @@ subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "testsr
 
 Req = gateway.UpscaleRequest
 plan = gateway.plan_upscale
-check(refused(lambda: plan(Req(mode="sharpen")), 422), "an unknown mode is a 422")
-check(refused(lambda: plan(Req(mode="image2x")), 422), "image2x without a picture is a 422")
+
+
+def refusal(call) -> str:
+    """The 422's own words; empty when the request was not refused."""
+    try:
+        call()
+    except HTTPException as exc:
+        return str(exc.detail)
+    return ""
+
+
+# the core has one upscale: the Python spatial, temporal and image2x routes are gone (handoff 2026-12-20), and a request for one - or for a mode
+# nobody has - is refused by name whatever else it carries
+for gone in ("spatial", "temporal", "image2x", "sharpen"):
+    words = refusal(lambda g=gone: plan(Req(mode=g, image_b64="x", input_url=str(clip))))
+    check("must be fast4x" in words, f"{gone} is a 422 that names fast4x as the one upscale", words)
+check(Req().mode == "fast4x", "a request that names no mode asks for fast4x")
 for bad in (0.5, 1.0, 4.5):
     check(refused(lambda b=bad: plan(Req(mode="fast4x", image_b64="x", scale=b)), 422), f"fast4x scale {bad} is a 422")
 for good in (None, 1.5, 2, 4):
@@ -93,14 +110,12 @@ check(plan(Req(mode="fast4x", image_path="/outputs/videos/a.png")) == (None, str
       "a picture path resolves /outputs/... to a disk path (the core opens it verbatim; T5 live)")
 check(plan(Req(mode="fast4x", input_url=str(picture))) == (None, str(picture)), "an input_url naming a picture is a still")
 check(plan(Req(mode="fast4x", input_url=str(clip))) == (str(clip), None), "an input_url naming a video is a clip")
-check(plan(Req(mode="spatial", input_url=str(clip))) == (str(clip), None), "spatial still takes a video as before")
 check(plan(Req(mode="fast4x", job_id="j1"), {"result": {"video_url": str(picture)}}) == (None, str(picture)),
       "a finished job's picture is a still")
 check(refused(lambda: plan(Req(mode="fast4x", job_id="j1"), {"result": {}}), 404), "a job with no output yet is a 404")
 check(refused(lambda: plan(Req(mode="fast4x", job_id="j1"), None), 404), "an unknown job is a 404")
 check(refused(lambda: plan(Req(mode="fast4x", input_url=str(WORK / "nope.mp4"))), 404), "a missing file is a 404")
 check(refused(lambda: plan(Req(mode="fast4x")), 422), "fast4x with no input is a 422")
-check(refused(lambda: plan(Req(mode="spatial", image_path="/outputs/a.png")), 422), "spatial with only a picture is still a 422")
 check(Req().fps is None and Req().scale is None, "fps and scale default to 'not given'")
 check(config.FAST_UPSCALE_MAX_SCALE == 4.0, "the gateway's scale ceiling is 4")
 
@@ -206,8 +221,10 @@ check(bool(edge) and (int(edge[1]), int(edge[2])) == (mosr.MAX_OUTPUT_EDGE, mosr
 check(bool(factor) and int(factor[1]) == mosr.SCALE and 1 < int(factor[2]) <= mosr.SCALE,
       "the shell's upscale factors (gateway.ts) are within what the network makes", str(factor and factor.group(0)))
 worker_source = (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
-check("png_level=exporter.QUICK_PNG_LEVEL if mode == \"fast4x\" else None" in worker_source,
-      "the worker writes a fast-x4 still at the exporter's quick PNG level (and nothing else)")
+check('client = self._connect_for("Fast4x", "upscales", "upscale")' in worker_source
+      and "res = client.run_upscale(native_job, emit=self._relay_emit(), cancel_flag=flag)" in worker_source
+      and "engine_bridge.upscale(" not in worker_source and "_upscale_fast(" not in worker_source,
+      "the worker's upscale is the core's upscale command or a named failure; the Python upscale is not called from the worker")
 # T5 live (2026-12-12): a still's web-relative /outputs/... input_path reached the core
 # verbatim and the core failed to open it. The resolve must run for stills too.
 check("if input_path:" in worker_source and "resolved_in = _resolve_outputs_path(input_path)" in worker_source
