@@ -822,7 +822,8 @@ FAMILY_SPECS: dict[str, dict] = {
         "model_type": "krea2_noct_uncensored_v4",
         "base_model_type": "krea2_turbo",
         # Prompt+ rewriter wired via shared prompt enhancer
-        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending"},
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending",
+                     "krea_pose_pv": "pending"},
     },
     # Krea 2 Turbo and RAW: the vendor checkpoints the Noct merge is built on. Same SingleStreamDiT, same
     # Qwen3-VL-4B encoder, same VAE; what differs is the schedule (Turbo: 8 steps, CFG 1; RAW: 52 steps,
@@ -845,7 +846,8 @@ FAMILY_SPECS: dict[str, dict] = {
         "defaults": "krea2_turbo",
         "model_type": "krea2_turbo",
         "base_model_type": "krea2_turbo",
-        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending"},
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending",
+                     "krea_pose_pv": "pending"},
     },
     "krea2_raw": {
         "label": "Krea 2 RAW (quanto int8, CFG base)",
@@ -863,7 +865,8 @@ FAMILY_SPECS: dict[str, dict] = {
         "defaults": "krea2_raw",
         "model_type": "krea2_raw",
         "base_model_type": "krea2_raw",
-        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending"},
+        "features": {"prompt_enhancer": "ready", "rgba": "none", "inpaint": "pending",
+                     "krea_pose_pv": "pending"},
     },
     # Qwen Image 2.1: one 7B transformer in two checkpoints (the 8-step distilled one and the 40-step base),
     # a shared Qwen3-VL-8B text encoder and a 64-channel VAE that can decode an alpha channel.
@@ -928,6 +931,15 @@ def solver_choices(family: str) -> list[dict]:
 # The three Krea 2 checkpoints share one pipeline class, one loader and one interrupt flag:
 # the Noct V4 merge, the distilled Turbo and the undistilled RAW.
 KREA_FAMILIES = ("krea_noct", "krea2_turbo", "krea2_raw")
+# Pose Control's two modes. V is an already-rendered OpenPose map: the pre-stage passes it on as it is, natively. PV is a photo that
+# the DWPose detector (two ONNX models under ckpts/support/pose) is run over first to draw that map. krea_pose.py runs that detector
+# in Python and the native route has no port of it, so the native route does not offer PV: the request is refused by this name, at
+# admission (main.check_krea_conditioning) and again in native_dit2d_prestage, and the catalogue publishes the feature as pending.
+# A PV request is never run as V: that would condition on the photo itself. Offering PV again takes a native port of the detector,
+# qualified like any other stage (IPC goldens and a live receipt against krea_pose.extract_openpose); then this constant, the two
+# refusals and the entries' krea_pose_pv state go together.
+KREA_POSE_PV_UNAVAILABLE = ("Krea Pose Control's PV mode (extracting a DWPose skeleton from a photo) is not available on the native route: "
+                            "the detector has no native port yet. Use V with a rendered OpenPose map.")
 
 
 # Composer capabilities per checkpoint, read by the UI from GET /api/v1/models:#   "ready"   the gateway can run it now
@@ -935,6 +947,9 @@ KREA_FAMILIES = ("krea_noct", "krea2_turbo", "krea2_raw")
 #   "none"    the model has no such feature (control hidden)
 # "inpaint" is a masked repaint of a picture (mask_png + base_image_url, see app/inpaint.py): "ready" means
 # generate() has a masked call for the family, and the gateway refuses a mask for any family without it.
+# "krea_pose_pv" is Krea Pose Control's PV mode. It sits on the three Krea entries only (no other family has the control, so it is not
+# in the table above): "pending" until the DWPose detector has a native port (KREA_POSE_PV_UNAVAILABLE). The Studio reads a missing
+# key as "none".
 _FEATURES_NONE = {"prompt_enhancer": "none", "rgba": "none", "inpaint": "none"}
 
 # Checkpoint folders (first path segment under ckpts/) holding image models that have no runnable
@@ -5113,16 +5128,24 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
     """Return the prompt's token ids for a native DiT job, tokenised with the family's encoder.
 
     No torch, no worker, no staged states: the core runs the text encoder itself. Refuses by name
-    when a family has no known tokenizer, so a job never reaches the core with an empty text stage.
+    when a family has no known tokenizer, so a job never reaches the core with an empty text stage,
+    and when a Krea job asks for Pose Control's PV mode (``KREA_POSE_PV_UNAVAILABLE``: the DWPose
+    detector has no native port; V, a rendered OpenPose map, is staged here).
     """
     from . import qwen_tokens
 
     family = resolve_family(job.get("model_id") or "")
     if family not in NATIVE_DIT2D_FAMILIES:
         raise HybridStagingRefused(f"family {family!r} has no native DiT text prestage")
+    krea = family in NATIVE_DIT2D_KREA_FAMILIES
+    # Pose Control is V here (an already-rendered OpenPose map). PV, the DWPose extraction, has no native port: it is refused by
+    # name before anything is read from the model store, and never run as V (that would condition on the photo itself).
+    pose = job.get("krea_pose_image") if krea else None
+    pose_mode = (job.get("krea_pose_mode") or "PV").strip().upper()
+    if pose and pose_mode != "V":
+        raise HybridStagingRefused(KREA_POSE_PV_UNAVAILABLE)
     named = NATIVE_DIT2D_TOKENIZERS.get(family)
     encoder = _ck(named) if named else ""
-    krea = family in NATIVE_DIT2D_KREA_FAMILIES
     # Resolve the tokenizer beside this encoder's own checkpoint: the 8B folder ships
     # tokenizer_legacy.json, the 4B folder ships tokenizer.json. Resolving by bare filename
     # through _ck could pick a different model's tokenizer.
@@ -5148,28 +5171,15 @@ def native_dit2d_prestage(job: dict, *, emit=None) -> dict:
     # picture - grounded in the text encoding (vision spans spliced into the ids after the
     # 34-token prefix) and prepended as latent tokens in the denoise stage, the reference's
     # two halves (krea2_main.py: grounding_images + reference_tokens). Order: pose first,
-    # then references (the worker's construction). A PV pose is extracted here (the DWPose
-    # detector is the one Python island left; generation itself is all core).
+    # then references (the worker's construction). Pose Control is V only: the pose picture is
+    # an already-rendered OpenPose map and travels as it is (PV was refused above, by name).
     if krea:
         refs = [r for r in (job.get("krea_ref_images") or []) if r]
-        pose = job.get("krea_pose_image")
-        pose_mode = (job.get("krea_pose_mode") or "PV").strip().upper()
         pictures = []
         if pose:
             pose_img = _load_ref_image(pose)
             if pose_img is None:
                 raise HybridStagingRefused(f"the Krea pose image could not be read for family {family!r}")
-            if pose_mode != "V":
-                try:
-                    from .krea_pose import extract_openpose
-
-                    _res = str(job.get("resolution") or "1024x1024").lower()
-                    _w_s, _, _h_s = _res.partition("x")
-                    res_w, res_h = int(_w_s or 1024), int(_h_s or 1024)
-                    pose_img = extract_openpose(pose_img, res_w, res_h)
-                except Exception as exc:  # noqa: BLE001 - named refusal, never a silent drop
-                    raise HybridStagingRefused(
-                        f"Krea pose extraction (PV) failed for family {family!r}: {exc}") from exc
             pictures.append(pose_img)
         for ref_src in refs:
             ref_img = _load_ref_image(ref_src)

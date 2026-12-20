@@ -221,9 +221,10 @@ export type ModelRole = "checkpoint" | "raw" | "lora";
 
 /**
  * Optional features a checkpoint can carry: Prompt+ and RGBA are inspector chips; `inpaint` is whether the mask
- * editor's Apply can repaint the painted area on it (the Studio asks before it offers the action).
+ * editor's Apply can repaint the painted area on it (the Studio asks before it offers the action); `krea_pose_pv`
+ * is Krea Pose Control's PV mode (a DWPose skeleton drawn from a photo), carried by the three Krea checkpoints only.
  */
-export type ModelFeature = "prompt_enhancer" | "rgba" | "inpaint";
+export type ModelFeature = "prompt_enhancer" | "rgba" | "inpaint" | "krea_pose_pv";
 export type FeatureState = "ready" | "pending" | "none";
 
 /** Envelope of GET /api/v1/models. */

@@ -6,12 +6,15 @@ import {
   type KreaPoseMode,
   type KreaRefMode,
 } from "@/lib/conditioning";
+import type { FeatureState } from "@/types/zethus";
 import { cn } from "@/lib/utils";
 import { useLoraStore } from "@/store/useLoraStore";
 import { useRackStore } from "@/store/useRackStore";
 
 interface KreaConditioningPanelProps {
   family: string | null;
+  /** The checkpoint's PV state (the catalogue's `krea_pose_pv`): "pending" until the engine has a native pose detector. */
+  posePvState: FeatureState;
 }
 
 function readImageAsDataUrl(file: File): Promise<string> {
@@ -49,7 +52,7 @@ const POSE_MODES: ReadonlyArray<{ id: KreaPoseMode; label: string; hint: string 
   },
 ];
 
-export function KreaConditioningPanel({ family }: KreaConditioningPanelProps) {
+export function KreaConditioningPanel({ family, posePvState }: KreaConditioningPanelProps) {
   const refInput = useRef<HTMLInputElement>(null);
   const poseInput = useRef<HTMLInputElement>(null);
 
@@ -65,6 +68,11 @@ export function KreaConditioningPanel({ family }: KreaConditioningPanelProps) {
   const loraStack = useLoraStore((s) => s.stack);
 
   if (!takesKreaConditioning(family)) return null;
+
+  // PV draws a DWPose skeleton over a photo before conditioning. That detector has no native port: the gateway
+  // lists it as pending and refuses it by name. A photo is never passed off as a pose map, so the chip is shown
+  // unavailable and the mode is never switched to V on the user's behalf.
+  const pvReady = posePvState === "ready";
 
   const hasMatchingLora = loraStack.some((entry) =>
     /(edit|style_reference|controlnet|pose_control)/i.test(entry.id)
@@ -223,7 +231,11 @@ export function KreaConditioningPanel({ family }: KreaConditioningPanelProps) {
             type="button"
             className="tool sm"
             onClick={() => poseInput.current?.click()}
-            title="Add a photo or OpenPose map for Krea Pose Control"
+            title={
+              pvReady
+                ? "Add a photo or OpenPose map for Krea Pose Control"
+                : "Add a rendered OpenPose map for Krea Pose Control"
+            }
           >
             <PersonStanding className="size-3.5" />
             Add pose image
@@ -232,22 +244,39 @@ export function KreaConditioningPanel({ family }: KreaConditioningPanelProps) {
 
         {kreaPoseImage && (
           <div role="radiogroup" aria-label="Krea pose mode" className="chips">
-            {POSE_MODES.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                role="radio"
-                aria-checked={kreaPoseMode === m.id}
-                title={m.hint}
-                onClick={() => setKreaPoseMode(m.id)}
-                className={cn("tool sm", kreaPoseMode === m.id && "on")}
-              >
-                {m.label}
-              </button>
-            ))}
+            {POSE_MODES.map((m) => {
+              const unavailable = m.id === "PV" && !pvReady;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={kreaPoseMode === m.id}
+                  disabled={unavailable}
+                  title={
+                    unavailable
+                      ? `${m.hint} - not available on this build: the engine has no native pose detector`
+                      : m.hint
+                  }
+                  onClick={() => setKreaPoseMode(m.id)}
+                  className={cn("tool sm", kreaPoseMode === m.id && "on")}
+                >
+                  {m.label}
+                  {unavailable ? " (unavailable)" : ""}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
+
+      {kreaPoseImage && !pvReady && (
+        <p className="deck-note" role="note">
+          {kreaPoseMode === "PV"
+            ? "Extract DWPose is not available on this build: the engine has no native pose detector, and a photo is not passed off as a pose map. Generation is refused until you pick Raw Pose Map."
+            : "Extract DWPose is not available on this build: the engine has no native pose detector. Supply a rendered OpenPose map."}
+        </p>
+      )}
 
       <input
         ref={poseInput}

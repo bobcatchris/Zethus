@@ -390,6 +390,7 @@ export function InspectorDeck({
   const runnable = isRunnable(selectedModel);
   const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
   const rgbaState = featureOfModel(selectedModel, "rgba");
+  const kreaPosePvState = featureOfModel(selectedModel, "krea_pose_pv");
 
   const stageEmpty = items.length === 0;
   // What Prompt+ wrote for the shot on the stage. The prompt field keeps the words as typed, so without
@@ -2208,7 +2209,10 @@ export function InspectorDeck({
 
           {/* Krea 2 Edit, Style Reference & Pose Control */}
           {imageMode && (
-            <KreaConditioningPanel family={selectedModel?.engine_family ?? null} />
+            <KreaConditioningPanel
+              family={selectedModel?.engine_family ?? null}
+              posePvState={kreaPosePvState}
+            />
           )}
 
           {/* Spatial outpainting for image models that support it (Qwen Image 2.1) when a still is attached */}

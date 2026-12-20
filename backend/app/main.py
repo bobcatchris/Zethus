@@ -838,8 +838,11 @@ class GenerateRequest(BaseModel):
     # --- Krea 2 Edit / Style Reference / Pose Control conditioning ---
     krea_ref_images: list[str] | None = Field(None, description="Krea 2 Edit/Style reference pictures (data URLs or /outputs/... paths), at most 2")
     krea_ref_mode: Literal["", "KI", "I"] = Field("", description="Krea 2 reference alignment: 'KI' = keep frame 1 layout, 'I' = fit all")
-    krea_pose_image: str | None = Field(None, description="Krea 2 Pose Control image (photo or OpenPose map, data URL or /outputs/... path)")
-    krea_pose_mode: Literal["", "PV", "V"] = Field("", description="Krea 2 pose mode: 'PV' = extract DWPose skeleton, 'V' = raw OpenPose map")
+    krea_pose_image: str | None = Field(None, description="Krea 2 Pose Control image (a rendered OpenPose map, data URL or /outputs/... path; "
+                                                          "a photo needs PV, which the native route does not offer)")
+    krea_pose_mode: Literal["", "PV", "V"] = Field(
+        "", description="Krea 2 pose mode: 'V' = a rendered OpenPose map. 'PV' (extract a DWPose skeleton from a photo) has no native "
+                       "port: it is refused with 422, as is a pose picture with no mode named (read as PV)")
     # --- continuation (M458 Z-646: Continue Video and Continue Last Video; ZCode-2 reference sections 2, 3, 6) ---
     continue_video_b64: str | None = Field(None, description="a video to continue (base64 or data URL); its last frames anchor the new clip")
     continue_video_path: str | None = Field(None, description="a video to continue: a path or /outputs/... URL under the outputs folder")
@@ -1940,7 +1943,8 @@ def _krea_image_valid(value: str) -> bool:
 
 
 def check_krea_conditioning(req: GenerateRequest, entry: dict) -> None:
-    """Refuse Krea 2 Edit/Style/Pose conditioning on non-Krea families or with invalid inputs (422)."""
+    """Refuse Krea 2 Edit/Style/Pose conditioning on non-Krea families or with invalid inputs (422), and Pose Control's PV mode,
+    which the native route does not offer (``engine_bridge.KREA_POSE_PV_UNAVAILABLE``)."""
     if (
         not req.krea_ref_images
         and not req.krea_ref_mode
@@ -1981,6 +1985,13 @@ def check_krea_conditioning(req: GenerateRequest, entry: dict) -> None:
             status_code=422,
             detail="krea_pose_image must be a data:image/... URL or /outputs/... path",
         )
+    # A pose picture with no mode named is PV, as the pre-stage reads it: a photo the DWPose detector would be run over. That
+    # detector is a Python stage with no native port, so PV is refused here, before a job exists, and never run as V (V would
+    # condition on the photo itself). Torch-free: the module imports without torch.
+    if req.krea_pose_image and req.krea_pose_mode != "V":
+        from .engine import engine_bridge
+
+        raise HTTPException(status_code=422, detail=engine_bridge.KREA_POSE_PV_UNAVAILABLE)
 
 
 def check_denoise(req: GenerateRequest, entry: dict) -> None:

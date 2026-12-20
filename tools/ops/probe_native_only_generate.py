@@ -19,7 +19,11 @@ queued job that completes or fails by name.
   9  the six dit2d families and the three native-only image families ride the same seam: a core that does not advertise one ends
      the job by name, one that does runs it (tokenising doubled: this probe needs no checkpoint)
  10  no Python model, loader or child ran anywhere in this probe, and the worker no longer calls them
- 11  the gateway's own import and request path load no torch
+  11  the gateway's own import and request path load no torch
+ 12  Krea Pose Control: PV (a DWPose skeleton extracted from a photo) is a Python detector with no native port, so the native route
+     does not offer it - 422 before a job exists, the same refusal in the pre-stage, and never run as V; V (a rendered OpenPose map)
+     is staged natively by the real pre-stage (a tokenizer fixture stands in for the model store)
+
 
 CPU only: no GPU, no lease, no checkpoint. A host that cannot open the mock core's pipes reports the core cases as SKIP, not PASS.
 Writes its receipt under outputs/receipts unless given --no-receipt (the CI stage's mode).
@@ -29,12 +33,16 @@ Writes its receipt under outputs/receipts unless given --no-receipt (the CI stag
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
+import inspect
 import json
 import os
 import queue
+import shutil
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -602,6 +610,159 @@ def case_families(h: Harness) -> None:
         check(f"9b {family} on a core that advertises it: runs there and comes back native", ok, got)
 
 
+def pose_picture_url() -> str:
+    """A 64x64 black picture as a data URL: on the wire, what a rendered OpenPose map looks like."""
+    import base64
+    import io
+
+    from PIL import Image
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (0, 0, 0)).save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def krea_fixture() -> Path:
+    """What the Krea text pre-stage resolves by name: a tokenizer beside the encoder's own file (``NATIVE_DIT2D_TOKENIZERS``), in
+    place of the model store this probe does not require. The encoder file is a placeholder: the core encodes the prompt."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from app.engine import qwen_tokens
+    fixture = Path(tempfile.mkdtemp(prefix="krea_pose_", dir=str(ROOT / "Temp")))
+    encoder = fixture / "Qwen3-VL-4B-Instruct"
+    encoder.mkdir()
+    (encoder / "Qwen3-VL-4B-Instruct_text_bf16.safetensors").write_bytes(b"fixture: the core encodes the prompt; nothing reads this file")
+    tokenizer = Tokenizer(models.WordLevel({"<unk>": 0, "<|endoftext|>": qwen_tokens.TEXT_PAD, "a": 4, "courier": 5}, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.save(str(encoder / "tokenizer.json"))
+    return fixture
+
+
+@contextlib.contextmanager
+def real_krea_prestage(h: Harness, store: Path):
+    """The real Krea text pre-stage on the dispatch path for the length of a block, with ``store`` in place of the model store."""
+    from app import config
+    real_store = config.CKPTS_DIR
+    config.CKPTS_DIR = store
+    h.eb.native_dit2d_prestage = h.saved_prestages[1]
+    try:
+        yield
+    finally:
+        config.CKPTS_DIR = real_store
+        h.eb.native_dit2d_prestage = token_double
+
+
+def case_krea_pose(h: Harness) -> None:
+    """The gateway's own request path for the refusals, then the seam with the real pre-stage for what a job that gets past it finds."""
+    from app.engine import engine_bridge as eb
+    krea = model_id_of("krea2_turbo")
+    caps = {"model.krea2_turbo": "e2e_verified"}
+    pose = pose_picture_url()
+    gap = "not available on the native route"
+    body = {"model_id": krea, "prompt": "a courier", "resolution": "1024x1024", "frames": None, "steps": 8}
+    detector_before = [hit for hit in h.wires.hits if "krea_pose" in hit]
+
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps):
+        return skip("12 Krea Pose Control: PV is not offered, V is native", "no mock core")
+
+    def refused(**extra) -> tuple[int, str, str | None, int]:
+        """One request and its answer; a job it queued despite the expectation is waited for, so the next request is judged on its own."""
+        before = h.queued()
+        status, reply, job_id = generate(h, **body, **extra)
+        if job_id:
+            h.wait_terminal(job_id)
+        return status, detail_of(reply), job_id, h.queued() - before
+
+    status, detail, job_id, queued = refused(krea_pose_image=pose, krea_pose_mode="PV")
+    check("12a PV named on the request: 422 before a job exists, naming the gap and V as the mode to use; not queued, so never run as V",
+          status == 422 and gap in detail and " V" in detail and job_id is None and queued == 0 and h.state.active_job_id is None,
+          f"{status} {detail[:240]} job={job_id} queued={queued}")
+    status, detail, job_id, queued = refused(krea_pose_image=pose)
+    check("12b a pose picture with no mode named (the pre-stage reads it as PV): the same 422 - a photo is not passed off as a pose map",
+          status == 422 and gap in detail and job_id is None and queued == 0, f"{status} {detail[:240]} job={job_id} queued={queued}")
+    status, detail, job_id, queued = refused(krea_pose_mode="PV")
+    check("12c PV named with no pose picture keeps request validation's own, more precise 422",
+          status == 422 and "krea_pose_mode requires krea_pose_image" in detail and job_id is None and queued == 0,
+          f"{status} {detail[:200]} job={job_id} queued={queued}")
+
+    # V through the gateway, the real pre-stage on the path
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps):
+        return
+    fixture = krea_fixture()
+    real = h.saved_prestages[1]
+    try:
+        with real_krea_prestage(h, fixture):
+            status, reply, job_id = generate(h, **body, krea_pose_image=pose, krea_pose_mode="V")
+            evt = h.wait_terminal(job_id) if job_id else None
+        specs = list(h.mock.received_specs) if h.mock else []
+        result = (evt or {}).get("result") or {}
+        check("12d V named on the request: admitted, the real pre-stage stages the pose map for the core, the job runs there and completes native",
+              status == 200 and (evt or {}).get("event") == "job_completed" and result.get("execution_mode") == "native"
+              and len(specs) == 1 and len(specs[0].get("image_refs") or []) == 1 and gap not in str((evt or {}).get("error")),
+              f"{status} {(evt or {}).get('event')} mode={result.get('execution_mode')} specs={len(specs)} "
+              f"refs={len(specs[0].get('image_refs') or []) if specs else '-'} error={str((evt or {}).get('error'))[:200]}")
+
+        # the pre-stage on its own: V passes the map on as it is
+        with real_krea_prestage(h, fixture):
+            staged = real({"model_id": krea, "prompt": "a courier", "krea_pose_image": pose, "krea_pose_mode": "V"})
+        import base64
+        import io
+
+        from PIL import Image
+        sent = Image.open(io.BytesIO(base64.b64decode(staged["cond_picture_b64"][0].split(",", 1)[1]))).convert("RGB")
+        check("12e the pre-stage with V: the pose map is staged as it is (one conditioning picture, the pose first) and the prompt's ids carry its span",
+              len(staged["cond_picture_b64"]) == 1 and sent.size == (64, 64) and set(sent.getdata()) == {(0, 0, 0)}
+              and staged["staging"]["conditioning_pose"] is True and staged["staging"]["conditioning_refs"] == 0
+              and 151652 in staged["text_token_ids"] and len(staged["text_token_ids"]) > 34 + 5,
+              f"pictures={len(staged['cond_picture_b64'])} size={sent.size} staging={json.dumps(staged['staging'])[:200]}")
+
+        # the second door: a PV job that reaches the seam anyway ends in the pre-stage, by name, before the tokenizer is read
+        for label, store in (("a tokenizer in reach", fixture), ("no tokenizer in reach", fixture / "nothing")):
+            h.reset(gate_caps=caps)
+            if not h.start_core(caps):
+                break
+            with real_krea_prestage(h, store):
+                events: list[dict] = []
+                try:
+                    eb.dispatch_generate({"job_id": "krea_pv", **body, "seed": 42, "krea_pose_image": pose, "krea_pose_mode": "PV"},
+                                         emit=events.append, hardware=dict(AMD))
+                    got = "returned a result"
+                except Exception as exc:                            # noqa: BLE001
+                    got = f"{type(exc).__name__}: {exc}"
+            handed = len(h.mock.received_specs) if h.mock else 0
+            check(f"12f a PV job at the seam ({label}): the pre-stage refuses by name, {eb.HybridStagingRefused.__name__}, and nothing reaches a core",
+                  got.startswith(f"{eb.HybridStagingRefused.__name__}:") and gap in got and handed == 0, f"{got[:260]} handed={handed}")
+
+        # the pre-stage alone with PV, both stores empty: the refusal comes before anything is read from the model store
+        from app import config
+        real_store, real_engine = config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT
+        empty = Path(tempfile.mkdtemp(prefix="krea_pose_empty_", dir=str(ROOT / "Temp")))
+        config.CKPTS_DIR = config.REFERENCE_ENGINE_ROOT = empty
+        try:
+            real({"model_id": krea, "prompt": "a courier", "krea_pose_image": pose, "krea_pose_mode": "PV"})
+            got = "returned a result"
+        except Exception as exc:                                    # noqa: BLE001
+            got = f"{type(exc).__name__}: {exc}"
+        finally:
+            config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT = real_store, real_engine
+            shutil.rmtree(empty, ignore_errors=True)
+        check("12g the pre-stage with PV and no tokenizer anywhere: the gap is named (not a missing checkpoint, and no detector)",
+              got.startswith(f"{eb.HybridStagingRefused.__name__}:") and gap in got and "checkpoint missing" not in got, got[:240])
+    finally:
+        shutil.rmtree(fixture, ignore_errors=True)
+
+    offered = {f: eb.describe_model(model_id_of(f), f)["features"] for f in eb.KREA_FAMILIES}
+    elsewhere = {f: eb.describe_model(model_id_of(f), f)["features"] for f in ("qwen21_turbo", "ltx25_distilled")}
+    check("12h the catalogue publishes PV as pending on the three Krea families (the Studio shows the control disabled) and on no other family",
+          all(v.get("krea_pose_pv") == "pending" for v in offered.values())
+          and all("krea_pose_pv" not in v for v in elsewhere.values()), json.dumps({**offered, **elsewhere}))
+    check("12i the pre-stage has no detector left to call, admission names the same gap, and the detector was not entered anywhere in this case",
+          "from .krea_pose" not in inspect.getsource(real) and "extract_openpose" not in inspect.getsource(real)
+          and getattr(eb, "KREA_POSE_PV_UNAVAILABLE", None) and "KREA_POSE_PV_UNAVAILABLE" in inspect.getsource(h.g.check_krea_conditioning)
+          and [hit for hit in h.wires.hits if "krea_pose" in hit] == detector_before, json.dumps(h.wires.hits))
+
+
 def main() -> int:
     started = time.time()
     store = ROOT / "Temp" / "job_records_native_only"
@@ -611,6 +772,7 @@ def main() -> int:
     print("== the generation fallback edge: a real gateway request, a mock core, Python model tripwires ==")
     with Tripwires() as wires:
         h = Harness(gateway, store)
+        h.wires = wires
         try:
             h.reset()
             case_no_worker(h)               # admission only: the gateway's own request path, before any dispatch runs
@@ -623,6 +785,7 @@ def main() -> int:
             case_unsupported(h)
             case_occupied_and_cancel(h)
             case_families(h)
+            case_krea_pose(h)
         finally:
             h.close()
     print(f"[NOTE] torch in this process after the dispatch cases: {'torch' in sys.modules} (the stand-in runs the worker-side seam in-process)")
