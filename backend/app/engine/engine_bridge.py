@@ -5962,6 +5962,16 @@ def hybrid_component_routes(result, components, *, kept=()) -> dict:
     return routes
 
 
+def kept_components(staged: dict, route_mode: str) -> list[str]:
+    """The components a job kept on this side, as its pre-stage reports them. ``hybrid_components`` present and empty means none: every stage
+    ran in the core, on a row labelled hybrid or native alike. The key missing is not an empty list: a pre-stage that said nothing is read
+    as the retired worker pre-stage's own split, the text encoder of a hybrid row (an injected probe pre-stage, or nothing in this tree).
+    The seam once read the two alike (``staged.get(...) or [...]``), which wrote a worker text encoder into the receipt of an all-core job."""
+    if "hybrid_components" in staged:
+        return list(staged["hybrid_components"] or ())
+    return [HYBRID_TEXT_ENCODER] if route_mode == "hybrid" else []
+
+
 def engine_attention_state() -> str | None:
     """What the legacy engine itself holds as its attention backend (``offload.shared_state["_attention"]``), or None.
 
@@ -6442,8 +6452,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         result["worker_started_at"] = _WORKER_STARTED_AT
         result["job_is_first_since_worker_start"] = job_is_first
     if h3_seam:
-        components = staged.get("hybrid_components") or ([HYBRID_TEXT_ENCODER] if decision.mode == "hybrid" else [])
-        post_stage_routes: tuple[str, ...] = ()
+        components = kept_components(staged, decision.mode)
         post_stage_routes: tuple[str, ...] = ()
         if any(component in ("video_vae", "audio_vae") for component in components):
             # the route keeps the VAE decode + mux here (Z-129 multi-component hybrid):

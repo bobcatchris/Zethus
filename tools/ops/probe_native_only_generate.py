@@ -23,6 +23,8 @@ queued job that completes or fails by name.
  12  Krea Pose Control: PV (a DWPose skeleton extracted from a photo) is a Python detector with no native port, so the native route
      does not offer it - 422 before a job exists, the same refusal in the pre-stage, and never run as V; V (a rendered OpenPose map)
      is staged natively by the real pre-stage (a tokenizer fixture stands in for the model store)
+ 13 what a job kept on this side: an empty hybrid_components is none (every stage ran in the core), which is not a missing key; an LTX job on a
+    row labelled hybrid, on a core that encodes its text, is reported native with no worker text encoder
 
 
 CPU only: no GPU, no lease, no checkpoint. A host that cannot open the mock core's pipes reports the core cases as SKIP, not PASS.
@@ -651,6 +653,18 @@ def real_krea_prestage(h: Harness, store: Path):
         h.eb.native_dit2d_prestage = token_double
 
 
+@contextlib.contextmanager
+def linux_cell(cell: str = "linux+sm120+single"):
+    """The route table read at a Linux cell, whatever this host is: the LTX rows there are labelled hybrid."""
+    from app.engine.ipc import routing
+    real = routing.capability_cell
+    routing.capability_cell = lambda hardware=None: cell
+    try:
+        yield
+    finally:
+        routing.capability_cell = real
+
+
 def case_krea_pose(h: Harness) -> None:
     """The gateway's own request path for the refusals, then the seam with the real pre-stage for what a job that gets past it finds."""
     from app.engine import engine_bridge as eb
@@ -763,6 +777,34 @@ def case_krea_pose(h: Harness) -> None:
           and [hit for hit in h.wires.hits if "krea_pose" in hit] == detector_before, json.dumps(h.wires.hits))
 
 
+def case_kept_components(h: Harness) -> None:
+    """13 What a job kept on this side is what its pre-stage says: an empty list is none (every stage ran in the core), and that is not a missing key."""
+    from app.engine import engine_bridge as eb
+    if hasattr(eb, "kept_components"):
+        check("13a a present empty list is none, on a row labelled hybrid or native alike; a named component is itself",
+              eb.kept_components({"hybrid_components": []}, "hybrid") == [] and eb.kept_components({"hybrid_components": []}, "native") == []
+              and eb.kept_components({"hybrid_components": ["video_vae"]}, "hybrid") == ["video_vae"])
+        check("13b a missing key is not an empty list: a hybrid row's job is read as having kept the text encoder, a native row's as none",
+              eb.kept_components({}, "hybrid") == [eb.HYBRID_TEXT_ENCODER] and eb.kept_components({}, "native") == [])
+    else:
+        check("13a the seam reads the components a pre-stage kept through one function (kept_components)", False, "no such function at HEAD")
+
+    caps = {"model.ltx25_distilled": "e2e_verified", "text.gemma4": "e2e_verified"}
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps):
+        return skip("13 what a job kept on this side", "no mock core")
+    with linux_cell():
+        status, reply, job_id = generate(h)
+        evt = h.wait_terminal(job_id) if job_id else None
+    result = (evt or {}).get("result") or {}
+    routes = result.get("component_routes") or {}
+    check("13c an LTX job on a row labelled hybrid, on a core that encodes its text: every stage ran in the core, and the receipt says so",
+          status == 200 and (evt or {}).get("event") == "job_completed" and result.get("execution_mode") == "native"
+          and result.get("hybrid_components") == [] and "text_encoder" not in routes,
+          f"{status} {(evt or {}).get('event')} mode={result.get('execution_mode')} components={result.get('hybrid_components')} "
+          f"routes={json.dumps(routes)[:200]} error={str((evt or {}).get('error'))[:160]}")
+
+
 def main() -> int:
     started = time.time()
     store = ROOT / "Temp" / "job_records_native_only"
@@ -786,6 +828,7 @@ def main() -> int:
             case_occupied_and_cancel(h)
             case_families(h)
             case_krea_pose(h)
+            case_kept_components(h)
         finally:
             h.close()
     print(f"[NOTE] torch in this process after the dispatch cases: {'torch' in sys.modules} (the stand-in runs the worker-side seam in-process)")
