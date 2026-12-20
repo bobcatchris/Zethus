@@ -13,7 +13,7 @@ These sources are licensed under Apache License 2.0; see LICENSE-APACHE-2.0. The
 
 Weights: https://huggingface.co/Qwen/Qwen-Image-2.1
 Pinned weight revision: `b3179ad355be050328e483a9dfdd9e60cd62adfa`.
-Verified original and Quanto INT8 checkpoints and required assets were uploaded to https://huggingface.co/the mmgp author/Qwen_image_2 at commit `a629f8f95c11cc18b8dbd11137452f14a7c9aa9f`. All 22 remote file sizes and every checkpoint LFS SHA-256 match the local upload manifest.
+Verified original and Quanto INT8 checkpoints and required assets were uploaded to https://huggingface.co/zethus-models/Qwen_image_2 at commit `a629f8f95c11cc18b8dbd11137452f14a7c9aa9f`. All 22 remote file sizes and every checkpoint LFS SHA-256 match the local upload manifest.
 
 Enhancer profiles adapt the official Qwen Image 2.1 prompt_rewrite guidance to Zethus plain-text output and user-controlled dimensions.
 

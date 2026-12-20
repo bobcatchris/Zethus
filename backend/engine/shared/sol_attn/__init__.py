@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Reusable Sol-Attn Triton backend."""
 
 from .interface import prepare_kv, sol_attn, sol_attn_prepared, staged_supported, validate_runtime

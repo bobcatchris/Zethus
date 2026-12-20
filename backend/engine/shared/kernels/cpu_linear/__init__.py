@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 Zethus - Zethus Community License 2.0 (see LICENSE.txt)
 """CPU products of quantized linear weights (linear.cpp): the linears of the blocks that MMGP leaves on the CPU (cpuCompute) compute in the
 weights' own storage (mmap or pinned), with GGUF (Q4_K, Q5_K, Q6_K, Q8_0, IQ2_S, IQ3_S, Prism PTQ1_0), INT8 (Quanto qint8, INT8 ConvRot),
 scaled FP8 (e4m3, e5m2) and NVFP4 weights. The modules apply their own input transforms first (ConvRot and Prism rotations, NVFP4

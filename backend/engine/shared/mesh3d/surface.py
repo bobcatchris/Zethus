@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Iso-surface extraction from a sampled scalar volume (occupancy logits, SDF, density).
 
 Coordinates: volume[i, j, k] is the sample at bounds_min + (i, j, k) / (shape - 1) * (bounds_max - bounds_min), the

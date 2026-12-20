@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Row projection for Quanto INT2/INT4 without unpacking the full weight."""
 import torch
 from torch._subclasses.fake_tensor import is_fake

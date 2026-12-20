@@ -4,7 +4,7 @@
 # flash_volume derives from Tencent FlashVDM (see LICENSE_TENCENT_FLASHVDM.txt in this folder): Tencent Hunyuan FlashVDM is licensed
 # under the Tencent Hunyuan FlashVDM Community License Agreement, Copyright (C) 2025 Tencent. All Rights Reserved. The trademark rights
 # of "Tencent Hunyuan" are owned by Tencent or its affiliate.
-# Modified by the mmgp author for Zethus: decoder only (the point-cloud encoder is not used); attention through shared.attention_kit and
+# Modified by Zethus for Zethus: decoder only (the point-cloud encoder is not used); attention through shared.attention_kit and
 # pay_attention on per-head q/k/v weights (rows reordered in the Zethus checkpoint, same products); the latent transformer and the
 # geometry decoder keys and values are computed once per mesh instead of once per decoder call (same values); query points decoded by
 # chunks in any order (TripoSG decodes with full attention: the order and grouping of the queries only change their values by the
@@ -13,7 +13,7 @@
 # PartCrafter's marching cubes winds its faces inwards); PartCrafter's volume refined from a 128^3 dense grid instead of 256^3, with a
 # narrower last band, and its refined values written at their integer voxel coordinates instead of coordinates rounded through FP16 and
 # truncated.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 import torch.nn.functional as F

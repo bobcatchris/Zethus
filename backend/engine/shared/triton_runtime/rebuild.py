@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Maintainer recipe: rebuild only CUDA/HIP helpers from official wheels, never Triton.
 
 Run with CPython 3.11 (CUDA) or 3.12 (HIP), MSVC x64 and Windows SDK;

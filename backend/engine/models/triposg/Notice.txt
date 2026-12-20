@@ -2,7 +2,7 @@ Zethus TripoSG / PartCrafter / GeoSAM2 integration (models/triposg)
 
 TripoSG: Copyright (c) 2025 VAST-AI-Research and contributors, MIT License (LICENSE_TripoSG, NOTICE_TripoSG).
 PartCrafter: Copyright (c) 2025 Yuchen Lin, MIT License (LICENSE_PartCrafter).
-The files of this folder were ported and modified by the mmgp author for Zethus; each modified file states its changes in its header.
+The files of this folder were ported and modified by Zethus for Zethus; each modified file states its changes in its header.
 
 This software contains code derived from HunyuanDiT (https://github.com/Tencent/HunyuanDiT) in dit.py:
 Tencent Hunyuan is licensed under the Tencent Hunyuan Community License Agreement, Copyright © 2024 Tencent. All Rights Reserved.

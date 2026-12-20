@@ -1,9 +1,9 @@
 # TripoSplat Gaussian decoder (OctreeGaussianDecoder: OctreeProbabilityFixedlenDecoder + ElasticGaussianFixedlenDecoder, and the Gaussian
 # activations of triposplat.py), ported from VAST-AI-Research/TripoSplat model.py and triposplat.py (MIT License, Copyright (c) 2026 VAST,
-# see LICENSE in this folder). Modified by the mmgp author for Zethus: random draws from the generation's generator (upstream uses the global
+# see LICENSE in this folder). Modified by Zethus for Zethus: random draws from the generation's generator (upstream uses the global
 # RNG), fused projections split at load for the attention kit, in-place residual updates, progress and abort checks, and the Gaussian
 # activations computed in FP32 from the FP16 network outputs (upstream applies them in FP16).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

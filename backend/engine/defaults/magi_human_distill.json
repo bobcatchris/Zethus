@@ -4,8 +4,8 @@
         "architecture": "magi_human_distill",
         "description": "A fast audio-video talking head model that takes a start image and generates synchronized speech and motion. Optionally use a driving audio clip instead of generating audio from the prompt. Best results will be obtained at 256p. For higher res you must use an Upsampler.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/MagiHuman/resolve/main/magi_human_distill_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/MagiHuman/resolve/main/magi_human_distill_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/MagiHuman/resolve/main/magi_human_distill_bf16.safetensors",
+            "https://huggingface.co/zethus-models/MagiHuman/resolve/main/magi_human_distill_quanto_bf16_int8.safetensors"
         ]
     },
     "num_inference_steps": 8,

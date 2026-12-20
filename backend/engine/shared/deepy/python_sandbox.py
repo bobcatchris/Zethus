@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deepy's Python sandbox: a contained, restartable interpreter for the assistant's own code (toolbox zethus_python).
 
 The code runs in a worker process (python_worker.py) started with the interpreter in isolated mode inside the session's sandbox

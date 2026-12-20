@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused Kandinsky 6 denoiser elementwise passes: FP32 arithmetic in registers, BF16 hidden states in memory. Each kernel follows
 the operation order of the PyTorch path; the row reductions of the norms (mean, variance, mean of squares) are summed in another order:
 rounding-level differences.

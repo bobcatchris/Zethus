@@ -1,14 +1,14 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.hf import build_hf_url
 
 from .prompts import DEEPY_INFOS, DEEPY_PROMPT_INFOS, INFOS, MOTION_ENHANCER, PROMPT_INFOS
 from .settings import CUSTOM_SETTINGS
 
 ARCHITECTURE = "animate_any_mesh"
-REPO = "the mmgp author/3D"
+REPO = "zethus-models/3D"
 PROJECT = "animate_any_mesh"
 # SD 1.5's frozen CLIP ViT-L/14 text tower, bit-identical to the text tower of the shared FP32 CLIP ViT-L/14 checkpoint
-TEXT_ENCODER_REPO, TEXT_ENCODER_FOLDER = "the mmgp author/HunyuanVideo", "clip_vit_large_patch14"
+TEXT_ENCODER_REPO, TEXT_ENCODER_FOLDER = "zethus-models/HunyuanVideo", "clip_vit_large_patch14"
 TOKENIZER_FILES = ["text_config.json", "merges.txt", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"]
 MESH_FILE_TYPES = [".glb", ".obj", ".ply", ".stl"]
 

@@ -6,8 +6,8 @@
         "URLs": "minimax_h3_fl2va",
         "modules": [
             [
-                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0_bf16.safetensors",
-                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0_int8_convrot.safetensors"
+                "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0_bf16.safetensors",
+                "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/MiniMax-H3-Fun-Control-Union-2.0_int8_convrot.safetensors"
             ]
         ]
     },

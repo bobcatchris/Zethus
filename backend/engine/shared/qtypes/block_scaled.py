@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Block-scaled INT8 / FP8 weights, loaded as their checkpoints store them: a (N, K) INT8 or FP8 E4M3 matrix with FP32 scales per block
 of rows and columns, w[n, k] = q[n, k] * scale[n // block_rows, k // block_cols]. Formats:
 - '.weight_q' INT8 + '.weight_scale' (N, K / 128): one scale per output channel and 128 inputs (Hy-Nomas INT8 DiT);

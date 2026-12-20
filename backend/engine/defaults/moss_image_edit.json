@@ -6,10 +6,10 @@
         "moss_edit": true,
         "description": "Edit an image with text instructions or combine up to four ordered references using MOSS Image SFT. Its editing adapter supports changes to clothing, backgrounds, lighting and style; reference details and composition are guidance rather than pixel-level guarantees. Optional KV caching speeds denoising at the cost of additional memory.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_sft_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_sft_int8_convrot.safetensors"
+            "https://huggingface.co/zethus-models/Moss/resolve/main/moss_image_sft_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Moss/resolve/main/moss_image_sft_int8_convrot.safetensors"
         ],
-        "loras": ["https://huggingface.co/the mmgp author/Moss/resolve/main/moss_image_edit_lora_bf16.safetensors"]
+        "loras": ["https://huggingface.co/zethus-models/Moss/resolve/main/moss_image_edit_lora_bf16.safetensors"]
     },
     "prompt": "Change the background to a sunny beach. Preserve the person, clothing and pose.",
     "negative_prompt": "",

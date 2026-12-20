@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """VRAM debug mode of the mmgp allocator: which tensors fill the VRAM at its peak, and where in the code they come from.
 
     from mmgp.allocator import debug

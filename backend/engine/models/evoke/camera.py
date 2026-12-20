@@ -1,6 +1,6 @@
 # Adapted from Alaya-EVOKE (https://github.com/AlayaLab/Evoke, InteractiveUI/ui/controls.py, ui/live_runtime.py plan_poses,
 # ui/trajectory.py, evoke/pipelines/pipeline_evoke.py _geo_da3_setup), Copyright 2026 The Evoke Team, Apache License 2.0. Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Camera of EVOKE worlds: held keys (the explorer's names: w / s walk, a / d step sideways, the arrows look) move a camera in the ground
 plane and turn it (yaw, pitch within +-80 degrees), one camera-to-world pose (OpenCV axes) per video frame at 24 fps, absolute for the
 whole world (the memory stores its frames under them). Units: the depth scale makes the start view's median depth 5."""

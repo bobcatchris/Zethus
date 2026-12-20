@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Triton kernels of the Wan VAEs (2.1 and 2.2) on channels-last activations ("fast" kernel precision).
 
 causal_pad: the input of each causal convolution built in one pass: RMS norm over the channels + SiLU (or the plain input), the cached

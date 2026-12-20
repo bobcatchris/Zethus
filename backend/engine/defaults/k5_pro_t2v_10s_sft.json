@@ -6,8 +6,8 @@
         "group": "kandinsky5",
         "visible": true,
         "URLs": [
-            "https://huggingface.co/the mmgp author/Kandinsky5/resolve/main/kandinsky5pro_t2v_sft_10s_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Kandinsky5/resolve/main/kandinsky5pro_t2v_sft_10s_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Kandinsky5/resolve/main/kandinsky5pro_t2v_sft_10s_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Kandinsky5/resolve/main/kandinsky5pro_t2v_sft_10s_quanto_bf16_int8.safetensors"
         ],
         "k5_config_overrides": {}
     },

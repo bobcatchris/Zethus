@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import os
 import torch
 from models.help_shared import specialities
@@ -6,7 +6,7 @@ from models.help_shared import specialities
 from shared.utils import files_locator as fl
 from shared.utils.hf import build_hf_url
 
-REPO = 'the mmgp author/Wan2.2'
+REPO = 'zethus-models/Wan2.2'
 ENCODER_FOLDER = 'UMT5-XXL-Transformers'
 ENCODER_FILES = ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json']
 VIDEO_VAE = 'Wan2.1_VAE_bf16.safetensors'
@@ -76,7 +76,7 @@ class family_handler:
     def query_model_files(computeList, base_model_type, model_def=None):
         return [
             {'repoId': REPO, 'sourceFolderList': ['', ENCODER_FOLDER], 'fileList': [[AUDIO_VAE], ENCODER_FILES]},
-            {'repoId': 'the mmgp author/Wan2.1', 'sourceFolderList': [''], 'fileList': [[VIDEO_VAE]]},
+            {'repoId': 'zethus-models/Wan2.1', 'sourceFolderList': [''], 'fileList': [[VIDEO_VAE]]},
         ]
 
     @staticmethod

@@ -1,7 +1,7 @@
 {
 
     "activated_loras": [
-        "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/loras_accelerators/Wan2.1_T2V_14B_FusionX_LoRA.safetensors"
+        "https://huggingface.co/zethus-models/Wan2.1/resolve/main/loras_accelerators/Wan2.1_T2V_14B_FusionX_LoRA.safetensors"
 	],
 	"loras_multipliers": "1",
 	"num_inference_steps": 10,

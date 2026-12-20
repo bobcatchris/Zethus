@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Row ranges for Nunchaku's shared 128-row packing, retaining each handler's INT4/FP4 arithmetic."""
 import torch
 from torch._subclasses.fake_tensor import is_fake

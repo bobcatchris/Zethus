@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import help_text, specialities
 
 MAGI_HELP = help_text("MagiHuman Talking Characters", "Animate a **Start Image** into a human-centered video with speech and sound. Choose text-driven soundtrack generation, or supply **Driving Audio** so that its recording sets the words and timing. A stable portrait or upper-body composition is a good starting point; large body actions and moving cameras are less suited to this workflow. Sliding windows can extend a performance; inspect identity and voice continuity. Distilled and full models use their own sampling presets.", '''### Performance, Dialogue and Sound

@@ -1,9 +1,9 @@
 # AnimateAnyMesh for Zethus: a static mesh and a motion prompt to an animated mesh (16 frames of vertex trajectories), from
 # JarrentWu1031/AnimateAnyMesh test_drive.py and diffusion/rf_diffusion.py (Apache License 2.0, see LICENSE in this folder).
-# Modified by the mmgp author for Zethus: model loading through MMGP, the shared CLIP ViT-L/14 text tower, the Zethus generation contract
+# Modified by Zethus for Zethus: model loading through MMGP, the shared CLIP ViT-L/14 text tower, the Zethus generation contract
 # (morph-animated GLB bytes and previews), mesh I/O through the shared mesh toolkit instead of Blender, the midpoint ODE solver
 # written out instead of torchdiffeq, optional simplification of very dense meshes.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 import os
 

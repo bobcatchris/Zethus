@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Policy for optional kernel optimizations.
 Precision: "strict" keeps kernels whose error against a high-precision reference is no larger than PyTorch's (bit identity not
 required); "fast" adds kernels that trade precision for speed.

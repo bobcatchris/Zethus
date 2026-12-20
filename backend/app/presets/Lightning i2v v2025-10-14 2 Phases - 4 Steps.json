@@ -9,7 +9,7 @@
 	"sample_solvers": "euler",	
     "loras_multipliers": "1;0 0;1",
     "activated_loras": [
-        "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2.2_I2V_A14B_HIGH_lightx2v_MoE_distill_lora_rank_64_bf16.safetensors",
-        "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2.2_I2V_A14B_LOW_4steps_lora_rank64_Seko_V1_forKJ.safetensors"
+        "https://huggingface.co/zethus-models/Wan2.2/resolve/main/loras_accelerators/Wan2.2_I2V_A14B_HIGH_lightx2v_MoE_distill_lora_rank_64_bf16.safetensors",
+        "https://huggingface.co/zethus-models/Wan2.2/resolve/main/loras_accelerators/Wan2.2_I2V_A14B_LOW_4steps_lora_rank64_Seko_V1_forKJ.safetensors"
     ]
 }

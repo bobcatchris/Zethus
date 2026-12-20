@@ -1,6 +1,6 @@
 # Few-step pi-Flow (DX policy, grid mode) sampling of the distilled Kandinsky 6 checkpoints, port of kandinskylab/kandinsky-6
 # kandinsky/core/algo/piflow_math.py and piflow_sampler.py (commit bf676db, MIT License, see LICENSE in this folder).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 
 

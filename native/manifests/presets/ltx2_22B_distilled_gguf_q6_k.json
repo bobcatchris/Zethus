@@ -4,7 +4,7 @@
         "architecture": "ltx2_22B",
         "description": "LTX-2.3 distilled 1.0 GGUF Q6_K light checkpoint (22B) without bundled AV connector weights.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/LTX-2/resolve/main/ltx-2.3-22b-distilled-Q6_K_light.gguf"
+            "https://huggingface.co/zethus-models/LTX-2/resolve/main/ltx-2.3-22b-distilled-Q6_K_light.gguf"
         ],
         "preload_URLs": "ltx2_22B_distilled",
         "ltx2_pipeline": "distilled"

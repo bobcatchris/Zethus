@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Waypoint's controller input of a latent frame (259 values): mouse dx, dy, the 256 button states (Windows virtual-key codes, as the
 released pipeline encodes them) and the scroll sign, from the key names of the explorer controls it uses (EXPLORER_CONTROLS, from
 shared.utils.world_instructions.CONTROLS): w / a / s / d press those keys, the arrows move the mouse (looking around), and the player's

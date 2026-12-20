@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """AMD RDNA3 (ROCm, gfx11) fast path for the video VAE decoder of exactly one MiniMax H3 profile: `minimax_h3_fl2va_eros_nvfp4`.
 
 The decoder is 36 ViT blocks (dim 2048, 32 heads of 64, ffn 8192) run over the spatial tiles of a clip at once (12 tiles of 1,797 tokens at

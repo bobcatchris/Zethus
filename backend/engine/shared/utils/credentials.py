@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Secrets in the OS credential manager (Windows Credential Manager, macOS Keychain, GNOME Keyring through the keyring package), beside the
 notification destinations: wgp_config.json keeps only a credential id."""
 from shared.notifications.secure_store import SecureStorageError, _keyring, availability_error

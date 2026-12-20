@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import sys
@@ -6,12 +6,12 @@ from typing import Any
 
 
 WHISPER_MEDIUM_FOLDER = "whisper_medium"
-WHISPER_MEDIUM_REPO = "the mmgp author/Wan2.1"
+WHISPER_MEDIUM_REPO = "zethus-models/Wan2.1"
 WHISPER_MEDIUM_CONFIG_FILENAME = "config.json"
 WHISPER_MEDIUM_WEIGHTS_FILENAME = "model.safetensors"
 WHISPER_MEDIUM_REQUIRED_FILES = (WHISPER_MEDIUM_CONFIG_FILENAME, WHISPER_MEDIUM_WEIGHTS_FILENAME)
 WHISPER_LARGE_V3_FOLDER = "whisper-large-v3"
-WHISPER_LARGE_V3_REPO = "the mmgp author/LongCat"
+WHISPER_LARGE_V3_REPO = "zethus-models/LongCat"
 WHISPER_MEDIUM_DOWNLOAD_DEF = {"repoId": WHISPER_MEDIUM_REPO, "sourceFolderList": [WHISPER_MEDIUM_FOLDER], "fileList": [list(WHISPER_MEDIUM_REQUIRED_FILES)]}
 WHISPER_LARGE_V3_DOWNLOAD_DEF = {"repoId": WHISPER_LARGE_V3_REPO, "sourceFolderList": [WHISPER_LARGE_V3_FOLDER], "fileList": [["config.json", "model.safetensors"]]}
 WHISPER_DOWNLOAD_DEFS = {"medium": WHISPER_MEDIUM_DOWNLOAD_DEF, "large-v3": WHISPER_LARGE_V3_DOWNLOAD_DEF}

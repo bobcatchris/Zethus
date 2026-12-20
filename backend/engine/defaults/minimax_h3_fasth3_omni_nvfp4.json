@@ -4,7 +4,7 @@
         "architecture": "minimax_h3_ref2va_pruned",
         "description": "Generates synchronized video and audio from text and your references in 8 steps, with the Ref2VA inputs: ordered images, videos and audio clips, start/end images, frame injection, reference or control videos, soundtracks and continuation. The smallest FastH3 Omni (13 GB, lowest VRAM): NVFP4 weights trained for 4-bit inference, fastest on RTX 50xx FP4 tensor cores, slower on RTX 30xx/40xx. Distilled with references: best with at least one image or video reference.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/FastH3-Omni-NVFP4-QAD-pruned_rank8_nvfp4.safetensors"
+            "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/FastH3-Omni-NVFP4-QAD-pruned_rank8_nvfp4.safetensors"
         ],
         "pdd": true,
         "fasth3": true,

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Weight-only FP8 matmul (W8A16) for block-scaled FP8 weights (shared.qtypes.block_scaled: E4M3 (N, K) with FP32 scales per 128 x 128
 block or per output channel and 128-element block of K) on every CUDA GPU, with 16-bit activations: the weights are decoded exactly in
 registers, each 128-element block of K accumulated in FP32 on the tensor cores, then promoted with its scales into FP32 accumulators

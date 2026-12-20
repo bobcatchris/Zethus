@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Lightweight in-process API wrapper around Zethus generation."""
 
 from __future__ import annotations
@@ -1713,7 +1713,7 @@ def _print_banner_once(module, *, enabled: bool = True) -> None:
     if _BANNER_PRINTED:
         return
     _BANNER_PRINTED = True
-    banner = f"Powered by Zethus v{module.zethus_version} - a the mmgp author Production\n"
+    banner = f"Powered by Zethus v{module.zethus_version} - a Zethus Production\n"
     console = sys.__stdout__ if sys.__stdout__ is not None else sys.stdout
     if console is not None:
         console.write(banner)

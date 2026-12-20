@@ -292,7 +292,7 @@ def apply_mps_patch():
     # Fix: Some Wan model loading paths call .weight on an nn.Parameter,
     # which is a Tensor subclass, not a Module. On MPS this fails because
     # nn.Parameter doesn't have a .weight attribute. Duck-type it to return self.
-    # Reference: https://github.com/mmgp-author/Zethus/pull/1750#issuecomment-4387455446
+    # Reference: https://github.com/zethus/Zethus/pull/1750#issuecomment-4387455446
     if not hasattr(_torch.nn.Parameter, "weight"):
         _torch.nn.Parameter.weight = property(lambda self: self)
 

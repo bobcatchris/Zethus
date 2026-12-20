@@ -14,7 +14,7 @@
             ]
         },
         "URLs": "krea2_noct_uncensored_v4",
-        "loras": ["https://huggingface.co/the mmgp author/krea-2/resolve/main/krea2_identity_edit_v1_2.safetensors"],
+        "loras": ["https://huggingface.co/zethus-models/krea-2/resolve/main/krea2_identity_edit_v1_2.safetensors"],
         "loras_multipliers": [1]
     },
     "prompt": "Change the sweater color to dark green and keep the camera angle, lighting and surroundings unchanged.",

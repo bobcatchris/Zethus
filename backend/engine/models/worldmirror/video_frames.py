@@ -1,8 +1,8 @@
 # Motion-aware frame extraction of WorldMirror 2.0, ported from Tencent HY-World 2.0 (hyworld2/worldrecon/hyworldmirror/utils/
 # video_utils.py, video_to_image_frames_new). Copyright (C) 2026 Tencent, licensed under the Tencent HY-WORLD 2.0 Community License
-# Agreement (LICENSE in this folder). Modified by the mmgp author for Zethus (2026-10-08): frames decoded with Zethus's ffmpeg helpers (virtual
+# Agreement (LICENSE in this folder). Modified by Zethus for Zethus (2026-10-08): frames decoded with Zethus's ffmpeg helpers (virtual
 # media, HDR tone mapping) instead of cv2.VideoCapture, returned in memory instead of JPEG files, no metadata files, abort checks.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import cv2
 import numpy as np
 from PIL import Image

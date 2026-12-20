@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Automatic VRAM preload of the models processed block by block (offload.all / offload.profile(..., autoPreload=True or a dict)):
 each such model keeps in VRAM as many of its blocks as the VRAM left by its current workload allows, instead of a fixed preload. Needs the
 MMGP Optimized VRAM Allocator (mmgp.allocator)."""

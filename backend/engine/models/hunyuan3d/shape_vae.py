@@ -1,11 +1,11 @@
 # Hunyuan3D 2.1 ShapeVAE decoder and FlashVDM volume decoding, ported from Tencent Hunyuan3D 2.1
 # hy3dshape/models/autoencoders/{model.py, attention_blocks.py, attention_processors.py, volume_decoders.py} (Copyright (C) 2025
 # Tencent; Tencent Hunyuan 3D 2.1 Community License, see models/hunyuan3d/LICENSE and Notice.txt).
-# Modified by the mmgp author for Zethus: decoder only (the point-cloud encoder is not used); self-attention through shared.attention_kit and
+# Modified by Zethus for Zethus: decoder only (the point-cloud encoder is not used); self-attention through shared.attention_kit and
 # cross-attention through pay_attention on per-head q/k/v weights (rows reordered in the Zethus checkpoint, same products); the
 # geometry decoder keys and values are projected once per mesh instead of once per query chunk (same values); the FlashVDM decoding
 # of upstream FlashVDMVolumeDecoding(topk_mode="mean") kept operation for operation, with abort checks and progress per chunk.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 import torch.nn.functional as F

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """zethus_plugins: the toolboxes that enabled plugins declare (register_deepy_toolbox / register_deepy_action) for every agent, MCP clients,
 Deepy Prime and Deepy Python scripts alike. Discovery is progressive: one summary line per plugin in the tool description, the actions of one
 plugin with their call signatures, an action's contract, then execution. Routing sentences declared on actions join the agents' instructions

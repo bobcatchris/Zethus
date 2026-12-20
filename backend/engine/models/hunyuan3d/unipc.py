@@ -3,7 +3,7 @@
 # scaled-linear betas rescaled to zero terminal SNR, "trailing" timesteps, v-prediction converted to x0, B(h) = expm1 (bh2), order 2
 # with lower order at the end, corrector at every step after the first. Ported for Zethus with the same arithmetic and devices: the
 # sigmas stay on the CPU and the solver coefficients are built on the sample's device, as upstream.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 

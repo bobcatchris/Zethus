@@ -5,10 +5,10 @@
     "description": "Fast Hunyuan is an accelerated HunyuanVideo model. It can sample high quality videos with 6 diffusion steps.",
 	"settings_dir": [ "" ],
     "URLs": [
-      "https://huggingface.co/the mmgp author/HunyuanVideo/resolve/main/fast_hunyuan_video_720_quanto_int8.safetensors"
+      "https://huggingface.co/zethus-models/HunyuanVideo/resolve/main/fast_hunyuan_video_720_quanto_int8.safetensors"
     ],
     "preload_URLs": [
-      "https://huggingface.co/the mmgp author/HunyuanVideo/resolve/main/fast_hunyuan_video_720_quanto_int8_map.json"
+      "https://huggingface.co/zethus-models/HunyuanVideo/resolve/main/fast_hunyuan_video_720_quanto_int8_map.json"
     ],
     "auto_quantize": true
   },

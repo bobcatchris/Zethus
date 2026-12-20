@@ -1,6 +1,6 @@
 {
     "activated_loras": [
-        "https://huggingface.co/the mmgp author/Qwen_image_2/resolve/main/loras/Qwen-Image-2.1-viggle-turbo-v0.2-5step-lora-r256.safetensors"
+        "https://huggingface.co/zethus-models/Qwen_image_2/resolve/main/loras/Qwen-Image-2.1-viggle-turbo-v0.2-5step-lora-r256.safetensors"
     ],
     "loras_multipliers": "1",
     "num_inference_steps": 5,

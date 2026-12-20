@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """MMGP Optimized VRAM Allocator for PyTorch: recycles more efficiently the VRAM no longer used (Windows and Linux, NVIDIA GPUs,
 PyTorch 2.3+).
 

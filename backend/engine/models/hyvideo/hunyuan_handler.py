@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import hunyuan_help
 import torch
@@ -45,15 +45,15 @@ class family_handler():
         if test_hunyuan_1_5(base_model_type):
             text_encoder_folder = "Qwen2.5-VL-7B-Instruct"
             extra_model_def["text_encoder_URLs"] = [
-                build_hf_url("the mmgp author/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
-                build_hf_url("the mmgp author/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
+                build_hf_url("zethus-models/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_bf16.safetensors"),
+                build_hf_url("zethus-models/Qwen_image", text_encoder_folder, "Qwen2.5-VL-7B-Instruct_quanto_bf16_int8.safetensors"),
             ]
             extra_model_def["text_encoder_folder"] = text_encoder_folder
         else:
             text_encoder_folder = "llava-llama-3-8b"
             extra_model_def["text_encoder_URLs"] = [
-                build_hf_url("the mmgp author/HunyuanVideo", text_encoder_folder, "llava-llama-3-8b-v1_1_vlm_fp16.safetensors"),
-                build_hf_url("the mmgp author/HunyuanVideo", text_encoder_folder, "llava-llama-3-8b-v1_1_vlm_quanto_int8.safetensors"),
+                build_hf_url("zethus-models/HunyuanVideo", text_encoder_folder, "llava-llama-3-8b-v1_1_vlm_fp16.safetensors"),
+                build_hf_url("zethus-models/HunyuanVideo", text_encoder_folder, "llava-llama-3-8b-v1_1_vlm_quanto_int8.safetensors"),
             ]
             extra_model_def["text_encoder_folder"] = text_encoder_folder
 
@@ -189,12 +189,12 @@ class family_handler():
     def query_model_files(computeList, base_model_type, model_def=None):
         if test_hunyuan_1_5(base_model_type):
             download_def = [{  
-            "repoId" : "the mmgp author/Qwen_image", 
+            "repoId" : "zethus-models/Qwen_image", 
             "sourceFolderList" :  ["", "Qwen2.5-VL-7B-Instruct"],
             "fileList" : [ ["qwen_vae.safetensors", "qwen_vae_config.json"], ["merges.txt", "tokenizer_config.json", "config.json", "vocab.json", "video_preprocessor_config.json", "preprocessor_config.json", "chat_template.json"]  ]
             },
             {  
-            "repoId" : "the mmgp author/HunyuanVideo1.5", 
+            "repoId" : "zethus-models/HunyuanVideo1.5", 
             "sourceFolderList" :  [ "Glyph-SDXL-v2", "Glyph-SDXL-v2/byt5-small",  "siglip_vision_model", ""  ],
             "fileList" :[ ["color_idx.json", "multilingual_10-lang_idx.json"] ,
                         [ "config.json", "model.safetensors", "byt5_model.safetensors"], # "byt5_model.pt", "pytorch_model.bin"],
@@ -205,7 +205,7 @@ class family_handler():
 
         else:   
             download_def= {  
-            "repoId" : "the mmgp author/HunyuanVideo", 
+            "repoId" : "zethus-models/HunyuanVideo", 
             "sourceFolderList" :  [ "llava-llama-3-8b", "clip_vit_large_patch14",  "whisper-tiny" , ""  ],
             "fileList" :[ ["config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "preprocessor_config.json"],
                             ["text_config.json", "merges.txt", "model.safetensors", "preprocessor_config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json", "vocab.json"],

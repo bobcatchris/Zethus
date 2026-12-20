@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The Worlds explorer's controls and menus for a Waypoint world (handler query_world_explorer): a player's keyboard and mouse without
 text events (EXPLORER_CONTROLS), short moves (the model runs faster than playback on recent GPUs, so a move's clip is ready about as fast
 as the previous one plays), no Quality choice (four fixed steps) and no Memory choice (the model's fixed windows: the last 1 s in detail,

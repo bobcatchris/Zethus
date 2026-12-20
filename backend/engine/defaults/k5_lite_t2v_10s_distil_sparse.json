@@ -6,7 +6,7 @@
         "group": "kandinsky5",
         "visible": false,
         "URLs": [
-            "https://huggingface.co/the mmgp author/Kandinsky5/resolve/main/kandinsky5lite_t2v_distilled16steps_10s_bf16.safetensors"
+            "https://huggingface.co/zethus-models/Kandinsky5/resolve/main/kandinsky5lite_t2v_distilled16steps_10s_bf16.safetensors"
         ],
         "resolutions": [
             [

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Veda's tile-order gather + TripPool for AMD (gfx11) Triton: `preprocess.gather_pool` with its programs issued in a better order.
 
 `preprocess._gather_pool` launches (tiles, heads, channel blocks) programs with the tile as the fastest grid axis and the 32-channel block as the

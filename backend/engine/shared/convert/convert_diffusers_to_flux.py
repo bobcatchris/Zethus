@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """
 Convert a Flux model from Diffusers (folder or single-file) into the original
 single-file Flux transformer checkpoint used by Black Forest Labs / ComfyUI.

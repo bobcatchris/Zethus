@@ -1,8 +1,8 @@
 # Hunyuan3D 2.1 for Zethus: image to shape (hy3dshape) and PBR texturing (hy3dpaint), from Tencent Hunyuan3D 2.1 gradio_app.py and
 # textureGenPipeline.py (Copyright (C) 2025 Tencent; Tencent Hunyuan 3D 2.1 Community License, see models/hunyuan3d/LICENSE and
-# Notice.txt). Modified by the mmgp author for Zethus: model loading through MMGP, Zethus generation contract (GLB bytes and previews), shared
+# Notice.txt). Modified by Zethus for Zethus: model loading through MMGP, Zethus generation contract (GLB bytes and previews), shared
 # mesh toolkit for decimation, UV unwrapping, previews and GLB export.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 import os
 

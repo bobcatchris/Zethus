@@ -8,9 +8,9 @@
         "description": "Ditto demonstrates superior instruction-following ability and establish a new SOTA in instruction-based video editing (style, transfer, change of material, etc...). This model expects the Prompt to contain instructions to apply to the whole frames. The Masked Area option is experimental.",
         "URLs": "t2v",
         "preload_URLs": [
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/ditto_global.safetensors",
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/ditto_global_style.safetensors",
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/ditto_sim2real.safetensors"
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/ditto_global.safetensors",
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/ditto_global_style.safetensors",
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/ditto_sim2real.safetensors"
 		]
 		
     },

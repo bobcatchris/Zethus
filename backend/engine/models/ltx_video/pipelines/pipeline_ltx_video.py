@@ -1408,7 +1408,7 @@ class LTXVideoPipeline(DiffusionPipeline):
         # Sigmoid compression: sigmoid shifts large values toward 0.2, small values stay ~1.0
         # When scale_factor=0, sigmoid term vanishes, when scale_factor=0.75, full effect
         sigmoid_term = torch.sigmoid(4.0 * scale_factor * (abs_latents - 1.0))
-        # the mmgp author special touch to allow a smooth transition with tone mapping
+        # Zethus special touch to allow a smooth transition with tone mapping
         if start > 0:
             gradient_tensor = torch.linspace(0, 1, latents.shape[2],dtype= sigmoid_term.dtype, device=sigmoid_term.device)
             gradient_tensor = gradient_tensor ** 0.5

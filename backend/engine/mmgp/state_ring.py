@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """State rings: per-block tensors a model computes once and reads at every pass (a cached attention prefix of reference images or of a
 history), kept in RAM and streamed to the GPU block by block, as MMGP streams swapped weights: the VRAM they hold is that of two blocks.
 

@@ -1,10 +1,10 @@
 # WorldMirror 2.0 reconstruction post-processing, ported from Tencent HY-World 2.0 (hyworld2/worldrecon/hyworldmirror: models/utils/
 # {camera_utils,rotation,geometry,sh_utils,act_gs}.py, utils/geometry.py (depth_edge, normals_edge; references DUSt3R and MoGe),
 # utils/inference_utils.py (filter masks, voxel merging, point compression), utils/save_utils.py (scale filter)). Copyright (C) 2026
-# Tencent, licensed under the Tencent HY-WORLD 2.0 Community License Agreement (LICENSE in this folder). Modified by the mmgp author for
+# Tencent, licensed under the Tencent HY-WORLD 2.0 Community License Agreement (LICENSE in this folder). Modified by Zethus for
 # Zethus (2026-10-08): PyTorch on the GPU instead of NumPy / CPU loops, the sky mask from the model only (no skyseg ONNX download),
 # FP64 accumulation in the voxel merges, merged opacities written as linear values (the PLY writer stores their logit).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import numpy as np

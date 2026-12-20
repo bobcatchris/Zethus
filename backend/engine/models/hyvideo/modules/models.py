@@ -1,6 +1,6 @@
 # Adapted from HunyuanVideo (https://github.com/Tencent-Hunyuan/HunyuanVideo), Copyright (C) Tencent, Tencent Hunyuan
 # Community License Agreement (https://github.com/Tencent-Hunyuan/HunyuanVideo/blob/main/LICENSE.txt). Modified for Zethus.
-# Modifications Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from typing import Any, List, Tuple, Optional, Union, Dict
 from einops import rearrange
 

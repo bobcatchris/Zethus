@@ -735,7 +735,7 @@ ceiling, so a last picture goes to the worker above 353 frames and the reason sa
 #### Prompt+ on this cell (the rewrite of a short prompt, with a picture when one is attached)
 
 It needs the Qwen3.8 9B uncensored model: the GGUF (5.8 GB), its vision file (0.9 GB) and the tokenizer files, in a folder named `Qwen3_5_9B_Abliterated` under the checkpoint store
-(`encoders/` here), from the repo `the mmgp author/Wan2.1` (6.71 GB, every large file checked against the repository's sha256). Without them the worker answers
+(`encoders/` here), from the repo `zethus-models/Wan2.1` (6.71 GB, every large file checked against the repository's sha256). Without them the worker answers
 `PromptPlusUnavailable: the Prompt+ language model files are not installed` and the gateway returns it as an HTTP 504 whose text names the cause. Getting it to run took four things, in the
 order they failed: the files; the `gguf` and `xxhash` packages in the worker's interpreter (`pip install --no-deps`: the engine's GGUF loader and its decode cache need them, and
 `backend/requirements.txt` listed neither until `gguf>=0.10` and `xxhash>=3.0` were added to it); the attention-mode probe, which raised `PackageNotFoundError` when `sageattention` is not installed (the picture case only, because the vision

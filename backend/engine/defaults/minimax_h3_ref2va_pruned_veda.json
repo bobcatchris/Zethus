@@ -4,14 +4,14 @@
         "architecture": "minimax_h3_ref2va_pruned",
         "description": "Pruned Reference-to-Video-and-Audio: generate synchronized video and stereo audio from text plus reference images, video, and/or audio. This variant uses Veda attention, which can be up to 2x faster when generating videos at higher resolutions or with longer durations.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors"
+            "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors",
+            "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors"
         ],
         "veda": true,
         "modules": [
             [
-                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_r2va_veda_predictor_bf16.safetensors|minimax_h3",
-                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_r2va_veda_predictor_int8_convrot.safetensors|minimax_h3"
+                "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_r2va_veda_predictor_bf16.safetensors|minimax_h3",
+                "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_r2va_veda_predictor_int8_convrot.safetensors|minimax_h3"
             ]
         ]
     },

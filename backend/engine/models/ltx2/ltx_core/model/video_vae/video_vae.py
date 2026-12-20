@@ -658,7 +658,7 @@ class VideoDecoder(nn.Module):
         sample = unpatchify(sample, patch_size_hw=self.patch_size, patch_size_t=1)
 
         return sample
-    ############## LTX2 Streaming Mode - Copyright the mmgp author 2025-2026 #############
+    ############## LTX2 Streaming Mode - Copyright Zethus 2025-2026 #############
     _offload_hooks = ["stream_step"]  # MMGP loads the weights when a chunk is decoded, as for forward
 
     def stream_step(self, stream: DecoderStream, latent: torch.Tensor, last: bool) -> None:

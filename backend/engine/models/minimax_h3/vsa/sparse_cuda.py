@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """VSA fine stage on WGPKernels' CUDA block-sparse INT8-QK attention (SageAttention 2 class): FP8 PV with per-channel V scales on
 sm_89 and later, FP16 PV on sm_80/86. The tiles, scales and index lists come from the fused gather kernels; K is smoothed by its
 per-head mean before quantization (softmax-invariant, as SageAttention does)."""

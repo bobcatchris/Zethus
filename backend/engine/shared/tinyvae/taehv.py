@@ -1,6 +1,6 @@
 # Vendored from TAEHV (https://github.com/madebyollin/taehv), Copyright (c) 2025 Ollin Boer Bohan,
 # MIT License (see shared/tinyvae/LICENSES/taehv-MIT.txt). Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Subset of TAEHV, vendored from madebyollin/taehv: the decoder, and optionally the encoder (world models seeding from an image).
 
 Source revision: 62f7591f59dfbb4c3c02b7a621d180a9eeaba26c

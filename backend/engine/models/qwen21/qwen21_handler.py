@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import os
 from functools import lru_cache
 from urllib.parse import urlsplit
@@ -13,8 +13,8 @@ from .enhancer import GENERATION, EDITING
 
 ENCODER = "Qwen3-VL-8B-Instruct"
 PROJECT = "qwen_image_21"
-REPO = "the mmgp author/Qwen_image_2"
-ENCODER_REPO = "the mmgp author/Ideogram4"
+REPO = "zethus-models/Qwen_image_2"
+ENCODER_REPO = "zethus-models/Ideogram4"
 VISION_FILE = ENCODER + "_vision_bf16.safetensors"
 PROCESSOR_FILES = ["config_legacy.json", "tokenizer_legacy.json", "tokenizer_config_legacy.json", "preprocessor_config.json", "chat_template.jinja", "merges.txt", "vocab.json", "added_tokens.json", "special_tokens_map.json", "video_preprocessor_config.json"]
 

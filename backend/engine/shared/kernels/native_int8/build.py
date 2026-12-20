@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 Zethus - Zethus Community License 2.0 (see LICENSE.txt)
 """Explicit, ahead-of-time build: python -m shared.kernels.native_int8.build."""
 import argparse
 import os

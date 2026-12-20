@@ -4,7 +4,7 @@
         "architecture": "bernini_1.3B",
         "description": " Bernini-R renderer derived fromWan 2.2 can modify the content of an existing video or generate a new video with any number of References Images. v2v works quite well with Lora Accelerators such as Causvid 4 steps . But as soon as you include reference frames, you will have to go for at least 15 steps with guidance and no lora accelerator.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/bernini_r_wan2.2_1.3B_mbf16.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/bernini_r_wan2.2_1.3B_mbf16.safetensors"
         ],
         "group": "wan2_2"
     },

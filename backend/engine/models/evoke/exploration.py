@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The Worlds explorer's menus for an EVOKE world (shared.utils.world_exploration): moves of whole 1.5 s chunks, no quality choice (three
 fixed pyramid forwards), and the memory as the video the world keeps in its memory, counted in latent frames (the explorer's unit)."""
 from shared.utils.world_instructions import CAMERA_CONTROLS

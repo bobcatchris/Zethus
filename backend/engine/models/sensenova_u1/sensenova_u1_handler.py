@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import torch
 from PIL import Image
@@ -8,7 +8,7 @@ from .prompt_enhancers import SENSENOVA_GENERIC_PROMPT, SENSENOVA_GENERIC_REFERE
 
 
 _ARCHITECTURE = "sensenova_u1_5_8b_mot"
-_PROJECT_REPO = "the mmgp author/SenseNova"
+_PROJECT_REPO = "zethus-models/SenseNova"
 _PROJECT_FOLDER = "sensenova_u1_5"
 _PROFILE_FOLDER = _ARCHITECTURE
 

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Projections that MMGP row views compute in place from a fused weight interleaving its projections head by head (mmgp.row_views):
 the Triton GEMM reads each projection's rows where they are (as precise as cuBLAS or better: FP32 accumulation, one rounding); the
 PyTorch path runs one cuBLAS product per head. Registered with MMGP at import, which then keeps such weights fused instead of copying

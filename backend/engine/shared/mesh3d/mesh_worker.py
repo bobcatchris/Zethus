@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """CPU mesh jobs on numpy arrays (xatlas UV unwrapping, fast-simplification decimation), also runnable as child processes by cleanup.py:
 both libraries keep the GIL while they run, so threads would neither run them in parallel nor let GPU work proceed meanwhile.
 As a script: python -I mesh_worker.py <job> <integer arguments...>, the input arrays as .npy on stdin, the output arrays as .npy on

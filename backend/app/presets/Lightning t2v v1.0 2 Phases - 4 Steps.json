@@ -7,8 +7,8 @@
     "guidance_phases": 2,
     "flow_shift": 3,
  	"activated_loras": [
-		"https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_HIGH_fp16.safetensors",
-		"https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_LOW_fp16.safetensors"
+		"https://huggingface.co/zethus-models/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_HIGH_fp16.safetensors",
+		"https://huggingface.co/zethus-models/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_LOW_fp16.safetensors"
 	],
 	"loras_multipliers": "1;0 0;1"
 }

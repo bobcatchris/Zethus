@@ -2,7 +2,7 @@
 
 Inference source: inclusionAI/Ming-Image, commit 578e21e081a7cd385b6c79e36df7e419155681b1 (MIT license). The files in `upstream/` are adapted from that revision: local imports, PyTorch RMSNorm in place of Transformer Engine, shared attention in the diffusion transformer, and cooperative abort checks. The VAE uses Zethus's existing Qwen Image implementation instead of a second vendored copy. See `LICENSE.upstream`.
 
-Checkpoint source: inclusionAI/Ming-Image-0.1-Design, revision 208087ada1486931692c1896f38d4cd16ff3df82. The prepared distribution is published at [the mmgp author/MingImage](https://huggingface.co/the mmgp author/MingImage).
+Checkpoint source: inclusionAI/Ming-Image-0.1-Design, revision 208087ada1486931692c1896f38d4cd16ff3df82. The prepared distribution is published at [zethus-models/MingImage](https://huggingface.co/zethus-models/MingImage).
 
 ## Zethus scope
 
@@ -65,7 +65,7 @@ python -m models.ming_image.split_encoder_checkpoints D:/ml/zethus/ckpts
 
 Use a Zethus headless `--save-quantized --convrot --test` run for the transformer. This conversion uses the handler's persistent `save_quantized_model` call; the model type and a non-empty prompt must be present in the queue JSON.
 
-The model defaults point to `the mmgp author/MingImage`. Local testing uses the files in the configured checkpoint root.
+The model defaults point to `zethus-models/MingImage`. Local testing uses the files in the configured checkpoint root.
 
 ## Local validation (2026-09-23)
 

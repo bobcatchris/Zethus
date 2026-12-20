@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """OBJ (+ MTL + textures), PLY and STL readers, writers and quick statistics, in Mesh conventions (see mesh.py).
 
 OBJ and PLY texture coordinates have v upwards (OpenGL); they are converted from / to the glTF convention (v' = 1 - v).

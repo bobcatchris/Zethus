@@ -5,8 +5,8 @@
 		"architecture" : "hunyuan_i2v",
 		"description": "A good looking image 2 video model, but not so good in prompt adherence.",
 		"URLs": [
-			"https://huggingface.co/the mmgp author/HunyuanVideo/resolve/main/hunyuan_video_i2v_720_bf16v2.safetensors",
-			"https://huggingface.co/the mmgp author/HunyuanVideo/resolve/main/hunyuan_video_i2v_720_quanto_int8v2.safetensors"
+			"https://huggingface.co/zethus-models/HunyuanVideo/resolve/main/hunyuan_video_i2v_720_bf16v2.safetensors",
+			"https://huggingface.co/zethus-models/HunyuanVideo/resolve/main/hunyuan_video_i2v_720_quanto_int8v2.safetensors"
 		]
 	}
 }

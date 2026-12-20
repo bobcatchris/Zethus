@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt) */
+/* Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt) */
 .zethus-workspaces {display:flex; align-items:center; gap:3px; margin-left:auto; padding:2px 0 2px 12px; min-width:0; flex-shrink:0;}
 .zethus-workspaces[hidden] {display:none;}
 .zethus-workspaces [data-workspace-action][hidden] {display:none;}

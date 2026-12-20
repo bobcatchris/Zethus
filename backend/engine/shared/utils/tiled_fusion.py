@@ -1,6 +1,6 @@
 # Ported from ComfyUI-LTXVideo (https://github.com/Lightricks/ComfyUI-LTXVideo), Copyright (c) Lightricks Ltd.,
 # LTX-2 Community License Agreement. Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Per-step tiled latent fusion geometry.
 
 One latent canvas is denoised through overlapping spatial tiles and temporal windows. At every

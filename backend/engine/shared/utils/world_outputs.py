@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Facts of the Worlds gallery files (.wgpworld) for the gallery, Deepy and MCP: a world file is a zip whose manifest.json describes
 the world (model, resolution, fps, its segments and the world description they were generated from) and settings.json holds its
 generation settings; the video of the world, when it was generated too, is the .mp4 of the same name, in the image / video gallery."""

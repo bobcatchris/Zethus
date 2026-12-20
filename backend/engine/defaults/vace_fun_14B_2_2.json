@@ -4,14 +4,14 @@
         "architecture": "vace_14B_2_2",
         "description": "This is the Fun Vace 2.2 version, that is not the official Vace 2.2",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_HIGH_mbf16.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_HIGH_quanto_mbf16_int8.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_HIGH_quanto_mfp16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_HIGH_mbf16.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_HIGH_quanto_mbf16_int8.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_HIGH_quanto_mfp16_int8.safetensors"
         ],
         "URLs2": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_LOW_mbf16.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_LOW_quanto_mbf16_int8.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_LOW_quanto_mfp16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_LOW_mbf16.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_LOW_quanto_mbf16_int8.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/Wan2_2_Fun_VACE_A14B_LOW_quanto_mfp16_int8.safetensors"
         ],
         "group": "wan2_2"
     },

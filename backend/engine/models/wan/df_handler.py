@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .df_infos import DF_HELP
 import torch
@@ -20,8 +20,8 @@ class family_handler():
         extra_model_def = {}
         text_encoder_folder = "umt5-xxl"
         extra_model_def["text_encoder_URLs"] = [
-            build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
-            build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
+            build_hf_url("zethus-models/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
+            build_hf_url("zethus-models/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
         ]
         extra_model_def["text_encoder_folder"] = text_encoder_folder
         if base_model_type in ["sky_df_14B"]:

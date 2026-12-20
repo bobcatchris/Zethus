@@ -4,8 +4,8 @@
         "architecture": "ace_step_v1",
         "description": "ACE-Step, a fast open-source foundation diffusion based model for music generation that overcomes key limitations of existing approaches and achieves state-of-the-art performance.", 
         "URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/ace_step_v1_transformer_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/ace_step_v1_transformer_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/ace_step_v1_transformer_bf16.safetensors",
+            "https://huggingface.co/zethus-models/TTS/resolve/main/ace_step_v1_transformer_quanto_bf16_int8.safetensors"
         ]
     },
     "prompt": "[Verse]\nNeon rain on the city line\nYou hum the tune and I fall in time\n[Chorus]\nHold me close and keep the time",

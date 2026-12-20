@@ -6,8 +6,8 @@
         "URLs": "i2v_720p",
         "modules": [
             [
-                "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan2.1_uni3c_controlnet_fp32.safetensors",
-                "https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan2.1_uni3c_controlnet_int8_convrot.safetensors"
+                "https://huggingface.co/zethus-models/Wan2.1/resolve/main/wan2.1_uni3c_controlnet_fp32.safetensors",
+                "https://huggingface.co/zethus-models/Wan2.1/resolve/main/wan2.1_uni3c_controlnet_int8_convrot.safetensors"
             ]
         ]
     },

@@ -1,10 +1,10 @@
 # WorldMirror 2.0 prediction heads, ported from Tencent HY-World 2.0 (hyworld2/worldrecon/hyworldmirror/models: heads/camera_head.py,
 # inspired by VGGT; heads/dense_head.py, inspired by Depth-Anything-V2; models/rasterization.py GaussianSplatRenderer.gs_head;
 # utils/grid.py). Copyright (C) 2026 Tencent, licensed under the Tencent HY-WORLD 2.0 Community License Agreement (LICENSE in this
-# folder). Modified by the mmgp author for Zethus (2026-10-08): inference only, FP32 like upstream (its heads run with autocast disabled),
+# folder). Modified by Zethus for Zethus (2026-10-08): inference only, FP32 like upstream (its heads run with autocast disabled),
 # camera-head attention through shared.attention_kit (SDPA, FP32), the gsplat rasterizer and training paths removed, positional
 # embeddings cached per size, in-place additions where the input is no longer read.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn.functional as F
 from torch import nn

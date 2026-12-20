@@ -4,8 +4,8 @@
     "architecture": "auk",
     "description": "Instruction-based speech generation, voice cloning, editing, enhancement and separation.",
     "URLs": [
-      "https://huggingface.co/the mmgp author/TTS/resolve/main/AuK_bf16.safetensors",
-      "https://huggingface.co/the mmgp author/TTS/resolve/main/AuK_int8_convrot.safetensors"
+      "https://huggingface.co/zethus-models/TTS/resolve/main/AuK_bf16.safetensors",
+      "https://huggingface.co/zethus-models/TTS/resolve/main/AuK_int8_convrot.safetensors"
     ]
   },
   "prompt": "Say \"Welcome back. It is wonderful to hear from you.\" in a warm, calm female voice.",

@@ -3,14 +3,14 @@
 # sam2/sam2_image_predictor_geosam2.py, sam2/automatic_mask_generator_geosam2.py, sam2/utils/{amg.py, misc.py, transforms.py}
 # (Copyright (c) Meta Platforms, Inc. and affiliates; modifications copyright 2025 VAST-AI-Research and the GeoSAM2 authors; Apache
 # License 2.0, see LICENSE_GeoSAM2 and NOTICE_GeoSAM2 in this folder).
-# Modified by the mmgp author for Zethus: the 12 views rendered with the shared rasterizer instead of Blender (same cameras, normalization,
+# Modified by Zethus for Zethus: the 12 views rendered with the shared rasterizer instead of Blender (same cameras, normalization,
 # world normals over white and position maps); the view features computed once per mesh and shared by the automatic mask generator
 # and the propagation (upstream recomputes the same features); masks kept as tensors instead of RLE / numpy round trips; the mask
 # connected-component post-processing of the optional CUDA extension done with OpenCV; the C++ label mode and the Python face loops
 # vectorized; the mesh placed in the rendered frame for lifting as it is rendered (upstream translates before scaling, which only
 # matches for meshes already normalized); faces adjacent through shared positions (upstream's unprocessed trimesh only links faces
 # sharing vertex indices, which cuts parts along UV seams); a multi-part GLB (one node per segment) instead of a recoloured mesh.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 import math
 import os

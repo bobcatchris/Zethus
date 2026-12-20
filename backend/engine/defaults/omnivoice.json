@@ -4,7 +4,7 @@
         "architecture": "omnivoice",
         "description": "OmniVoice zero-shot TTS with auto voice, voice design, one-speaker voice cloning, and two-speaker dialogue using Speaker 1: and Speaker 2: tags.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/omnivoice_bf16.safetensors"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/omnivoice_bf16.safetensors"
         ]
     },
     "prompt": "I told you this would happen.[laughter] But no, nobody listened. Dont you feel dumb now ? [question-en] What now?",

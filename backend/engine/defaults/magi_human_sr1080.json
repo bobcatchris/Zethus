@@ -5,8 +5,8 @@
         "description": "A two-stage Magi Human pipeline that generates a low-resolution talking-head video first, then applies the official 1080p super-resolution model. Please stick to 1080p as other resolutions may generate artifacts.",
         "URLs": "magi_human",
         "URLs2": [
-            "https://huggingface.co/the mmgp author/MagiHuman/resolve/main/magi_human_sr1080_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/MagiHuman/resolve/main/magi_human_sr1080_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/MagiHuman/resolve/main/magi_human_sr1080_bf16.safetensors",
+            "https://huggingface.co/zethus-models/MagiHuman/resolve/main/magi_human_sr1080_quanto_bf16_int8.safetensors"
         ]
     },
     "num_inference_steps": 32,

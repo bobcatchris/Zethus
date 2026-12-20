@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 Zethus - Zethus Community License 2.0 (see LICENSE.txt)
 // Routed SwiGLU experts on the CPU: float32 activations and accumulation, weights read from their checkpoint storage (no copies).
 // Formats: FP8 E4M3FN with float32 scales per 128x128 block, and symmetric INT4 (two values per byte, the even column in the low
 // nibble, offset by 8) with FP16 scales per group of input columns. An optional ConvRot rotation (a regular Hadamard transform of each

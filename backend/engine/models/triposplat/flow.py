@@ -1,8 +1,8 @@
 # TripoSplat flow-matching transformer (LatentSeqMMFlowModel), ported from VAST-AI-Research/TripoSplat model.py (MIT License, Copyright (c)
-# 2026 VAST, see LICENSE in this folder). Modified by the mmgp author for Zethus: joint-pass CFG (the conditional and unconditional sequences
+# 2026 VAST, see LICENSE in this folder). Modified by Zethus for Zethus: joint-pass CFG (the conditional and unconditional sequences
 # go through each block one after the other), the noise, camera and context refiners computed once for both branches (the context
 # refiners once per generation: they do not depend on the noisy latent or the timestep), in-place residual updates, abort checks.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

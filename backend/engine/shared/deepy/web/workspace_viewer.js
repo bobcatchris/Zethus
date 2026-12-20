@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* Full workspace management is available only in the native Gradio interface. */
 (() => {
   const icons = {search:'<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>', close:'<path d="m6 6 12 12M6 18 18 6"/>', import:'<path d="M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6"/>', eject:'<path d="m12 3 8 11H4l8-11ZM4 20h16"/>', delete:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>', copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>', archive:'<path d="M3 3h18v5H3zM5 8v13h14V8M10 12h4"/>'};

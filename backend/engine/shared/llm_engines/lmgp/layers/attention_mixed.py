@@ -1,4 +1,4 @@
-# Part of Zethus - Zethus Community License 2.0 (see LICENSE.txt), Copyright (c) 2026 the mmgp author
+# Part of Zethus - Zethus Community License 2.0 (see LICENSE.txt), Copyright (c) 2026 Zethus
 """Paged attention over a mixed-precision KV cache (kv_formats): a 4-, 6- or 8-bit body per component plus the exact Q8 overlays
 (sink pages and the ring of the most recent tokens). The kernels are the Q8 kernels of attention.py with the loads generalized: a
 tile of 32 positions belongs to one region (boundaries are tile aligned), so every pass runs three loops, sink, body and ring, with

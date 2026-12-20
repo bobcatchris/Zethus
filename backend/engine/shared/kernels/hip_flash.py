@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Host side of the from-scratch HIP/WMMA flash attention for RDNA3 (kernel source: _diag/wmma_ext/flash_rdna3.hip, shipped inside the
 `zethus_wmma` extension next to the Argon int8 GEMM).
 

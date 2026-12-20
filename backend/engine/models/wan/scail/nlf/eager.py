@@ -1,4 +1,4 @@
-"""Eager mode loader for NLF multiperson model by the mmgp author - enable Forward Pytorch Compatibility."""
+"""Eager mode loader for NLF multiperson model by Zethus - enable Forward Pytorch Compatibility."""
 from __future__ import annotations
 
 import json

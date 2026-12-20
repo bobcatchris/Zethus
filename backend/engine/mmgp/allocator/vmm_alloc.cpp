@@ -1,4 +1,4 @@
-// Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 // MMGP Optimized VRAM Allocator: a CUDA pluggable allocator for PyTorch (Windows, Linux), built on the CUDA driver API loaded at run time.
 #include <algorithm>
 #include <atomic>

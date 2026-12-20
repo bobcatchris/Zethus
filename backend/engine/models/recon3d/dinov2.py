@@ -3,7 +3,7 @@
 # goes through shared.attention_kit, the fused qkv projection being split into q/k/v at load (QKV_SPLIT_MAP). MoGe-2 uses ViT-L/14,
 # MapAnything the first 24 blocks of ViT-g/14; MapAnything's alternating-attention transformer (UniCeption, BSD-3-Clause, see
 # LICENSE_UniCeption) has the same block layout and reuses ViTBlock.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 
 import torch

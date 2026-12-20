@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """GEMM for MMGP row views: output columns [start, start + N) of one projection of a fused weight that interleaves its projections
 head by head, rows (heads, slots, head_dim): out[:, n] = x @ W[row(n)].T (+ b[row(n)]), row(n) = (n // HEAD) * HEAD_STRIDE + slot offset
 + n % HEAD. A tile of output columns lies within one head (BLOCK_N divides HEAD), so its weight rows are contiguous; tiles sharing rows

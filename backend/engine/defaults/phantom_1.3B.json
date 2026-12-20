@@ -5,7 +5,7 @@
 		"architecture" : "phantom_1.3B",
 		"description": "The Phantom model is specialized in transferring people or objects of your choice into a generated Video. It produces very nice results when used at 720p.",
 		"URLs": [
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan2_1_phantom_1.3B_mbf16.safetensors"
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/wan2_1_phantom_1.3B_mbf16.safetensors"
 		]
 	}
 }

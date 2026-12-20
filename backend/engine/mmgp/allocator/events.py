@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Timeline of MMGP's memory events for the debug modes (VRAM: debug.py, RAM: ram_debug.py), recorded while one of them runs: the models
 loaded to the GPU, unloaded and released (with those still alive after a release), the RAM pinned and unpinned by model, the staging ring,
 the releases of the MMGP RAM allocator's cache (explicit ones with their caller; the others: trims, RAM pressure, its cap or the VRAM

@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .ovi_infos import OVI_HELP
 from pathlib import Path
@@ -34,8 +34,8 @@ class family_handler:
             "tiny_vae_architecture": "ti2v_2_2",
             "device_explicit": True,
             "text_encoder_URLs": [
-                build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
-                build_hf_url("the mmgp author/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
+                build_hf_url("zethus-models/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-bf16.safetensors"),
+                build_hf_url("zethus-models/Wan2.1", text_encoder_folder, "models_t5_umt5-xxl-enc-quanto_int8.safetensors"),
             ],
             "text_encoder_folder": text_encoder_folder,
             "profiles_dir": ["wan_2_2_ovi"],
@@ -76,7 +76,7 @@ class family_handler:
             download_def = [download_def]
         bigvgan_v2_files = ["config.json", "bigvgan_generator.pt"]
         download_def  += [{
-            "repoId" : "the mmgp author/Wan2.1", 
+            "repoId" : "zethus-models/Wan2.1", 
             "sourceFolderList" :  ["mmaudio",  "bigvgan_v2_44khz_128band_512x"],
             "fileList" : [ [ "v1-16.pth", "best_netG.pt"], bigvgan_v2_files]   
         }]

@@ -27,10 +27,10 @@ A background downloader (`Temp/download_missing_checkpoints.ps1`) is fetching th
 
 | Family | File | Source |
 |---|---|---|
-| `qwen21_base` | `ckpts/qwen_2_1/qwen_image_21_7B_int8_convrot.safetensors` | the mmgp author/Qwen_image_2 |
+| `qwen21_base` | `ckpts/qwen_2_1/qwen_image_21_7B_int8_convrot.safetensors` | zethus-models/Qwen_image_2 |
 | `qwen21_noctq` | `ckpts/qwen_2_1/NoctQ_V4_int8_convrot.safetensors` (0-byte stub removed) | Noctaluna/Noct-Q-Uncensored-Qwen-Image-2.1 |
-| `krea2_turbo` | `ckpts/krea/Krea2Turbo_quanto_bf16_int8.safetensors` | the mmgp author/krea-2 |
-| `krea2_raw` | `ckpts/krea/Krea2Raw_quanto_bf16_int8.safetensors` | the mmgp author/krea-2 |
+| `krea2_turbo` | `ckpts/krea/Krea2Turbo_quanto_bf16_int8.safetensors` | zethus-models/krea-2 |
+| `krea2_raw` | `ckpts/krea/Krea2Raw_quanto_bf16_int8.safetensors` | zethus-models/krea-2 |
 
 Both text encoders are already present (`ckpts/encoders/Qwen3-VL-8B-Instruct/..._bf16.safetensors`,
 `Qwen3-VL-4B-Instruct/..._quanto_bf16_int8.safetensors`), as is `qwen_vae.safetensors`.

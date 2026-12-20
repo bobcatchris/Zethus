@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import contextvars
@@ -2785,7 +2785,7 @@ class DeepyZeroTools:
     def _build_deepy_settings(self, prompt: str, comments: str = "", **updates: Any) -> dict[str, Any]:
         zethus_plugin_version = str(_get_main_attribute("zethus_version") or "").strip()
         settings = {
-            "type": f"Zethus v{zethus_plugin_version} the mmgp author - Deepy" if len(zethus_plugin_version) > 0 else "Zethus the mmgp author - Deepy",
+            "type": f"Zethus v{zethus_plugin_version} Zethus - Deepy" if len(zethus_plugin_version) > 0 else "Zethus Zethus - Deepy",
             "model_type": "Deepy",
             "prompt": str(prompt or "").strip(),
             "client_id": _next_ai_client_id(self.client_id_prefix),

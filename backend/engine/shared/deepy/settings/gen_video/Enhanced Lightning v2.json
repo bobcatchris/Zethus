@@ -59,10 +59,10 @@
     "output_filename": "",
     "mode": "",
     "activated_loras": [],
-    "type": "Zethus v11.12 by the mmgp author - Wan2.2 Image2video Enhanced Lightning v2 14B",
+    "type": "Zethus v11.12 by Zethus - Wan2.2 Image2video Enhanced Lightning v2 14B",
     "settings_version": 2.55,
     "base_model_type": "i2v_2_2",
-    "model_filename": "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan22EnhancedLightning_v2I2VFP8HIGH.safetensors",
+    "model_filename": "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan22EnhancedLightning_v2I2VFP8HIGH.safetensors",
     "model_type": "i2v_2_2_Enhanced_Lightning_v2",
     "prompt_enhancer": "T"
 }

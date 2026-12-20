@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Weight-only NVFP4 matmul (W4A16) for GPUs without FP4 tensor cores (RTX 30xx/40xx, Hopper): each tile of packed e2m1 weights is
 decoded in registers, multiplied by its e4m3 block scale (exact in FP32: at most four significant bits) and by the per-tensor factor,
 rounded to the compute dtype exactly as NVFP4WeightTensor.dequantize() does, then multiplied with the 16-bit activations on the tensor

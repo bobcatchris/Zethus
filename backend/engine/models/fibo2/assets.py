@@ -1,11 +1,11 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.download import process_files_def_if_needed
 from shared.utils import files_locator as fl
 from .text_images import load_font
 
 
 def query_font_files():
-    return {"repoId": "the mmgp author/Fibo2", "sourceFolderList": ["fibo2"],
+    return {"repoId": "zethus-models/Fibo2", "sourceFolderList": ["fibo2"],
             "fileList": [["Aileron-Regular.otf", "DejaVuSans.ttf", "LICENSE-Aileron.txt", "LICENSE-DejaVu.txt"]]}
 
 

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the mmgp author - Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 Zethus - Zethus Community License 2.0 (see LICENSE.txt)
 // Weight-only INT8: preserve activation precision and accumulate in FP32.
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>

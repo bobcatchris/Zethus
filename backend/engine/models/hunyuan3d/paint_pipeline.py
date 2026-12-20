@@ -2,14 +2,14 @@
 # utils/multiview_utils.py, hunyuanpaintpbr/pipeline.py, hunyuanpaintpbr/unet/modules.py (position voxel indices),
 # DifferentiableRenderer/{MeshRender.py, camera_utils.py}} (Copyright (C) 2025 Tencent; Tencent Hunyuan 3D 2.1 Community License, see
 # models/hunyuan3d/LICENSE and Notice.txt).
-# Modified by the mmgp author for Zethus: rasterization by shared.mesh3d (pure PyTorch) instead of the custom_rasterizer CUDA extension, with
+# Modified by Zethus for Zethus: rasterization by shared.mesh3d (pure PyTorch) instead of the custom_rasterizer CUDA extension, with
 # the clip coordinates scaled to reproduce its pixel convention; vertex and texture inpainting by shared.mesh3d (vectorized version of
 # the mesh_inpaint_processor C++ extension, OpenCV Navier-Stokes); decimation and UV unwrapping by shared.mesh3d (fast-simplification and
 # xatlas instead of pymeshlab and trimesh); the albedo and metallic-roughness views baked in one pass per view, blended view by view;
 # the multiview UNet run with sequential guidance branches; a GLB with a PBR metallic-roughness material written directly (no Blender);
 # xatlas run in a child process while the views are generated (it holds the GIL), the texture channels inpainted in parallel threads,
 # OpenCV inpainting limited to the charts and a band around them (push-pull fill of the atlas background on the GPU).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 from concurrent.futures import ThreadPoolExecutor
 

@@ -1,4 +1,4 @@
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.media_control import inference_checkpoint
 # Copyright 2025 The MiniMax Team and The HuggingFace Team. All rights reserved.
 #

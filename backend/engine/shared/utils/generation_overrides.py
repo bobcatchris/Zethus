@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The `overrides` setting: configuration choices replaced for one generation, written as `name=value` pairs
 separated by commas, for example "attention_mode='sage2', memory_profile=4". Only non-default choices are written."""
 

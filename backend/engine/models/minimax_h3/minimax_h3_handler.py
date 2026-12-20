@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Zethus family handler for MiniMax H3."""
 
 import os
@@ -30,7 +30,7 @@ from .prompt_enhancer import (FL2VA_DEEPY_PROMPT_INFOS, FL2VA_IMAGE_SYSTEM_PROMP
 from .prompt_enhancer_adapter import ADAPTER_ID as H3_ENHANCER_ADAPTER_ID, enabled as h3_enhancer_enabled, get_adapter as get_h3_enhancer_adapter
 
 
-REPO_ID = "the mmgp author/MiniMax-H3"
+REPO_ID = "zethus-models/MiniMax-H3"
 TEXT_ENCODER_BF16 = "Qwen3-VL-32B-Instruct-layer50_bf16.safetensors"
 TEXT_ENCODER_INT8 = "Qwen3-VL-32B-Instruct-layer50_quanto_bf16_int8.safetensors"
 TEXT_ENCODER_GGUF_Q2 = "qwen3vl-32B-MiniMax-H3-Q2_K.gguf"

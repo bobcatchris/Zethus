@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 
 from .prompts import (ASSET_NAME_INSTRUCTIONS, DEEPY_PROMPT_INFOS, PROMPT_INFOS, SHAPE_DEEPY_INFOS, SHAPE_INFOS, TEXTURE_DEEPY_INFOS,
@@ -6,7 +6,7 @@ from .prompts import (ASSET_NAME_INSTRUCTIONS, DEEPY_PROMPT_INFOS, PROMPT_INFOS,
 
 SHAPE_ARCH = "hunyuan3d_21_shape"
 TEXTURE_ARCH = "hunyuan3d_21"
-REPO = "the mmgp author/3D"
+REPO = "zethus-models/3D"
 PROJECT = "hunyuan3d"
 SHAPE_FILES = ["hunyuan3d_21_shape_vae_fp16.safetensors", "dinov2_large_fp16.safetensors"]
 PAINT_FILES = ["hunyuan3d_21_paint_vae_fp16.safetensors", "dinov2_giant_fp16.safetensors", "realesrgan_x4plus_fp16.safetensors"]

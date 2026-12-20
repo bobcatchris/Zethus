@@ -4,7 +4,7 @@
         "architecture": "stable_audio3_small",
         "description": "Lightweight sound-effects model for impacts, whooshes, ambience, transitions, foley, UI sounds, and short designed audio up to 120 seconds. Better for concrete sonic events than musical composition.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/stable_audio3_small_sfx_bf16.safetensors"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/stable_audio3_small_sfx_bf16.safetensors"
         ],
         "stable_audio3_model_id": "small-sfx"
     },

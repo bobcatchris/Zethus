@@ -18,22 +18,22 @@ Profile 4 on a 24 GB card.
 
 | File | Size | URL |
 | --- | --- | --- |
-| `Krea2Turbo_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors> |
-| `Krea2Raw_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors> |
-| `Krea2Turbo_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Turbo_bf16.safetensors> |
-| `Krea2Raw_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Raw_bf16.safetensors> |
+| `Krea2Turbo_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/zethus-models/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors> |
+| `Krea2Raw_quanto_bf16_int8.safetensors` | 12.56 GB | <https://huggingface.co/zethus-models/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors> |
+| `Krea2Turbo_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/zethus-models/krea-2/resolve/main/Krea2Turbo_bf16.safetensors> |
+| `Krea2Raw_bf16.safetensors` (not used) | 23.88 GB | <https://huggingface.co/zethus-models/krea-2/resolve/main/Krea2Raw_bf16.safetensors> |
 
 Download them into this folder under exactly those names:
 
 ```powershell
 curl.exe -L -o ckpts\krea\Krea2Turbo_quanto_bf16_int8.safetensors `
-  https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors
+  https://huggingface.co/zethus-models/krea-2/resolve/main/Krea2Turbo_quanto_bf16_int8.safetensors
 curl.exe -L -o ckpts\krea\Krea2Raw_quanto_bf16_int8.safetensors `
-  https://huggingface.co/the mmgp author/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors
+  https://huggingface.co/zethus-models/krea-2/resolve/main/Krea2Raw_quanto_bf16_int8.safetensors
 ```
 
 The licence and the terms of use are the ones the publisher states on the model page
-(<https://huggingface.co/the mmgp author/krea-2>). Nothing is redistributed here.
+(<https://huggingface.co/zethus-models/krea-2>). Nothing is redistributed here.
 
 ## Why a file that is not here is not in the model list
 

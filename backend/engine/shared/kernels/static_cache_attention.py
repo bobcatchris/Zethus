@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Decoding attention over a fixed-capacity BF16/FP16 cache (the MTP draft cache) whose length is read on the GPU, for CUDA graphs on
 GPUs without FlashAttention (Turing): each query row attends the keys up to its own position only, so the slots past the written ones
 are never read and no copy of the cache is made. The 16-bit values are decoded from their bits and every product, sum and exponential

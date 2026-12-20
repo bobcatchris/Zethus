@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Pinned host memory of MMGP, in one place.
 
 Every pinned byte is normal RAM locked in place (cudaHostRegister):

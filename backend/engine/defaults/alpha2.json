@@ -6,12 +6,12 @@
 		"description": "Wan-Alpha v2.0 generates transparent videos with fine alpha detail (hair, glow, smoke). A checkerboard video previews the result. Choose RGBA PNG frames in a ZIP (default) or a ProRes 4444 MOV companion in Configuration / Outputs / RGBA Video Output.",
 		"URLs": "t2v",
 		"preload_URLs": [
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan_alpha_2.1_vae_rgb_channel_v2.safetensors", 
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan_alpha_2.1_vae_alpha_channel_v2.safetensors",
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/gauss_mask"
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/wan_alpha_2.1_vae_rgb_channel_v2.safetensors", 
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/wan_alpha_2.1_vae_alpha_channel_v2.safetensors",
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/gauss_mask"
 		],
 		"loras": [
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/wan_alpha_2.1_dora_v2.safetensors"
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/wan_alpha_2.1_dora_v2.safetensors"
 			],		
 		"loras_multipliers": [ 1 ]
 	},

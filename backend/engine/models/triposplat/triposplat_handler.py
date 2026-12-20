@@ -1,9 +1,9 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from .prompts import ASSET_NAME_INSTRUCTIONS, TRIPOSPLAT_DEEPY_INFOS, TRIPOSPLAT_DEEPY_PROMPT_INFOS, TRIPOSPLAT_INFOS, TRIPOSPLAT_PROMPT_INFOS
 from .settings import CUSTOM_SETTINGS
 
 ARCHITECTURE = "triposplat"
-REPO = "the mmgp author/3D"
+REPO = "zethus-models/3D"
 
 
 class family_handler:
@@ -64,7 +64,7 @@ class family_handler:
         return [
             {"repoId": REPO, "sourceFolderList": ["triposplat", "dinov3_vith16plus"],
              "fileList": [["triposplat_vae_decoder_fp16.safetensors"], ["dinov3_vith16plus_lvd1689m_bf16.safetensors", "LICENSE_DINOv3.md"]]},
-            {"repoId": "the mmgp author/Flux2", "sourceFolderList": [""], "fileList": [["flux2_vae.safetensors"]]},
+            {"repoId": "zethus-models/Flux2", "sourceFolderList": [""], "fileList": [["flux2_vae.safetensors"]]},
         ]
 
     @staticmethod

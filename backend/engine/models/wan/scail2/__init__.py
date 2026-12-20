@@ -1,4 +1,4 @@
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from shared.utils.phase_progress import check_abort, control_video_encoding
 # Copyright 2024-2026 The Alibaba Wan Team Authors. All rights reserved.
 # SCAIL-2 helpers for Zethus.

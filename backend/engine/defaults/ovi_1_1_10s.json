@@ -6,12 +6,12 @@
 		"frames_minimum": 241,
 		"frames_steps": 240,		
         "URLs": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_video_10B_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_video_10B_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_video_10B_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_video_10B_quanto_bf16_int8.safetensors"
         ],
         "URLs2": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_audio_10B_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_audio_10B_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_audio_10B_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan2.2_ovi1_1_10s_audio_10B_quanto_bf16_int8.safetensors"
         ]
     },
 	"num_inference_steps": 30,

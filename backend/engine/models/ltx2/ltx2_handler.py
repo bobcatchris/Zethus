@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import os
 import shutil
 import sys
@@ -14,7 +14,7 @@ from .infos import LTX2_25_DEEPY_INFOS, LTX2_25_INFOS, LTX2_25_MSR_INFOS, LTX2_I
 from .lora_utils import control_video_phase2_message
 from .ltx2_runtime import LTX2_OUTPAINTING_METHOD
 
-_GEMMA_FOLDER_URL = "https://huggingface.co/the mmgp author/LTX-2/resolve/main/gemma-3-12b-it-qat-q4_0-unquantized/"
+_GEMMA_FOLDER_URL = "https://huggingface.co/zethus-models/LTX-2/resolve/main/gemma-3-12b-it-qat-q4_0-unquantized/"
 _GEMMA_FOLDER = "gemma-3-12b-it-qat-q4_0-unquantized"
 _GEMMA_FILENAME = f"{_GEMMA_FOLDER}.safetensors"
 _GEMMA_QUANTO_FILENAME = f"{_GEMMA_FOLDER}_quanto_bf16_int8.safetensors"
@@ -74,7 +74,7 @@ _PROMPT_RELAY_CUSTOM_SETTING = {
 }
 _ARCH_SPECS = {
     "ltx2_19B": {
-        "repo_id": "the mmgp author/LTX-2",
+        "repo_id": "zethus-models/LTX-2",
         "config_file": "ltx2_19b_config.json",
         "spatial_upscaler": "ltx-2-spatial-upscaler-x2-1.0.safetensors",
         "temporal_upscaler": "ltx-2-temporal-upscaler-x2-1.0.safetensors",
@@ -94,7 +94,7 @@ _ARCH_SPECS = {
         "lora_dir": "ltx2",
     },
     "ltx2_22B": {
-        "repo_id": "the mmgp author/LTX-2",
+        "repo_id": "zethus-models/LTX-2",
         "config_file": "ltx2_22b_config.json",
         "spatial_upscaler": "ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
         "temporal_upscaler": "ltx-2.3-temporal-upscaler-x2-1.0.safetensors",
@@ -122,7 +122,7 @@ _ARCH_SPECS = {
         "lora_dir": "ltx2",
     },
     "ltx2_25_22B": {
-        "repo_id": "the mmgp author/LTX-2",
+        "repo_id": "zethus-models/LTX-2",
         "config_file": "ltx2_25_22b_config.json",
         "spatial_upscaler": "ltx-2.5-spatial-upscaler-x2-1.0_bf16.safetensors",
         "temporal_upscaler": "ltx-2.5-temporal-upscaler-x2-1.0_bf16.safetensors",
@@ -544,8 +544,8 @@ class family_handler:
             "infos": model_def.get("infos", LTX2_25_MSR_INFOS if ltx25 and msr else LTX2_25_INFOS if ltx25 else LTX2_MSR_V2_INFOS if msr_v2 else LTX2_MSR_INFOS if msr else LTX2_INFOS),
             "text_encoder_folder": gemma_folder,
             "text_encoder_URLs": [
-                build_hf_url("the mmgp author/LTX-2", gemma_folder, gemma_files[0]),
-                build_hf_url("the mmgp author/LTX-2", gemma_folder, gemma_files[1]),
+                build_hf_url("zethus-models/LTX-2", gemma_folder, gemma_files[0]),
+                build_hf_url("zethus-models/LTX-2", gemma_folder, gemma_files[1]),
             ],
             "dtype": "bf16",
             "fps": 24,
@@ -895,7 +895,7 @@ class family_handler:
                 "fileList": [file_list],
             },
             {
-                "repoId": "the mmgp author/LTX-2",
+                "repoId": "zethus-models/LTX-2",
                 "sourceFolderList": [_GEMMA4_FOLDER if _is_ltx25(base_model_type) else _GEMMA_FOLDER],
                 "fileList": [_GEMMA4_TOKENIZER_FILES if _is_ltx25(base_model_type) else _GEMMA_TOKENIZER_FILES],
             },

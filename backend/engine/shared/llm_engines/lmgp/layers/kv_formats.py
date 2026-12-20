@@ -1,4 +1,4 @@
-# Part of Zethus - Zethus Community License 2.0 (see LICENSE.txt), Copyright (c) 2026 the mmgp author
+# Part of Zethus - Zethus Community License 2.0 (see LICENSE.txt), Copyright (c) 2026 Zethus
 """Storage formats of the paged KV cache and the layout of a mixed-precision cache.
 
 Keys and values are quantized per token, head and group of 32 head dimensions. The body of the cache holds every token in the

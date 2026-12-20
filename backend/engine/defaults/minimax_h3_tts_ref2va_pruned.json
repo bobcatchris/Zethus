@@ -4,8 +4,8 @@
         "architecture": "minimax_h3_tts_ref2va_pruned",
         "description": "Experimental 32 kHz stereo dialogue generation with one segment per speaker turn, one or two cloned voices, and Whisper boundary cleanup. Reuses the pruned H3 Ref2VA checkpoint, jointly denoises a hidden 32x32 video, and saves only audio.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors"
+            "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_bf16.safetensors",
+            "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/MiniMax-H3-Ref2VA-pruned_rank8_int8_convrot.safetensors"
         ],
         "group": "tts"
     },

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* Shared presentation for gallery media and the existing Python property formatter. */
 (() => {
   const documentHtml = html => '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{margin:0;color:#24485d;font:13px/1.5 system-ui}table{width:100%;table-layout:fixed}td{overflow-wrap:anywhere}td:first-child{width:28%;white-space:normal!important}#video_info td{font-size:12px}#video_info .selected-media-prompt{display:block;max-height:20lh;overflow-y:auto;overflow-wrap:anywhere}b{font-weight:500}.copy-swap__full{display:none}.copy-swap:focus .copy-swap__trunc{display:none}.copy-swap:focus .copy-swap__full{display:inline}</style>' + html;

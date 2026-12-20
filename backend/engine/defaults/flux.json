@@ -4,8 +4,8 @@
         "architecture": "flux",
         "description": "FLUX.1 Dev is a 12 billion parameter rectified flow transformer capable of generating images from text descriptions.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Flux/resolve/main/flux1-dev_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Flux/resolve/main/flux1-dev_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Flux/resolve/main/flux1-dev_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Flux/resolve/main/flux1-dev_quanto_bf16_int8.safetensors"
         ],
         "image_outputs": true
     },

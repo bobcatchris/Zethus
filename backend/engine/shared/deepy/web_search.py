@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deepy's web toolbox (zethus_web_search): text, news, image and video search through the ddgs metasearch library (MIT), the readable text of
 public web pages, screenshots of pages (web_screenshot: a browser driven by Playwright), downloads into the session's web folder, and a cookie
 jar persisted with the session (sent back to matching sites, importable from a browser export)."""

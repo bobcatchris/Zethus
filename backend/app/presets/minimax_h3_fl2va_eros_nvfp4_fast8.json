@@ -21,8 +21,8 @@
         "veda": true,
         "modules": [
             [
-                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_t2va_veda_predictor_bf16.safetensors|minimax_h3",
-                "https://huggingface.co/the mmgp author/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors|minimax_h3"
+                "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_t2va_veda_predictor_bf16.safetensors|minimax_h3",
+                "https://huggingface.co/zethus-models/MiniMax-H3/resolve/main/minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors|minimax_h3"
             ]
         ]
     },

@@ -1,9 +1,9 @@
 # WorldMirror 2.0 reconstruction pipeline (images and/or a video to Gaussian splats or a point cloud, with cameras), inference port of
 # Tencent HY-World 2.0 (hyworld2/worldrecon/pipeline.py and hyworldmirror/utils/inference_utils.py). Copyright (C) 2026 Tencent, licensed
-# under the Tencent HY-WORLD 2.0 Community License Agreement (LICENSE in this folder). Modified by the mmgp author for Zethus (2026-10-08):
+# under the Tencent HY-WORLD 2.0 Community License Agreement (LICENSE in this folder). Modified by Zethus for Zethus (2026-10-08):
 # single GPU without FSDP, inputs from Zethus (view images and a reference video), heads run by chunks of views with only their small
 # outputs kept, filtering and voxel merging on the GPU, outputs in glTF axes for the 3D gallery (INRIA splat PLY, point PLY and cameras).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import json
 import math
 import os

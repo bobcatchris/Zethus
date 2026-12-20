@@ -1,6 +1,6 @@
 # Image preprocessing of Florence-2 (https://huggingface.co/microsoft/Florence-2-large), Copyright (c) Microsoft Corporation,
 # MIT License (see docs/third_party_licenses/MIT.txt), reimplemented for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from __future__ import annotations
 
 import json

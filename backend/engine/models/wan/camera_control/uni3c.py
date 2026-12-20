@@ -2,7 +2,7 @@
 # (src/models/pcd_controller.py, src/models/controlnet.py, src/camera.py, src/pointcloud.py), Copyright Alibaba DAMO Academy,
 # Apache License 2.0. The start image is lifted with Depth Anything 3 Metric and rendered with Vista4D's point z-buffer renderer
 # instead of Depth Pro and PyTorch3D; human-motion (SMPL) conditioning is not ported.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import numpy as np
 import torch
 import torch.nn as nn

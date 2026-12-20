@@ -1,6 +1,6 @@
 {
     "activated_loras": [
-		"https://huggingface.co/the mmgp author/Qwen_image/resolve/main/loras_accelerators/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"	
+		"https://huggingface.co/zethus-models/Qwen_image/resolve/main/loras_accelerators/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"	
 	],
 	"image_mode": 1,
 	"loras_multipliers": "1",

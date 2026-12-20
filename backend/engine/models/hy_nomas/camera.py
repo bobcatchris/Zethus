@@ -1,7 +1,7 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/models/camera/geometry: generate_trajectories.py,
 # keyboard_mouse_to_extrinsics.py, normalization.py, rotation_scale.py; hymm/pipeline/bidirectional.py and hymm/utils/camera_utils.py),
 # Copyright (C) 2026 Tencent, Apache License 2.0. Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Camera control of Hy-Nomas worlds: each segment may carry a "camera" (a named trajectory or held keyboard keys) that is turned into
 camera-to-world poses (OpenCV axes: +X right, +Y down, +Z forward) on the canonical camera timeline of the clip ((L - 1) * 4 + 1 poses for
 L latent frames), normalized per segment as in training (anchored on the segment's first pose, relative to the previous pose,

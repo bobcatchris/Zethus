@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Shared adapter format helpers for LoRA and linear LoKr checkpoints.
 
 ``convert_lora_keys`` changes names only by default. Linear model loaders can

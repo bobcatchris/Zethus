@@ -1,4 +1,4 @@
-// Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 // MMGP RAM allocator and RAM debug hooks (ram.py, ram_debug.py), installed as PyTorch's CPU allocator.
 // - Allocator: CPU tensors of min_size and more get their own pages in large reserved address ranges, committed at their size (rounded to
 //   64 KiB, or 2 MiB for huge pages on Linux) instead of an arena block. Freed blocks are kept for reuse (a loop that allocates the same sizes

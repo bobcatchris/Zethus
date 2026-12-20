@@ -4,8 +4,8 @@
         "architecture": "triposplat",
         "description": "VAST / Tripo TripoSplat: one picture of an object to a 3D Gaussian splat (PLY, up to 262K Gaussians).",
         "URLs": [
-            "https://huggingface.co/the mmgp author/3D/resolve/main/triposplat_fp16.safetensors",
-            "https://huggingface.co/the mmgp author/3D/resolve/main/triposplat_int8_convrot.safetensors"
+            "https://huggingface.co/zethus-models/3D/resolve/main/triposplat_fp16.safetensors",
+            "https://huggingface.co/zethus-models/3D/resolve/main/triposplat_int8_convrot.safetensors"
         ]
     },
     "prompt": "Toy pirate ship",

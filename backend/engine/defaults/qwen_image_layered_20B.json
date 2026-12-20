@@ -4,8 +4,8 @@
         "architecture": "qwen_image_layered_20B",
         "description": "Qwen Image Layered decomposes an input image into multiple RGBA layers for inherently editable outputs.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Qwen_image/resolve/main/qwen_image_layered_20B_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Qwen_image/resolve/main/qwen_image_layered_20B_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Qwen_image/resolve/main/qwen_image_layered_20B_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Qwen_image/resolve/main/qwen_image_layered_20B_quanto_bf16_int8.safetensors"
         ],
         "image_outputs": true
     },

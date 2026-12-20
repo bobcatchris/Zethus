@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Scoped MIOpen bypass for VAE encode/decode (opt-in with WGP_VAE_NOMIOPEN=1).
 
 The VAE phases are convolution-dominated; on Windows ROCm, MIOpen may pick slow solvers for the causal

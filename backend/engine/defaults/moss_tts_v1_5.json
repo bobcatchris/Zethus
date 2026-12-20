@@ -4,8 +4,8 @@
         "architecture": "moss_tts_v1_5",
         "description": "Multilingual speech and optional reference voice cloning, with explicit pauses and pronunciation control. Native 24 kHz mono audio.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/MOSS_TTS_v1_5_8B_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/MOSS_TTS_v1_5_8B_int8_convrot.safetensors"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/MOSS_TTS_v1_5_8B_bf16.safetensors",
+            "https://huggingface.co/zethus-models/TTS/resolve/main/MOSS_TTS_v1_5_8B_int8_convrot.safetensors"
         ]
     },
     "prompt": "Hello! The morning light is coming through the window, and it is a wonderful time to begin something new.",

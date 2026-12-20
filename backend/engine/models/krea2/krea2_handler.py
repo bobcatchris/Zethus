@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import gradio as gr
 import torch
@@ -7,8 +7,8 @@ from shared.utils.hf import build_hf_url
 from models.qwen.vae_variants import query_vae_files, vae_configs
 
 
-_PROJECT_REPO = "the mmgp author/krea-2"
-_ENCODER_REPO = "the mmgp author/Fibo2"  # the Qwen3-VL-4B encoder is shared with Fibo 2 and Flux 3: one file holds the language model and the vision tower
+_PROJECT_REPO = "zethus-models/krea-2"
+_ENCODER_REPO = "zethus-models/Fibo2"  # the Qwen3-VL-4B encoder is shared with Fibo 2 and Flux 3: one file holds the language model and the vision tower
 _TEXT_ENCODER_FOLDER = "Qwen3-VL-4B-Instruct"
 _TEXT_ENCODER_BF16_FILENAME = "Qwen3-VL-4B-Instruct_bf16.safetensors"
 _TEXT_ENCODER_INT8_FILENAME = "Qwen3-VL-4B-Instruct_int8_convrot.safetensors"

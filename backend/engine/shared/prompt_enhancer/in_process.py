@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The prompt enhancer called from inside a running Zethus process (a generation or an exploration task, a plugin job): the caller already
 owns the GPU, so no GPU lock is asked for (asking would wait for the caller itself). Zethus registers its runner at startup; enhance()
 runs the configured enhancer (local or remote engine) on texts with the caller's instructions. A local engine is loaded for the call and

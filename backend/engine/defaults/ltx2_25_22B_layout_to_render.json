@@ -5,7 +5,7 @@
         "description": "Turn a viewport animation or playblast into a finished shot using an appearance reference. Supports two-phase generation with optional tiled phase 2.",
         "URLs": "ltx2_25_22B_distilled",
         "loras": [
-            "https://huggingface.co/the mmgp author/LTX-2/resolve/main/loras/ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors"
+            "https://huggingface.co/zethus-models/LTX-2/resolve/main/loras/ltx-2.5-22b-ic-lora-layout-to-render-1.0.safetensors"
         ],
         "loras_multipliers": [
             "1;1"

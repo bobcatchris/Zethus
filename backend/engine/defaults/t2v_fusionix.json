@@ -5,9 +5,9 @@
 		"architecture" : "t2v",
 		"description": "A powerful merged text-to-video model based on the original WAN 2.1 T2V model, enhanced using multiple open-source components and LoRAs to boost motion realism, temporal consistency, and expressive detail.",
 		"URLs": [
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/Wan14BT2VFusioniX_fp16.safetensors",
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/Wan14BT2VFusioniX_quanto_fp16_int8.safetensors",
-			"https://huggingface.co/the mmgp author/Wan2.1/resolve/main/Wan14BT2VFusioniX_quanto_bf16_int8.safetensors"
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/Wan14BT2VFusioniX_fp16.safetensors",
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/Wan14BT2VFusioniX_quanto_fp16_int8.safetensors",
+			"https://huggingface.co/zethus-models/Wan2.1/resolve/main/Wan14BT2VFusioniX_quanto_bf16_int8.safetensors"
 		],
 		"auto_quantize": true
 	},

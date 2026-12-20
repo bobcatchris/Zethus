@@ -14,7 +14,7 @@ from pathlib import Path
 from huggingface_hub import CommitOperationDelete, HfApi
 
 
-REPO = "the mmgp author/MingImage"
+REPO = "zethus-models/MingImage"
 NEW_FILES = tuple(
     f"{folder}/{name}_{variant}.safetensors"
     for variant in ("bf16", "int8_convrot")

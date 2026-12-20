@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Output galleries: one GallerySource per gallery tab.
 
 A new kind of output (for instance text) gets its own gallery by adding a GallerySource here. Generation state keys, the gallery

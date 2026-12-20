@@ -4,7 +4,7 @@
         "architecture": "z_image",
         "description": "Nunchaku SVDQ INT4 weights for Z-Image Turbo. For full speed, the nunchaku kernels must be installed.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Z-Image/resolve/main/svdq-int4_r256-z-image-turbo.safetensors"
+            "https://huggingface.co/zethus-models/Z-Image/resolve/main/svdq-int4_r256-z-image-turbo.safetensors"
         ]
     },
     "resolution": "1024x1024",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Test the full generation path for Zethus on MPS."""
 import os
 import sys

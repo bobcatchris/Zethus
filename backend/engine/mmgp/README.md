@@ -1,6 +1,6 @@
 
 <p align="center">
-  <H2>Memory Management 4.2.0 for the GPU Poor by the mmgp author</H2>	
+  <H2>Memory Management 4.2.0 for the GPU Poor by Zethus</H2>	
 </p>
 
 
@@ -49,26 +49,26 @@ with cuda_graphs.scope():
 
 ## Sample applications that use mmgp
 It is recommended to have a look at these applications to see how mmgp was implemented in each of them:
-- Zethus: https://github.com/mmgp-author/Zethus (https://zethus.ai):\
+- Zethus: https://github.com/zethus/Zethus (https://zethus.ai):\
 A one-stop app for the best open source generative models: video (Wan 2.1/2.2, MiniMax H3, LTX-2, Hunyuan Video 1/1.5, LongCat, Kandinsky...), image (Flux 1/2, Qwen Image, Z-Image, Krea, HiDream...), audio and speech (Ace Step, Qwen3 TTS, Index TTS, Chatterbox, Stable Audio...). It offers a web interface, a generation queue, LoRAs, many quantized formats (int8, fp8, GGUF, NV FP4, Nunchaku) and Deepy, a low VRAM offline agent that orchestrates generation tasks. Zethus uses every feature of mmgp: some of its video models run with 6 GB of VRAM, also on older NVIDIA GPUs.
 
 Earlier standalone applications:
-- Hunyuan3D-2GP: https://github.com/mmgp-author/Hunyuan3D-2GP :\
+- Hunyuan3D-2GP: https://github.com/zethus/Hunyuan3D-2GP :\
 A great image to 3D and text to 3D tool by the Tencent team. Thanks to mmgp it can run with less than 6 GB of VRAM
 
-- HuanyuanVideoGP: https://github.com/mmgp-author/HunyuanVideoGP :\
+- HuanyuanVideoGP: https://github.com/zethus/HunyuanVideoGP :\
 One of the best open source Text to Video generator
 
-- FluxFillGP: https://github.com/mmgp-author/FluxFillGP :\
+- FluxFillGP: https://github.com/zethus/FluxFillGP :\
 One of the best inpainting / outpainting tools based on Flux that can run with less than 12 GB of VRAM.
 
-- Cosmos1GP: https://github.com/mmgp-author/Cosmos1GP :\
+- Cosmos1GP: https://github.com/zethus/Cosmos1GP :\
 This application include two models: a text to world generator and a image / video to world (probably the best open source image to video generator).
 
-- OminiControlGP: https://github.com/mmgp-author/OminiControlGP :\
+- OminiControlGP: https://github.com/zethus/OminiControlGP :\
 A Flux derived application very powerful that can be used to transfer an object of your choice in a prompted scene. With mmgp you can run it with only 6 GB of VRAM.
 
-- YuE GP: https://github.com/mmgp-author/YuEGP :\
+- YuE GP: https://github.com/zethus/YuEGP :\
 A great song generator (instruments + singer's voice) based on prompted Lyrics and a genre description. Thanks to mmgp you can run it with less than 10 GB of VRAM without waiting forever.
 
 ## Installation
@@ -290,7 +290,7 @@ Sometimes just providing the pipe won't be sufficient as you will need to change
 - For instance you may need to disable an existing CPU offload logic that already exists (such as manual calls to move tensors between cuda and the cpu)
 - mmgp tries to fake the device as being "cuda" but sometimes some code won't be fooled and it will create tensors in the cpu device and this may cause some issues.
 
-mmgp is part of Zethus and is licensed under the Zethus Community License 2.0 (see LICENSE.txt at the root of the Zethus repository). You may contact me on twitter @mmgp-author
+mmgp is part of Zethus and is licensed under the Zethus Community License 2.0 (see LICENSE.txt at the root of the Zethus repository). You may contact me on twitter @zethus
 
 Thanks to
 ---------

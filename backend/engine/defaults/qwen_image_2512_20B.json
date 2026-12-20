@@ -4,8 +4,8 @@
         "architecture": "qwen_image_20B",
         "description": "Qwen Image 2512 is a 20B image generator that excels at high quality visuals and long text rendering. This December release offers Enhanced Human Realism, Finer Natural Details & Improved Text Rendering.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Qwen_image/resolve/main/qwen_image_2512_20B_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Qwen_image/resolve/main/qwen_image_2512_20B_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Qwen_image/resolve/main/qwen_image_2512_20B_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Qwen_image/resolve/main/qwen_image_2512_20B_quanto_bf16_int8.safetensors"
         ],
         "image_outputs": true
     },

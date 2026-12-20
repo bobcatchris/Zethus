@@ -1,4 +1,4 @@
-# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import merge_help
 from .infos import z_image_help
 import torch
@@ -25,8 +25,8 @@ class family_handler:
         }
         text_encoder_folder = "Qwen3"
         extra_model_def["text_encoder_URLs"] = [
-            build_hf_url("the mmgp author/Z-Image", text_encoder_folder, "qwen3_bf16.safetensors"),
-            build_hf_url("the mmgp author/Z-Image", text_encoder_folder, "qwen3_quanto_bf16_int8.safetensors"),
+            build_hf_url("zethus-models/Z-Image", text_encoder_folder, "qwen3_bf16.safetensors"),
+            build_hf_url("zethus-models/Z-Image", text_encoder_folder, "qwen3_quanto_bf16_int8.safetensors"),
         ]
         extra_model_def["text_encoder_folder"] = text_encoder_folder
 
@@ -105,7 +105,7 @@ class family_handler:
     def query_model_files(computeList, base_model_type, model_def=None):
         download_def = [
             {
-                "repoId": "the mmgp author/Z-Image",
+                "repoId": "zethus-models/Z-Image",
                 "sourceFolderList": ["Qwen3", ""],
                 "fileList": [                    
                     ["tokenizer.json", "tokenizer_config.json", "vocab.json", "config.json", "merges.txt"],

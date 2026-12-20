@@ -5,8 +5,8 @@
         "description": "ACE-Step 1.5 Turbo (8 steps) with 1.7B LM, a diffusion-based music generation model with improved conditioning and timbre control. The LM 1.7B triggers a Medium Think Mode that will increase the Audio Output Quality and Lyrics Matching.",
         "URLs": "ace_step_v1_5",
         "text_encoder_URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/acestep-5Hz-lm-1.7B/acestep-5Hz-lm-1.7B_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/acestep-5Hz-lm-1.7B/acestep-5Hz-lm-1.7B_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/acestep-5Hz-lm-1.7B/acestep-5Hz-lm-1.7B_bf16.safetensors",
+            "https://huggingface.co/zethus-models/TTS/resolve/main/acestep-5Hz-lm-1.7B/acestep-5Hz-lm-1.7B_quanto_bf16_int8.safetensors"
         ],
         "ace_step15_transformer_variant": "turbo",
         "text_encoder_folder": "acestep-5Hz-lm-1.7B"

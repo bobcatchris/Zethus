@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Weight-only FP8 matmul (W8A16) for Quanto qfloat8 and scaled FP8 weights: each tile of FP8 weights is decoded in registers,
 multiplied by its scale and rounded to the compute dtype exactly as the dequantization does, then multiplied with the 16-bit
 activations on the tensor cores (fp32 accumulation). The weight matrix is never materialized: same values as dequantization + matmul

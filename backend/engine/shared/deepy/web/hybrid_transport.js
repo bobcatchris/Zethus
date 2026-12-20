@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 (() => {
   const WAC = window.__zethusAssistantChatNS;
   // Gradio's hidden textbox can still contain an earlier session snapshot.

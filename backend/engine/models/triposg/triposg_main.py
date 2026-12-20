@@ -2,10 +2,10 @@
 # triposg/pipelines/pipeline_triposg.py, triposg/schedulers/scheduling_rectified_flow.py, scripts/inference_triposg.py and
 # scripts/image_process.py (Copyright (c) 2025 VAST-AI-Research and contributors, MIT) and wgsxm/PartCrafter
 # src/pipelines/pipeline_partcrafter.py and scripts/inference_partcrafter.py (Copyright (c) 2025 Yuchen Lin, MIT).
-# Modified by the mmgp author for Zethus: model loading through MMGP, Zethus generation contract (GLB bytes and previews), explicit devices,
+# Modified by Zethus for Zethus: model loading through MMGP, Zethus generation contract (GLB bytes and previews), explicit devices,
 # sequential guidance branches, the conditioning cached on the CPU, the shared mesh toolkit for surfaces, decimation, previews and GLB
 # export, and Zethus's rembg u2net in place of BriaRMBG-1.4 (non-commercial) for photos without a usable alpha channel.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import hashlib
 import json
 import os

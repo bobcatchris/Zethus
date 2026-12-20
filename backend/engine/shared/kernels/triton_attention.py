@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """A from-scratch Triton flash attention (online softmax, 16-bit tensor cores) for AMD RDNA3.
 
 Why this exists

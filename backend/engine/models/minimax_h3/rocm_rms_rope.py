@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused Q/K RMSNorm + split-half RoPE in place, for AMD (gfx11) Triton.
 
 Written for the H3 attention path on ROCm: `shared.sol_attn.qk_rms_norm_rope_` does the same on NVIDIA but rounds through PTX inline assembly,

@@ -1,5 +1,5 @@
 /* Runtime DLL resolution for Zethus's prebuilt Triton HIP helper.
- * Copyright (c) 2026 the mmgp author. MIT license, see TRITON_LICENSE.txt.
+ * Copyright (c) 2026 Zethus. MIT license, see TRITON_LICENSE.txt.
  * Included by the build recipe; no user-specific path is compiled in.
  */
 static void *zethus_load_hip_library(void) {

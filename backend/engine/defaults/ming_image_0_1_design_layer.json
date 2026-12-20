@@ -4,8 +4,8 @@
         "architecture": "ming_image_0_1_design_layer",
         "description": "Separate one flattened design into transparent, individually usable image layers.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/MingImage/resolve/main/Ming-Image-0.1-Design-Layer_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/MingImage/resolve/main/Ming-Image-0.1-Design-Layer_int8_convrot.safetensors"
+            "https://huggingface.co/zethus-models/MingImage/resolve/main/Ming-Image-0.1-Design-Layer_bf16.safetensors",
+            "https://huggingface.co/zethus-models/MingImage/resolve/main/Ming-Image-0.1-Design-Layer_int8_convrot.safetensors"
         ]
     },
     "image_mode": 1,

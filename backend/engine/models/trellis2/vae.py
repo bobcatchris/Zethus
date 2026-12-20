@@ -4,7 +4,7 @@
 # and the output layer compute in FP32 (upstream keeps them FP32 and loads the FP16 checkpoint into them). The sparse decoders work by
 # chunks of voxels: each block writes a new tensor row chunk by row chunk, and the channel-to-space upsampling keeps only the flagged
 # children of each convolution chunk instead of materializing the 8x wider convolution output.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn as nn
 import torch.nn.functional as F

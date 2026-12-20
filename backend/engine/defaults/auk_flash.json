@@ -5,8 +5,8 @@
     "auk_flash": true,
     "description": "Four-step AuK speech generation and editing with fixed sampling and CFG disabled. ",
     "URLs": [
-      "https://huggingface.co/the mmgp author/TTS/resolve/main/AuK_Flash_bf16.safetensors",
-      "https://huggingface.co/the mmgp author/TTS/resolve/main/AuK_Flash_int8_convrot.safetensors"
+      "https://huggingface.co/zethus-models/TTS/resolve/main/AuK_Flash_bf16.safetensors",
+      "https://huggingface.co/zethus-models/TTS/resolve/main/AuK_Flash_int8_convrot.safetensors"
     ]
   },
   "prompt": "Say \"Welcome back. It is wonderful to hear from you.\" in a warm, calm female voice.",

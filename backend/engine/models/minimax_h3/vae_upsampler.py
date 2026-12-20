@@ -20,7 +20,7 @@ X2_VAE_DESCRIPTION = (
 
 
 def query_x2_vae_files(filename=X2_VAE_FILE):
-    return {"repoId": "the mmgp author/MiniMax-H3", "sourceFolderList": ["minimax_h3"],
+    return {"repoId": "zethus-models/MiniMax-H3", "sourceFolderList": ["minimax_h3"],
             "fileList": [[filename.rsplit("/", 1)[-1]]]}
 
 

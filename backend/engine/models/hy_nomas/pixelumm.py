@@ -1,7 +1,7 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/models/vae/pixelumm_decoder: model.py, autoencoder.py,
 # streaming.py), Copyright (C) 2026 Tencent, Apache License 2.0, itself a port of nv-tlabs/PixelUMM (code Apache License 2.0). The released
 # PixelUMM weights and their derivatives are licensed under the NVIDIA One-Way Noncommercial License. Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """PixelUMM decoder of Hy-Nomas: DCAE-V latents (32 channels, 32x spatial, 4x temporal) to pixels in one denoising step of a 36-layer
 pixel-space transformer (Qwen3-8B shape, GQA 32 / 8 heads, T / H / W MRoPE) over RGB tubelets of 4 x 16 x 16, conditioned on the latents.
 A clip is decoded by windows of 10 latent frames overlapping by 5, cross-faded; attention inside a window is local in space (each tile

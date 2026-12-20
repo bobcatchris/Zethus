@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 
 from .texts import WAYPOINT_DEEPY_INFOS, WAYPOINT_DEEPY_PROMPT_INFOS, WAYPOINT_INFOS, WAYPOINT_PROMPT_INFOS
@@ -75,7 +75,7 @@ class family_handler:
 
     @staticmethod
     def query_model_files(computeList, base_model_type, model_def=None):
-        return [{"repoId": "the mmgp author/HunyuanVideo1.5", "sourceFolderList": ["preview_decoders"], "fileList": [["taehv1_5.safetensors"]]}]
+        return [{"repoId": "zethus-models/HunyuanVideo1.5", "sourceFolderList": ["preview_decoders"], "fileList": [["taehv1_5.safetensors"]]}]
 
     @staticmethod
     def load_model(model_filename, model_type, base_model_type, model_def, quantizeTransformer=False, text_encoder_quantization=None, dtype=torch.bfloat16,

@@ -1,10 +1,10 @@
 # DyMeshVAE of AnimateAnyMesh, from JarrentWu1031/AnimateAnyMesh networks/dymeshvae.py and utils/mesh_utils.py (Apache License 2.0,
-# see LICENSE in this folder; it builds on 3DShape2VecSet). Modified by the mmgp author for Zethus: inference only; the encoder keeps
+# see LICENSE in this folder; it builds on 3DShape2VecSet). Modified by Zethus for Zethus: inference only; the encoder keeps
 # only the point stream that produces the static-shape latent (the motion stream encodes an existing animation and is dropped from
 # the Zethus checkpoint); pytorch3d's farthest point sampling and the dense N x N adjacency mask of the neighbour
 # attention are replaced by pure PyTorch code (sequential farthest point sampling, attention over the mesh edges); attention
 # through pay_attention.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 import torch.nn.functional as F
 from torch import nn

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """AMD RDNA3 (ROCm, gfx11) fast paths for exactly two MiniMax H3 profiles: `minimax_h3_fl2va_eros_nvfp4` and `minimax_h3_fl2va_veda`.
 
 Nothing here changes what is computed; each path computes the same tensors with fewer launches, fewer redundant passes over the weights

@@ -1,9 +1,9 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 from shared.utils.hf import build_hf_url
 from .prompts import CLASSIC, STRUCTURED, EDITING
 
-REPO = 'the mmgp author/Moss'
+REPO = 'zethus-models/Moss'
 TEXT_FOLDER = 'Qwen3.5-9B'
 
 
@@ -95,7 +95,7 @@ class family_handler:
         files = [{'repoId': REPO, 'sourceFolderList': [TEXT_FOLDER, 'moss_image'],
                   'fileList': [['config.json', 'tokenizer.json', 'tokenizer_config.json', 'chat_template.jinja'], ['flux2_small_decoder_bf16.safetensors']]}]
         if model_def.get('moss_edit', False):
-            files.append({'repoId': 'the mmgp author/Flux2', 'sourceFolderList': [''], 'fileList': [['flux2_vae.safetensors']]})
+            files.append({'repoId': 'zethus-models/Flux2', 'sourceFolderList': [''], 'fileList': [['flux2_vae.safetensors']]})
         return files
 
     @staticmethod

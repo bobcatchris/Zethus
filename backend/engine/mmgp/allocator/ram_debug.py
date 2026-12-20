@@ -1,4 +1,4 @@
-# Copyright (c) 2024-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2024-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """RAM debug mode: where the RAM of the process goes, including the memory that no Python object holds any more (Windows and Linux).
 
     from mmgp.allocator import ram_debug

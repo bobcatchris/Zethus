@@ -5,8 +5,8 @@
         "architecture": "z_image",
         "description": "Z-Image is a powerful and highly efficient image generation model with 6B parameters. Z Image Turbe is a distilled version of Z-Image that matches or exceeds leading competitors with only 8 NFEs.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Z-Image/resolve/main/ZImageTurbo_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Z-Image/resolve/main/ZImageTurbo_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Z-Image/resolve/main/ZImageTurbo_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Z-Image/resolve/main/ZImageTurbo_quanto_bf16_int8.safetensors"
         ]
     },
     "resolution": "1024x1024",

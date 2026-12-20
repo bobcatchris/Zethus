@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 
 import torch
 
@@ -6,10 +6,10 @@ from shared.utils.hf import build_hf_url
 from .prompt_enhancer import IDEOGRAM4_PROMPT_ENHANCER, IDEOGRAM4_PROMPT_INFOS
 
 
-_PROJECT_REPO = "the mmgp author/Ideogram4"
+_PROJECT_REPO = "zethus-models/Ideogram4"
 _PROJECT_FOLDER = "ideogram4"
 _TEXT_ENCODER_FOLDER = "Qwen3-VL-8B-Instruct"
-_VAE_REPO = "the mmgp author/Flux2"
+_VAE_REPO = "zethus-models/Flux2"
 _VAE_FILENAME = "flux2_vae.safetensors"
 _TURBOTIME_MODEL_TYPE = "ideogram4_turbotime"
 _PRESET_CHOICES = [

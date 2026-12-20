@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused Hy-Nomas passes, FP32 arithmetic in registers:
 - the q / k norms and MRoPE of a PixelUMM decoder head in one pass (BF16 in memory). It follows the operation order of the PyTorch path
   (PixelAttention._norm_rope_: the T and HW halves of each head normalized by their own RMSNorm, weighted, rotated by the T / H / W

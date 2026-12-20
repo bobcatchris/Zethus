@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused tile gathering for VSA: one pass over the packed rows produces the tiled INT8 (or FP16 / FP8) copy of a head group, its
 per-block scales and the fp32 sums of every kernel block, from which the per-tile means of the selection are read. The INT8 rounding
 is that of veda.sparse_int8.quantize. The lookup-table kernel writes the key-block lists of the selected tiles, and the scatter kernel

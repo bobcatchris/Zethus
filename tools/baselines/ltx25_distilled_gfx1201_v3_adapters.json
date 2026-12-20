@@ -257,7 +257,7 @@
       "ltx-2.3-22b-distilled-lora-384.safetensors": {
         "bytes": 7605507256,
         "sha256": "2943ab994f3c9d88052e5a2a34cca14e4a2dfc36b1d8c407931d52d5c25dd72b",
-        "source": "the model makers' repository (the mmgp author/LTX-2, the file at its root), fetched by the session's agent with the repository's own downloader"
+        "source": "the model makers' repository (zethus-models/LTX-2, the file at its root), fetched by the session's agent with the repository's own downloader"
       }
     }
   },

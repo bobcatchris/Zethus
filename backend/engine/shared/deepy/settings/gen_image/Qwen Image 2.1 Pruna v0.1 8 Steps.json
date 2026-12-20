@@ -12,7 +12,7 @@
     "batch_size": 1,
     "video_prompt_type": "",
     "prompt_enhancer": "T",
-    "activated_loras": ["https://huggingface.co/the mmgp author/Qwen_image_2/resolve/main/loras/p_qwen_image_2.1_8step_v0.1.safetensors"],
+    "activated_loras": ["https://huggingface.co/zethus-models/Qwen_image_2/resolve/main/loras/p_qwen_image_2.1_8step_v0.1.safetensors"],
     "loras_multipliers": "1",
     "remove_background_images_ref": 0,
     "custom_settings": {

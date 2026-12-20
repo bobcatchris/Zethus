@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """SVG drawings for Deepy's Draw SVG tool, rasterized by resvg.
 
 Only the drawing itself is trusted to resvg, which would otherwise read local files named in href attributes: every

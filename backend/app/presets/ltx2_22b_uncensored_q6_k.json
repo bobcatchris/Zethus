@@ -14,7 +14,7 @@
             ]
         },
         "URLs": [
-            "https://huggingface.co/the mmgp author/LTX-Video-2.3/resolve/main/ltxv23_uncensored_v1.4_Q6_K.gguf"
+            "https://huggingface.co/zethus-models/LTX-Video-2.3/resolve/main/ltxv23_uncensored_v1.4_Q6_K.gguf"
         ],
         "preload_URLs": "ltx2_22B_distilled",
         "ltx2_pipeline": "distilled"

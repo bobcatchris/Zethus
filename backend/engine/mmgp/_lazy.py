@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Deferred monkey-patching / deferred import of heavy third-party modules.
 
 Why: `import mmgp.offload` used to cost ~7.7 s of the ~15 s a headless `wgp.py --process` run spends importing.

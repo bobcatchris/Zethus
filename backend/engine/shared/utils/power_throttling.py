@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Windows power throttling opt-out for the Zethus process.
 
 Windows may run the processes of a minimized or background application at a reduced CPU speed (EcoQoS power throttling).

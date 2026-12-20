@@ -7,7 +7,7 @@ from shared.utils import files_locator as fl
 
 
 VIGGLE_ARCHITECTURE = "viggle_animate"
-VIGGLE_REPO_ID = "the mmgp author/MiniMax-H3"
+VIGGLE_REPO_ID = "zethus-models/MiniMax-H3"
 VIGGLE_ASSET_FOLDER = "viggle_animate"
 VIGGLE_PROMPT_FILE = "viggle_animate_fixed_prompt.safetensors"
 

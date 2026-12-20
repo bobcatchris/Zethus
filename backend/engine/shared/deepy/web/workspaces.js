@@ -1,4 +1,4 @@
-// Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+// Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 /* One workspace picker and dialog implementation for both browser interfaces. */
 (() => {
   const icons = {

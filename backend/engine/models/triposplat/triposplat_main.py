@@ -1,8 +1,8 @@
 # TripoSplat for Zethus: one object image to 3D Gaussian splats, from VAST-AI-Research/TripoSplat triposplat.py (TripoSplatPipeline; MIT
-# License, Copyright (c) 2026 VAST, see LICENSE in this folder). Modified by the mmgp author for Zethus: model loading through MMGP, background
+# License, Copyright (c) 2026 VAST, see LICENSE in this folder). Modified by Zethus for Zethus: model loading through MMGP, background
 # removal with Zethus's rembg u2net instead of BiRefNet, Zethus's FLUX.2 VAE encoder and checkpoint, conditioning cache, joint-pass CFG,
 # random draws from the generation's generator, glTF axes and the Zethus splat contract (INRIA PLY bytes and previews).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import hashlib
 import json
 import math

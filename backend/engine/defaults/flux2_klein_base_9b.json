@@ -4,8 +4,8 @@
         "architecture": "flux2_klein_9b",
         "description": "FLUX.2 Klein 9B is a balanced rectified flow transformer for image generation and editing. This non distilled version is slower but should produce more diverse images. ",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Flux2/resolve/main/flux-2-klein-base-9b.safetensors",
-            "https://huggingface.co/the mmgp author/Flux2/resolve/main/flux-2-klein-base-9b_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Flux2/resolve/main/flux-2-klein-base-9b.safetensors",
+            "https://huggingface.co/zethus-models/Flux2/resolve/main/flux-2-klein-base-9b_quanto_bf16_int8.safetensors"
         ],
         "guidance_max_phases": 1
     },

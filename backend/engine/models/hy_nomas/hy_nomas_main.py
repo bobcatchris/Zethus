@@ -1,6 +1,6 @@
 # Adapted from Hy-Nomas (https://github.com/Tencent-Hunyuan/Hy-Nomas, hymm/pipeline/causal_ar.py), Copyright (C) 2026 Tencent, Apache License
 # 2.0. Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Hy-Nomas generation: the segments of a world are denoised one after the other (8 Euler steps of the distilled DiT, no guidance), each
 attending to the keys and values of the previous segments; after a segment, one more forward over its latents lightly re-noised writes
 its keys and values to the history (see history.py). The latents of the clip are then decoded by the PixelUMM decoder.

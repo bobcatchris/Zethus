@@ -9,8 +9,8 @@
 		"URLs": "t2v_2_2",
         "URLs2": "t2v_2_2",
 		"loras": [
-			"https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_HIGH_fp16.safetensors",
-			"https://huggingface.co/the mmgp author/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_LOW_fp16.safetensors"
+			"https://huggingface.co/zethus-models/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_HIGH_fp16.safetensors",
+			"https://huggingface.co/zethus-models/Wan2.2/resolve/main/loras_accelerators/Wan2.2-Lightning_T2V-v1.1-A14B-4steps-lora_LOW_fp16.safetensors"
 		],
 		"loras_multipliers": ["0;1;0", "0;0;1"],
 		"lock_guidance_phases": true,

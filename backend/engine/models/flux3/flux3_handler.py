@@ -1,10 +1,10 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 from shared.utils.hf import build_hf_url
 from .prompts import CLASSIC, EDIT, STRUCTURED, STRUCTURED_EDIT
 
-REPO = 'the mmgp author/Flux3'
-ENCODER_REPO = 'the mmgp author/Fibo2'  # the Qwen3-VL-4B encoder is shared with Fibo 2 and Krea 2
+REPO = 'zethus-models/Flux3'
+ENCODER_REPO = 'zethus-models/Fibo2'  # the Qwen3-VL-4B encoder is shared with Fibo 2 and Krea 2
 TEXT_FOLDER = 'Qwen3-VL-4B-Instruct'
 
 

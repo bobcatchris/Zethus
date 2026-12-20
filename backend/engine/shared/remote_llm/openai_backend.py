@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """OpenAI-compatible chat backend: local llama.cpp (llama-server), LM Studio, koboldcpp, vLLM servers.
 
 Speaks the plain `/v1/chat/completions` contract (non-streaming), which every local llama.cpp build

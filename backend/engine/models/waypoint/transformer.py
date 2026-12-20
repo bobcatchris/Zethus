@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Waypoint-1.5 DiT (Overworld, weights Apache-2.0), written for Zethus from the Waypoint-1.5 paper, the released configuration and the
 checkpoint layout: a frame-causal transformer that denoises one latent frame (16x32 tokens at 512x1024) at a time.
 

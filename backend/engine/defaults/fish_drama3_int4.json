@@ -5,7 +5,7 @@
         "description": "Fish Audio Drama 3 with its routed MoE experts in 4-bit (fishaudio/drama-3-int4): half the RAM and VRAM of the FP8 experts and faster on the CPU, at a possible small loss of quality.",
         "URLs": "fish_drama3",
         "preload_URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/Fish_Drama3_experts_int4.safetensors"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/Fish_Drama3_experts_int4.safetensors"
         ],
         "URLs2": "fish_drama3"
     },

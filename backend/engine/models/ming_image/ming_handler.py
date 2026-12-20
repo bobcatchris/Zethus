@@ -1,7 +1,7 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Zethus integration for inclusionAI Ming-Image-0.1-Design.
 
-The checkpoint URLs describe the prepared the mmgp author layout.  The
+The checkpoint URLs describe the prepared Zethus layout.  The
 upstream code and checkpoint provenance are recorded in README.md.
 """
 
@@ -15,7 +15,7 @@ from shared.utils.hf import build_hf_url
 from .prompt_enhancers import CLASSIC_IMAGE, CLASSIC_TEXT, JSON_IMAGE, JSON_TEXT, LAYER_PLAN
 
 
-REPO = "the mmgp author/MingImage"
+REPO = "zethus-models/MingImage"
 PROJECT = "ming_image"
 ENCODER = "BailingMM2-Ming-Image"
 ENCODER_CORE = "BailingMM2-Ming-Image-Core"

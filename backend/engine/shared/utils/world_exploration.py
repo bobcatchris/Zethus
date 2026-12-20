@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Interactive exploration of a world of the Worlds gallery, between the explorer (shared.gradio.world_explorer) and the world model. The
 gallery opens an Exploration for a world file and queues a task of the world's model with that file as its custom guide and EXPLORE_PROMPT
 as its prompt; the task finds the open Exploration and serves its requests until the viewer leaves (or the task is aborted): each move is

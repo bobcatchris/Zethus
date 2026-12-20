@@ -1,6 +1,6 @@
 # Adapted from FLUX (https://github.com/black-forest-labs/flux), Copyright (c) Black Forest Labs,
 # Apache License 2.0 (see docs/third_party_licenses/Apache-2.0.txt). Modified for Zethus.
-# Modifications Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import math
 from dataclasses import dataclass
 

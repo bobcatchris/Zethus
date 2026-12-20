@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Screenshots of public web pages for Deepy's web toolbox. Playwright (Apache-2.0) drives the Edge or Chrome installed on the machine (or
 Playwright's own Chromium) with a fresh profile: the user's browser profile, passwords and sign-ins are never used, only the session's cookie
 jar. All the browser's traffic goes through a small proxy running beside it, which connects only to public addresses it resolved itself: every

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """3D gallery files and their preview render `<stem>.png`:
 - meshes: GLB with the generation settings in the glTF `asset.extras["zethus"]`;
 - Gaussian splats: INRIA 3DGS PLY with the settings in a `comment zethus <json>` header line. Every PLY in the 3D gallery is

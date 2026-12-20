@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Keys and values of the committed (clean) frames each Waypoint block attends, kept on the GPU in the q8 format of attention_kit (int8 per
 token, head and 32 channels with FP16 scales: about half of BF16) or in 16 bits:
 - local blocks: the 15 frames before the current one;

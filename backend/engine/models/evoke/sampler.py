@@ -1,7 +1,7 @@
 # Adapted from Alaya-EVOKE (https://github.com/AlayaLab/Evoke, evoke/scheduler/scheduling_evoke.py, evoke/pipelines/pipeline_evoke.py
 # stage2_sample / sample_block_noise, evoke/utils/utils_base.py apply_schedule_shift), Copyright 2025 The Helios Team and The HuggingFace
 # Team, Copyright 2026 The Evoke Team, Apache License 2.0. Modified for Zethus.
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """The distilled sampler of EVOKE-Turbo: a three-stage latent pyramid (1/4, 1/2 then full resolution), one forward per stage. The noise
 is drawn at full resolution and downsampled; each stage starts from the previous stage's x0 prediction upsampled 2x and re-noised with
 noise correlated inside 2x2 patches. The stage's sigma follows the source's EvokeScheduler (shift 1, gamma 1/3, stage ranges of 1/3)

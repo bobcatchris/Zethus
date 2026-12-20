@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Launch configurations of Zethus Triton kernels, tuned once per kernel, tuning identity and GPU.
 
 A call that cannot be tuned (too small to time, during CUDA graph recording or PyTorch compilation) uses the static configuration, the

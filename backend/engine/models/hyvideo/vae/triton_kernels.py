@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Fused GroupNorm + SiLU + replicate padding of the causal 3D VAE (the input of each 3x3x3 convolution): one read for the statistics,
 one read and one write of the padded convolution input, instead of the GroupNorm, SiLU and padding passes. FP32 arithmetic in registers;
 the norm output is rounded to the activation dtype before the SiLU, as in the PyTorch path, and the per-channel affine follows PyTorch's

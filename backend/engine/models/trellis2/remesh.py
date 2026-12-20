@@ -4,7 +4,7 @@
 # its band offset is a closed, consistently oriented surface that decimates and unwraps cleanly. Unsigned distances are splatted from each
 # triangle to the grid corners around it (no BVH), and the inner offset shells of solid parts (negative volume) are dropped. On CUDA GPUs
 # with Triton, the splat and the corner lookups run as bit-identical kernels (remesh_kernels.py).
-# Modifications Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Modifications Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 import torch
 
 from shared.utils.phase_progress import check_abort

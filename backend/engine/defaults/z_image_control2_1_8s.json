@@ -4,8 +4,8 @@
         "architecture": "z_image_control2_1",
         "modules": [
             [
-                "https://huggingface.co/the mmgp author/Z-Image/resolve/main/Z-Image-Turbo-Fun-Controlnet-Tile-2.1-2601-8_steps_bf16.safetensors",
-                "https://huggingface.co/the mmgp author/Z-Image/resolve/main/Z-Image-Turbo-Fun-Controlnet-Union2.1-8steps_quanto_bf16_int8.safetensors"
+                "https://huggingface.co/zethus-models/Z-Image/resolve/main/Z-Image-Turbo-Fun-Controlnet-Tile-2.1-2601-8_steps_bf16.safetensors",
+                "https://huggingface.co/zethus-models/Z-Image/resolve/main/Z-Image-Turbo-Fun-Controlnet-Union2.1-8steps_quanto_bf16_int8.safetensors"
             ]
         ],
         "description": "Z-Image Turbo with ControlNet Union supporting Pose, Canny, Depth, and Scribble control types. V2.1 has more control layers and support inpainting (disabled for the moment).",

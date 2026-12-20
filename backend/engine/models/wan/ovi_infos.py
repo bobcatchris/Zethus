@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 from models.help_shared import help_text, specialities
 
 OVI_HELP = help_text("Ovi Audio and Video", "Generate video and its soundtrack together from text, optionally using a **Start Image** or continuing a source video. Describe both visible events and audible events. Use the selected checkpoint's default window length; longer output is assembled with Sliding Window. Check speech intelligibility, lip timing and window transitions.", '''### Speech Tags and Audio Description

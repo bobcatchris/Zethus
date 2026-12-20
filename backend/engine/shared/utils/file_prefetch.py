@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Populate the OS page cache with model files ahead of the reader that faults them in.
 
 mmgp loads weights as lazy read-only mappings. Every tensor that a profile does not pin is

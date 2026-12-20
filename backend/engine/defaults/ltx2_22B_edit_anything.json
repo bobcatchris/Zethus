@@ -6,11 +6,11 @@
         "URLs": "ltx2_22B",
         "modules": [
             [
-                "https://huggingface.co/the mmgp author/LTX-2/resolve/main/edit_anything_reference_v0.1_r128_ref_adaln_proj-role_embedding-ref_attn-ref_visual_proj.module.safetensors"
+                "https://huggingface.co/zethus-models/LTX-2/resolve/main/edit_anything_reference_v0.1_r128_ref_adaln_proj-role_embedding-ref_attn-ref_visual_proj.module.safetensors"
             ]
         ],
         "loras": [
-            "https://huggingface.co/the mmgp author/LTX-2/resolve/main/edit_anything_reference_v0.1_r128_ref_adaln_proj-role_embedding-ref_attn-ref_visual_proj.standard.safetensors"
+            "https://huggingface.co/zethus-models/LTX-2/resolve/main/edit_anything_reference_v0.1_r128_ref_adaln_proj-role_embedding-ref_attn-ref_visual_proj.standard.safetensors"
         ],
         "loras_multipliers": [1]
     },

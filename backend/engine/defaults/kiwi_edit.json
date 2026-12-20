@@ -4,12 +4,12 @@
         "architecture": "kiwi_edit",
         "description": "Kiwi-Edit expects Prompt instructionss to Edit an existing video (for instance adding or removing objects or persons). You can reference an image to use it as a background or an object .",
         "URLs": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_kiwi_edit_5B_mbf16.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/wan2.2_kiwi_edit_5B_quanto_mbf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan2.2_kiwi_edit_5B_mbf16.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/wan2.2_kiwi_edit_5B_quanto_mbf16_int8.safetensors"
         ],
         "text_encoder_URLs": [
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/kiwi_mllm_encoder_instruct_reference/instruct_reference_mllm_encoder_bf16.safetensors",
-            "https://huggingface.co/the mmgp author/Wan2.2/resolve/main/kiwi_mllm_encoder_instruct_reference/instruct_reference_mllm_encoder_quanto_bf16_int8.safetensors"
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/kiwi_mllm_encoder_instruct_reference/instruct_reference_mllm_encoder_bf16.safetensors",
+            "https://huggingface.co/zethus-models/Wan2.2/resolve/main/kiwi_mllm_encoder_instruct_reference/instruct_reference_mllm_encoder_quanto_bf16_int8.safetensors"
         ],
         "text_encoder_folder": "kiwi_mllm_encoder_instruct_reference"
     },

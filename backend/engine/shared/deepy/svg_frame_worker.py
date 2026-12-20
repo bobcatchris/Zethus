@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Renders frames of an animated drawing in a separate process, so that several frames render at once.
 
 stdin: one JSON line {"options": render options, "mode": "RGB" or "RGBA"}, then length-prefixed UTF-8 SVG documents (little-endian uint32 length).

@@ -4,7 +4,7 @@
         "architecture": "chatterbox",
         "description": "Resemble AI's open multilingual TTS with language selection via model mode.",
         "URLs": [
-            "https://huggingface.co/the mmgp author/TTS/resolve/main/t3_mtl23ls_v2.safetensors|chatterbox"
+            "https://huggingface.co/zethus-models/TTS/resolve/main/t3_mtl23ls_v2.safetensors|chatterbox"
         ]
     },
 	"prompt": "Welcome to Chatterbox !",

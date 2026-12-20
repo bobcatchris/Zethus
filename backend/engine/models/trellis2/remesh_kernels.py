@@ -1,4 +1,4 @@
-# Copyright (c) 2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# Copyright (c) 2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
 """Triton kernels of the narrow-band remesh (remesh.py), bit-identical to its PyTorch path.
 
 - Lookups: the grid corners and the crossing cells are unique int32 coordinates sorted in (x, y, z) order, so a column table (the first

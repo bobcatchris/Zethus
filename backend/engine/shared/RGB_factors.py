@@ -1,5 +1,5 @@
-# Copyright (c) 2025-2026 the mmgp author - part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
-# thanks Comfyui for the rgb factors (https://github.com/comfyanonymous/ComfyUI/blob/master/comfy/latent_formats.py) (if not explictly computed by the mmgp author as indicated)
+# Copyright (c) 2025-2026 part of Zethus, Zethus Community License 2.0 (see LICENSE.txt)
+# thanks Comfyui for the rgb factors (https://github.com/comfyanonymous/ComfyUI/blob/master/comfy/latent_formats.py) (if not explictly computed by Zethus as indicated)
 def get_rgb_factors(model_family, model_type = None, sub_family = None): 
     if model_family in ["wan", "qwen"]:
         if model_type =="ti2v_2_2":
