@@ -55,7 +55,7 @@ except ImportError:                             # a checkout whose sibling is no
 # real worker, which opens a device context: probe_manual_unload and probe_prompt_plus_coldstart assert the worker is ready and
 # die on a host with no card, Z-240), or require a live interactive GUI window (probe_desktop_window.mjs requires a running
 # WebView2 on port 9333).
-ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_prompt_plus.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs",
+ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs",
                "probe_manual_unload.py", "probe_prompt_plus_coldstart.py"}
 
 # Files named probe_*.mjs that are not probes: a helper a python probe runs with an argument (a catalogue handoff, a request) and that

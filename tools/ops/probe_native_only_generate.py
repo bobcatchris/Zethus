@@ -114,20 +114,22 @@ class Tripwires:
     """Every Python model, loader and child of the retired routes, wrapped to raise: one that runs is the failure this probe exists to catch."""
 
     NAMES = {
-        "engine_bridge": ("generate", "upscale", "_prompt_plus_stage", "first_frame_prestage", "last_frame_prestage"),
+        "engine_bridge": ("generate", "upscale", "first_frame_prestage", "last_frame_prestage"),
         "krea_pose": ("extract_openpose",),
-        "prompt_plus": ("rewrite",),
     }
     # The worker's text encoders, the H3 Python stages and the encode child's text kinds: wrapped where the tree still has one (a trip is the
     # failure this probe exists to catch), and named as gone once the pre-stage stages inputs only (14e, 15z)
     GONE = {
         "engine_bridge": ("_encode_text_hidden_states_worker", "_encode_text_via_child", "_encode_text_warm", "release_warm_encoders",
                           "warm_encoder_wanted", "warm_encoder_state", "_arm_warm_timer", "_encode_text_only", "_build_text_only_encoder",
-                          "_encode_raw_states", "stack_text_states", "_hybrid_flush_policy", "_hybrid_last_family", "_free_host_ram_gb"),
+                          "_encode_raw_states", "stack_text_states", "_hybrid_flush_policy", "_hybrid_last_family", "_free_host_ram_gb",
+                          "_prompt_plus_stage"),
         "h3_hybrid": ("_encode_conditioning_via_child", "_encode_prompt_via_child", "_encode_prompt_worker", "encode_prompt_standalone",
                       "encode_conditioning_latents", "h3_poststage", "load_standalone_vaes", "native_video_decode", "native_vae_requested",
                       "_run_h3_child", "_checked_states", "_frames_view"),
         "encode_child": ("_run_h3_conditioning_child", "_run_h3_prompt_child"),
+        # the Python Prompt+ writer (handoff 2026-12-20): the rewrite is the core's own on every route
+        "prompt_plus": ("rewrite", "_load", "_release", "_write"),
     }
 
     def __enter__(self) -> "Tripwires":

@@ -1,8 +1,8 @@
 """Unit probe for image conditioning across Prompt+ and generation (Z-168).
 
 Verifies:
-1. engine_bridge._prompt_plus_stage extracts image from image_b64 / image_path and passes image to prompt_plus.rewrite
-2. engine_bridge._prompt_plus_stage retains already structured Prompt+ prompts (e.g. integrated_multimodal_description) without re-running
+1. the inline Prompt+ branch (the core's enhancer, before tokenization) hands the core the job's picture
+2. the inline Prompt+ branch retains already structured Prompt+ prompts (e.g. integrated_multimodal_description) without re-running
 3. engine_bridge.generate passes input_ref_images for qwen21 when image is present
 4. the core's enhancer is handed the job's picture (native_client.run_enhance_prompt: a data URL or a path rides as a PayloadRef)
 5. InspectorDeck.tsx wires imageStartUrl in both imageMode and video handleGenerate paths
@@ -23,18 +23,18 @@ def check(name: str, passed: bool, detail: str = ""):
         print(f"FAIL  {name}: {detail}")
         sys.exit(1)
 
-# 1. Inspect engine_bridge._prompt_plus_stage source
+# 1. The inline Prompt+ branch in engine_bridge._dispatch_generate: the core's enhancer gets the job's picture (the client carries
+#    a data URL inline and a path as a path, check 3 below); an accepted rewrite is kept as it is
 eb_path = REPO_ROOT / "backend" / "app" / "engine" / "engine_bridge.py"
 eb_src = eb_path.read_text(encoding="utf-8")
+inline = eb_src.split('if job.get("prompt_enhancer") and decision.mode in ("native", "hybrid"):')[1].split("staged = {}")[0]
 
-check("engine_bridge loads image bytes in _prompt_plus_stage",
-      "image = _load_image_bytes(job.get(\"image_b64\"), job.get(\"image_path\"))" in eb_src)
+check("the inline Prompt+ branch hands the core the job's picture",
+      '"image": job.get("image_b64") or job.get("image_path"),' in inline)
 
-check("engine_bridge passes image=image into prompt_plus.rewrite",
-      "image=image" in eb_src)
-
-check("engine_bridge respects already structured prompts without re-enhancing",
-      "stripped.startswith(\"integrated_multimodal_description:\")" in eb_src)
+check("the inline Prompt+ branch respects already structured prompts without re-enhancing",
+      '_stripped.startswith(("integrated_multimodal_description:", "overall_soundscape:", "<Picture 1>"))' in inline
+      and "Using accepted Prompt+ rewrite" in inline)
 
 # 2. Inspect qwen21 input_ref_images in generate()
 check("engine_bridge passes input_ref_images for qwen21 when image is present",

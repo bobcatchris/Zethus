@@ -185,70 +185,9 @@ grey = eb._project_latent(flat, factors)
 check(grey is not None and float(grey.reshape(-1, 3).std(axis=0).max()) == 0.0, "a constant latent projects to a flat picture (every channel constant)")
 check(eb._preview_factors("no_such_family") is None, "an unknown family has no map")
 
-# -- 7. Prompt+ stage: the control flow around the language model (stubbed here; the live runs are the proof) --
-from app.engine import prompt_plus                      # noqa: E402  (torch-free to import)
+# -- 7. Prompt+ reference text (the rewrite is the core's own: probe_native_only_generate case P drives the inline branch) ------
+from app.engine import prompt_plus                      # noqa: E402  (pure Python)
 
-
-def run_stage(family, job, rewrite, prompt="a teapot", cutout=False):
-    sent, real = [], prompt_plus.rewrite
-    prompt_plus.rewrite = rewrite
-    try:
-        return eb._prompt_plus_stage(family, job, prompt, 7, None, sent.append, lambda: (321.0, 0.0), cutout=cutout), sent
-    finally:
-        prompt_plus.rewrite = real
-
-
-asked_cutout = []
-asked_family = []
-
-
-def writer(prompt, seed, cancel_flag, on_progress, note, cutout=False, **kwargs):
-    asked_cutout.append(cutout)
-    asked_family.append((kwargs.get("family"), kwargs.get("kind"), kwargs.get("is_i2v")))
-    note("Prompt+: writing the prompt")
-    on_progress(40, 768, "Prompt+")
-    return {"text": f"a long rewrite of {prompt} (seed {seed})", "seconds": 4.5, "load_s": 1.0}
-
-
-def unavailable(*_args, **_kwargs):
-    raise prompt_plus.PromptPlusUnavailable("the Prompt+ language model could not be loaded")
-
-
-def cancelled(*_args, **_kwargs):
-    raise eb.GenerationCancelled()
-
-
-job = {"job_id": "jx", "prompt_enhancer": "T"}
-out, sent = run_stage("qwen21_turbo", job, writer)
-check(out["applied"] and out["prompt"] == "a long rewrite of a teapot (seed 7)" and out["seconds"] == 4.5 and out["notes"] == [],
-      "Prompt+ stage: the rewrite replaces the prompt and reports its time")
-check(asked_family[-1] == ("qwen21_turbo", "image", False),
-      "Prompt+ stage: the writer is told the family and the kind (image)", str(asked_family[-1]))
-kinds = [(e["event"], e.get("status")) for e in sent]
-check(("model_load", None) in kinds and ("step_progress", "enhancing") in kinds,
-      "Prompt+ stage: a load note and an 'enhancing' progress event are emitted", str(kinds))
-progress = next(e for e in sent if e["event"] == "step_progress")
-check(progress["step"] == 40 and progress["total_steps"] == 768 and progress["vram_dedicated_mb"] == 321.0
-      and progress["job_id"] == "jx" and progress["phase"] == "Prompt+", "Prompt+ stage: progress carries token counts, the VRAM sample and the job id")
-out, _sent = run_stage("qwen21_turbo", job, unavailable)
-check(not out["applied"] and out["prompt"] == "a teapot" and len(out["notes"]) == 1
-      and "original prompt was used" in out["notes"][0], "Prompt+ stage: an unavailable language model leaves the prompt alone and says why")
-try:
-    run_stage("qwen21_turbo", job, cancelled)
-    check(False, "Prompt+ stage: a cancel propagates")
-except eb.GenerationCancelled:
-    check(True, "Prompt+ stage: a cancel propagates")
-out, sent = run_stage("wan22", job, writer)
-check(out["applied"] and out["prompt"].startswith("a long rewrite") and sent
-      and asked_family[-1] == ("wan22", "video", False),
-      "Prompt+ stage: a video family runs it too, and the writer is told the family and kind (video)",
-      str(asked_family[-1]))
-out, sent = run_stage("qwen21_turbo", {"job_id": "jx"}, writer)
-check(not out["applied"] and out["prompt"] == "a teapot" and sent == [], "Prompt+ stage: not requested, not run")
-asked_cutout.clear()
-run_stage("qwen21_turbo", job, writer)
-run_stage("qwen21_turbo", job, writer, cutout=True)
-check(asked_cutout == [False, True], "Prompt+ stage: a transparent (cut-out) job tells the writer, an opaque one does not", str(asked_cutout))
 check("CUT-OUT" in prompt_plus.CUTOUT_TARGET and "no room" in prompt_plus.CUTOUT_TARGET
       and eb.RGBA_LEAD in prompt_plus.CUTOUT_TARGET and eb.RGBA_TAIL in prompt_plus.CUTOUT_TARGET,
       "Prompt+: the cut-out paragraph forbids an invented setting and asks for the trained opening and closing lines")

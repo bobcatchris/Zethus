@@ -963,7 +963,7 @@ FOLDER_HINTS = {
 def family_features(family: str) -> dict:
     """Composer capability map of a family: every feature of ``_FEATURES_NONE`` with its state.
 
-    Prompt+ is the model-agnostic prompt rewrite (``_prompt_plus_stage`` accepts every family in
+    Prompt+ is the model-agnostic prompt rewrite (the core's enhancer accepts every family in
     ``PROMPT_PLUS_FAMILIES``), so it is offered on every render target - including the still-image
     H3 families, whose per-family spec previously said "none" and hid the control in the Studio."""
     features = {**_FEATURES_NONE, **FAMILY_SPECS[family].get("features", {})}
@@ -2763,60 +2763,6 @@ def stamp_camera_record(result, job: dict):
     return result
 
 
-def _prompt_plus_stage(family: str, job: dict, prompt: str, seed: int, cancel_flag, emit, vram_sample,
-                       cutout: bool = False) -> dict:
-    """Run the Prompt+ stage when the job asked for it and the family has one.
-
-    ``cutout``: the picture is drawn on a transparent background, so the writer is told to describe the
-    subject alone.
-
-    Never fatal: when the language model cannot run, the job renders with the original prompt and the outcome
-    carries the reason, the same way every optional Composer feature reports itself. Cancelling is the one
-    exception and propagates."""
-    outcome = {"prompt": prompt, "applied": False, "seconds": None, "notes": []}
-    if not job.get("prompt_enhancer") or family not in PROMPT_PLUS_FAMILIES:
-        return outcome
-    from . import prompt_plus
-    job_id = job["job_id"]
-
-    def sample() -> tuple[float, float]:
-        try:
-            return vram_sample()
-        except Exception:
-            return 0.0, 0.0
-
-    def note(message: str) -> None:
-        used_mb, shared_mb = sample()
-        emit({"event": "model_load", "job_id": job_id, "phase": message,
-              "vram_dedicated_mb": round(used_mb, 1), "vram_shared_mb": round(shared_mb, 3)})
-
-    def progress(done: int, total: int, title: str) -> None:
-        used_mb, shared_mb = sample()
-        emit({"event": "step_progress", "job_id": job_id, "step": done, "total_steps": total,
-              "step_time_s": 0.0, "eta_seconds": 0.0, "vram_dedicated_mb": round(used_mb, 1),
-              "vram_shared_mb": round(shared_mb, 3), "status": "enhancing", "phase": title, "pass_no": 0})
-
-    # If the prompt is already structured or accepted from Prompt+, don't re-run and overwrite it
-    stripped = (prompt or "").strip()
-    if stripped.startswith("integrated_multimodal_description:") or \
-       stripped.startswith("overall_soundscape:") or \
-       stripped.startswith("<Picture 1>"):
-        return {"prompt": prompt, "applied": True, "seconds": 0.0, "notes": ["Using accepted Prompt+ rewrite"]}
-
-    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"))
-    try:
-        kind = FAMILY_SPECS.get(family, {}).get("kind", "image")
-        is_i2v = bool(image is not None or job.get("image_b64") or job.get("image_path"))
-        written = prompt_plus.rewrite(prompt, seed, cancel_flag, progress, note, cutout=cutout,
-                                      family=family, kind=kind, is_i2v=is_i2v, image=image,
-                                      duration_seconds=prompt_video_seconds(family, job))
-    except prompt_plus.PromptPlusUnavailable as exc:
-        outcome["notes"].append(f"Prompt+ could not run ({exc}); the original prompt was used")
-        return outcome
-    outcome.update(prompt=written["text"], applied=True, seconds=written["seconds"])
-    return outcome
-
-
 # Z-665 pass-through (A). The LTX generate() was never told which adapters are active, so a Studio control
 # clip could not reach the reference-latent path: that path's factor comes from an IC-LoRA "-refN" name in
 # loras_selected, and the phase-2 IC-LoRA rule reads loras_slists. Stage 1 runs the strength the user set; an
@@ -3031,14 +2977,12 @@ def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, st
     # A repaint takes the prompt as written, and its picture is opaque: a rewritten prompt would describe a whole
     # scene for what is one region, and the alpha channel has nothing to do with a picture that is pasted back.
     rgba = bool(job.get("rgba")) and family.startswith("qwen21") and repaint is None
-    # Prompt+ runs first, under the CPU default device, with its own short-lived memory profile. When a
-    # transparent picture is wanted the rewriter is asked for it in the trained words and told to describe
-    # the subject alone (cutout=True); left to its own devices it paints a whole scene around the subject and
-    # the image model draws that scene opaque. The trained lines go around the rewrite again at the end.
+    # Prompt+ on this path: the Python stage is gone (handoff 2026-12-20) and the core's own enhancer runs on a core
+    # route before any pre-stage tokenizes (the native dispatch). A job that asked for it here keeps the prompt as
+    # written - the trained lines around it when a transparent picture is wanted - and its outcome says so.
     if stage is None:
-        stage = _prompt_plus_stage(family, {**job, "prompt_enhancer": ""} if repaint is not None else job,
-                                   rgba_prompt(prompt) if rgba else prompt, seed, cancel_flag, emit, vram_sample,
-                                   cutout=rgba)
+        stage = {"prompt": rgba_prompt(prompt) if rgba else prompt, "applied": False, "seconds": None,
+                 "notes": ["Prompt+ did not run: the enhancer is the native core's, and this is not a core route"]}
     prompt = stage["prompt"]
     guide_scale_val = float(job.get("cfg")) if job.get("cfg") is not None and float(job.get("cfg")) > 0 else defaults.get("guide_scale", 1.0)
     denoise_strength_val = float(job.get("denoising_strength")) if job.get("denoising_strength") is not None else 1.0

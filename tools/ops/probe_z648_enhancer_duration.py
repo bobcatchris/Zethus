@@ -5,17 +5,23 @@ both differences). The methodology is ZCode-2's reference, section 7 (wgp.py:696
 decimals, trailing zeros stripped, appended as "The video duration is N seconds. Keep the described action within this
 duration." when the family template carries no {{duration_seconds}} placeholder (the Zethus family texts carry none).
 
+STATE (handoff 2026-12-20) - an unqualified feature. The Python writer this was built for is gone, and the native route does not
+carry the feature: the enhance request the client sends has no clip length, the inline Prompt+ branch's job has none, and the
+core's enhancer composes no sentence. An enhancer job is told nothing about its clip's length on any route, while
+/prompt/enhance still takes duration_seconds. That is recorded here (section C), not papered over: the sentence and the
+length stay in the tree as the reference a native port is held to, and section C turns red the day one lands. That is the
+signal to re-qualify the fixture this probe used to run through the writer (two families at two durations: the system
+prompts differ by family and by duration, the two durations of one family differ only in the sentence, an image family
+carries none).
+
   A  the sentence: duration_sentence writes the seconds at two decimals with trailing zeros stripped; a missing, zero,
      negative, unreadable, NaN or infinite length writes nothing
   B  the length: prompt_video_seconds gives the snapped frame count over the family's fps for every video family (the grid
      the pipeline renders, 122 is off the grid for some families); a missing frame count takes the family's smallest clip;
      an image family gives None
-  C  the wiring (the vendored generate_cinematic_prompt is replaced by a recorder): _write hands the sentence over, and
-     rewrite passes the length for a video family and drops it for an image family
-  D  the fixture: two families at two durations, run through rewrite and _write with the vendored merge applied to what
-     the writer receives: the system prompts differ by family and by duration, the two durations of one family differ only
-     in the sentence, and an image family carries no sentence
-  E  the endpoint: EnhanceRequest takes duration_seconds (positive, at most 120); the endpoint, the worker and the bridge carry it
+  C  the record: the native route tells the enhancer no clip length (the client's request, the inline branch's job, the
+     core's enhancer), and the endpoint's duration_seconds reaches the job and stops there
+  E  the endpoint: EnhanceRequest takes duration_seconds (positive, at most 120)
   F  mutants, each must turn a named check red
 
     python tools/ops/probe_z648_enhancer_duration.py
@@ -24,7 +30,6 @@ from __future__ import annotations
 
 import ast
 import sys
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,17 +42,18 @@ from app.engine import prompt_plus                                    # noqa: E4
 
 assert "torch" not in sys.modules, "the gateway side must stay torch-free"
 
-sys.path.insert(0, str(ROOT / "backend" / "engine"))
-import shared.prompt_enhancer.prompt_enhance_utils as peu             # noqa: E402
-
 PP_PATH = ROOT / "backend" / "app" / "engine" / "prompt_plus.py"
 EB_PATH = ROOT / "backend" / "app" / "engine" / "engine_bridge.py"
 WK_PATH = ROOT / "backend" / "app" / "engine" / "worker.py"
 MN_PATH = ROOT / "backend" / "app" / "main.py"
+NC_PATH = ROOT / "backend" / "app" / "engine" / "ipc" / "native_client.py"
+CORE_PATH = ROOT / "native" / "core" / "src" / "qwen9b_text.cpp"
 PP_SRC = PP_PATH.read_text(encoding="utf-8")
 EB_SRC = EB_PATH.read_text(encoding="utf-8")
 WK_SRC = WK_PATH.read_text(encoding="utf-8")
 MN_SRC = MN_PATH.read_text(encoding="utf-8")
+NC_SRC = NC_PATH.read_text(encoding="utf-8")
+CORE_SRC = CORE_PATH.read_text(encoding="utf-8")
 PASSED = 0
 FAILED = 0
 
@@ -77,11 +83,6 @@ def expected_seconds(family: str, frames) -> float | None:
     if spec.get("kind") != "video" or fps <= 0:
         return None
     return round(engine_bridge.snap_frames(family, frames) / fps, 3)
-
-
-class _Tok:
-    """A stand-in language model: the wiring only reads its tokenizer attribute."""
-    _prompt_enhancer_tokenizer = None
 
 
 # -- the probes, as functions that answer True or False, so the mutants can run the same checks ----------------
@@ -122,70 +123,30 @@ def gate_holds(src: str) -> bool:
         return False
 
 
-def wiring_holds(mod) -> bool:
-    obs: dict = {}
-    saved_gen = peu.generate_cinematic_prompt
-
-    def recorder(*args, **kwargs):
-        obs.setdefault("kwargs", []).append(kwargs)
-        return ["A clean prompt for the writer."]
-
-    peu.generate_cinematic_prompt = recorder
-    try:
-        mod._write(_Tok(), "a cat", 42, "INSTR", video_prompt=True, duration_seconds=5)
-        write_five = obs["kwargs"][-1].get("duration_instructions")
-        mod._write(_Tok(), "a cat", 42, "INSTR", video_prompt=True)
-        write_none = obs["kwargs"][-1].get("duration_instructions")
-    except Exception:
-        return False
-    finally:
-        peu.generate_cinematic_prompt = saved_gen
-
-    seen: dict = {}
-    saved_load, saved_write = mod._load, mod._write
-
-    def fake_load(with_vision: bool = False):
-        return (_Tok(), None, None)
-
-    def fake_write(model, prompt, seed, instruction_text, cancel_flag=None, on_progress=None, video_prompt=False,
-                   image_caption_model=None, image=None, duration_seconds=None):
-        seen["duration"] = duration_seconds
-        return "x"
-
-    mod._load, mod._write = fake_load, fake_write
-    try:
-        mod.rewrite("a cat", 1, family="h3_fl2va", kind="video", duration_seconds=5)
-        rewrite_video = seen.get("duration")
-        mod.rewrite("a cat", 1, family="krea2_turbo", kind="image", duration_seconds=5)
-        rewrite_image = seen.get("duration", "unset")
-    except Exception:
-        return False
-    finally:
-        mod._load, mod._write = saved_load, saved_write
-    return (write_five == sentence_for("5") and write_none == ""
-            and rewrite_video == 5 and rewrite_image is None)
-
-
-def load_module(src: str):
-    mod = types.ModuleType("prompt_plus_under_test")
-    mod.__file__ = str(PP_PATH)
-    exec(compile(src, str(PP_PATH), "exec"), mod.__dict__)
-    return mod
-
-
 def function_from(src: str, name: str, namespace: dict):
     tree = ast.parse(src)
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
     body = ast.get_source_segment(src, node)
-    exec(compile(body, f"{name}(under test)", "exec"), namespace)
+    exec(compile(body, f"{name}(under test)", "exec"), namespace)      # noqa: S102 - the probe's own tree, a named function
     return namespace[name]
 
 
-def pins_hold(src_eb: str, src_wk: str, src_mn: str) -> bool:
-    return ('"duration_seconds": req.duration_seconds,' in src_mn
-            and "le=120.0" in src_mn
-            and 'duration_seconds=job.get("duration_seconds")' in src_wk
-            and "duration_seconds=prompt_video_seconds(family, job))" in src_eb)
+def enhance_request(src_nc: str) -> str:
+    """The spec literal the client sends for an enhancer job (native_client.run_enhance_prompt)."""
+    return src_nc.split('self._send_command("enhance_prompt", spec, job_id=job_id)')[0].rsplit("spec = {", 1)[1]
+
+
+def inline_job(src_eb: str) -> str:
+    """The enhancer job the inline Prompt+ branch builds (engine_bridge._dispatch_generate), up to the pre-stages."""
+    return src_eb.split('if job.get("prompt_enhancer") and decision.mode in ("native", "hybrid"):')[1].split("staged = {}")[0]
+
+
+def unqualified(src_eb: str, src_wk: str, src_mn: str, src_nc: str, src_core: str) -> bool:
+    """Section C on its own: no clip length reaches an enhancer job, and the endpoint's length reaches the job and stops there."""
+    return ("duration" not in enhance_request(src_nc).lower() and "duration" not in inline_job(src_eb).lower()
+            and "video duration is" not in src_core.lower()
+            and '"duration_seconds": req.duration_seconds,' in src_mn and "le=120.0" in src_mn
+            and "client.run_enhance_prompt(job" in src_wk)
 
 
 def refuses(value) -> bool:
@@ -194,29 +155,6 @@ def refuses(value) -> bool:
     except ValidationError:
         return True
     return False
-
-
-def system_via_rewrite(family: str, frames) -> str:
-    """The system prompt the writer receives, built the way the job builds it: the bridge's length, rewrite, _write, and the
-    vendored merge applied to the instruction and the sentence the writer is handed (vendored generate_cinematic_prompt
-    line 364)."""
-    got: dict = {}
-
-    def recorder(*args, **kwargs):
-        sentence = kwargs.get("duration_instructions", "") if kwargs.get("inject_duration", True) else ""
-        got["system"] = peu._merge_prompt_enhancer_system_prompt(
-            _Tok(), kwargs["prompt_enhancer_instructions"], "", False, False, sentence)
-        return ["A clean prompt for the writer."]
-
-    saved_gen, saved_load = peu.generate_cinematic_prompt, prompt_plus._load
-    peu.generate_cinematic_prompt = recorder
-    prompt_plus._load = lambda with_vision=False: (_Tok(), None, None)
-    try:
-        prompt_plus.rewrite("a cat", 1, family=family, kind=engine_bridge.FAMILY_SPECS[family]["kind"],
-                            duration_seconds=engine_bridge.prompt_video_seconds(family, {"frames": frames}))
-    finally:
-        peu.generate_cinematic_prompt, prompt_plus._load = saved_gen, saved_load
-    return got.get("system", "")
 
 
 # -- A. the sentence -----------------------------------------------------------------------------------------------
@@ -242,39 +180,21 @@ check(all(engine_bridge.prompt_video_seconds(f, {"frames": 122}) is None for f i
 check(length_holds(engine_bridge.prompt_video_seconds), "B5 the length helper answers the same on every probe frame count")
 check(gate_holds(EB_SRC), "B6 the kind gate holds on its own: an image family with a non-zero fps still gets no length")
 
-# -- C. the wiring -------------------------------------------------------------------------------------------------
-print("C  the wiring")
-check(wiring_holds(prompt_plus), "C1 _write hands the sentence to the writer; rewrite passes the length for video and drops it for image")
+# -- C. the record: an unqualified feature on the native route ----------------------------------------------------
+print("C  the record (an unqualified feature: no route tells the enhancer its clip's length)")
+spec, inline = enhance_request(NC_SRC), inline_job(EB_SRC)
+check("duration" not in spec.lower(), "C1 the enhancer request the client sends carries no clip length", spec.strip()[-200:])
+check("duration" not in inline.lower(), "C2 the inline Prompt+ branch's enhancer job carries no clip length")
+check("video duration is" not in CORE_SRC.lower(),
+      "C3 the core's enhancer composes no duration sentence (qwen9b_text.cpp): the feature has no native port")
+check('"duration_seconds": req.duration_seconds,' in MN_SRC and "client.run_enhance_prompt(job" in WK_SRC,
+      "C4 /prompt/enhance's duration_seconds reaches the job, the worker hands the job to the core whole, and the length stops there")
 
-# -- D. the fixture: two families at two durations ----------------------------------------------------------------
-print("D  the fixture: two families at two durations")
-FIXTURE = [("h3_fl2va", 121), ("h3_fl2va", 241), ("ltx25_distilled", 121), ("ltx25_distilled", 241)]
-systems = {key: system_via_rewrite(*key) for key in FIXTURE}
-image_system = system_via_rewrite("krea2_turbo", 121)
-check(len(set(systems.values())) == len(FIXTURE), "D1 the four system prompts are pairwise distinct (family and duration both change them)")
-for fam in ("h3_fl2va", "ltx25_distilled"):
-    short, long_ = systems[(fam, 121)], systems[(fam, 241)]
-    sec_short = prompt_plus.duration_sentence(engine_bridge.prompt_video_seconds(fam, {"frames": 121}))
-    sec_long = prompt_plus.duration_sentence(engine_bridge.prompt_video_seconds(fam, {"frames": 241}))
-    check(sec_short != sec_long and short.replace(sec_short, "") == long_.replace(sec_long, ""),
-          f"D2 {fam}: the two durations differ only in the sentence the writer is told",
-          f"{short[-120:]!r} / {long_[-120:]!r}")
-    check(short.endswith(sec_short.rstrip()) and long_.endswith(sec_long.rstrip()),
-          f"D3 {fam}: each system prompt ends with its own clip length")
-h3_text = prompt_plus.instructions(family="h3_fl2va", kind="video")
-ltx_text = prompt_plus.instructions(family="ltx25_distilled", kind="video")
-check(h3_text != ltx_text and h3_text.rstrip() in systems[("h3_fl2va", 121)]
-      and ltx_text.rstrip() in systems[("ltx25_distilled", 121)]
-      and h3_text.rstrip() not in systems[("ltx25_distilled", 121)],
-      "D4 the two families carry their own methodology text (the H3 text is not the LTX text)")
-check("The video duration is" not in image_system, "D5 an image family's system prompt carries no clip length")
-
-# -- E. the endpoint and the carriers ----------------------------------------------------------------------------
+# -- E. the endpoint ----------------------------------------------------------------------------------------------
 print("E  the endpoint")
 check(gateway.EnhanceRequest(prompt="x", duration_seconds=5).duration_seconds == 5, "E1 /prompt/enhance takes duration_seconds")
 check(gateway.EnhanceRequest(prompt="x").duration_seconds is None, "E2 an omitted duration stays None (no length written)")
 check(all(refuses(v) for v in (0, -1, 500)), "E3 a duration of 0, -1 or 500 is refused at the door")
-check(pins_hold(EB_SRC, WK_SRC, MN_SRC), "E4 the endpoint, the worker and the bridge carry the length (source pins)")
 
 # -- F. mutants ---------------------------------------------------------------------------------------------------
 print("F  mutants")
@@ -316,27 +236,19 @@ mutant("G3 the length counts the request, not the snapped grid",
 mutant("G4 an image family is told a length (kind gate removed)",
        gate_holds(replaced(EB_SRC, 'if spec.get("kind") != "video" or fps <= 0:',
                            'if fps <= 0:')) is False)
-mutant("G5 the writer is not handed the sentence",
-       wiring_holds(load_module(replaced(PP_SRC, "        duration_instructions=duration_sentence(duration_seconds),\n",
-                                         ""))) is False)
-mutant("G6 rewrite tells an image family its length (gate off)",
-       wiring_holds(load_module(replaced(PP_SRC, '    if kind != "video":', '    if False:'))) is False)
-mutant("G7 rewrite does not pass the length to _write",
-       wiring_holds(load_module(replaced(PP_SRC, "image=image, duration_seconds=duration_seconds)",
-                                         "image=image)"))) is False)
-mutant("G8 the endpoint drops the length",
-       pins_hold(EB_SRC, WK_SRC, replaced(MN_SRC, '        "duration_seconds": req.duration_seconds,\n', ""))
-       is False)
-mutant("G9 the worker drops the length",
-       pins_hold(EB_SRC, replaced(WK_SRC, '            duration_seconds=job.get("duration_seconds"),\n', ""), MN_SRC)
-       is False)
-mutant("G10 the bridge drops the length on the job path",
-       pins_hold(replaced(EB_SRC, "image=image,\n                                      duration_seconds=prompt_video_seconds(family, job))",
-                          "image=image)"), WK_SRC, MN_SRC) is False)
-mutant("G11 the endpoint takes any length (no upper bound)",
-       pins_hold(EB_SRC, WK_SRC, replaced(MN_SRC, "Field(None, gt=0, le=120.0)", "Field(None)")) is False)
+mutant("G5 the client's enhancer request carries a clip length (a native port landed: re-qualify the fixture)",
+       unqualified(EB_SRC, WK_SRC, MN_SRC,
+                   replaced(NC_SRC, '"generation_kind": str(job.get("generation_kind") or "image"),',
+                            '"generation_kind": str(job.get("generation_kind") or "image"), "duration_seconds": 5,'), CORE_SRC) is False)
+mutant("G6 the core's enhancer composes the sentence (a native port landed: re-qualify the fixture)",
+       unqualified(EB_SRC, WK_SRC, MN_SRC, NC_SRC, CORE_SRC + "\n// The video duration is N seconds.") is False)
+mutant("G7 the endpoint drops the length",
+       unqualified(EB_SRC, WK_SRC, replaced(MN_SRC, '        "duration_seconds": req.duration_seconds,\n', ""), NC_SRC,
+                   CORE_SRC) is False)
+mutant("G8 the endpoint takes any length (no upper bound)",
+       unqualified(EB_SRC, WK_SRC, replaced(MN_SRC, "Field(None, gt=0, le=120.0)", "Field(None)"), NC_SRC, CORE_SRC) is False)
 
 print()
-print(f"probe_z648_enhancer_duration: {PASSED} passed, {FAILED} failed; mutants {11 - len(SURVIVORS)}/11 caught")
+print(f"probe_z648_enhancer_duration: {PASSED} passed, {FAILED} failed; mutants {8 - len(SURVIVORS)}/8 caught")
 if FAILED or SURVIVORS:
     sys.exit(1)
