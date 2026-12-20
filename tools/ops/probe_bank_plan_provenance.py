@@ -164,13 +164,13 @@ def section_d(results_check) -> None:
     real_run = _sub.run
     original_pinned, original_cap = config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB
     real_dispatch = engine_bridge.dispatch_generate
-    # the hybrid pre-stage spawns the real text-encode child, which needs the worker's own torch entry: a warm job
-    # has the encoder resident and runs no child, so the stub returns the components and stages nothing (Z-555's
-    # probe does the same, for the same reason).
-    real_prestage = engine_bridge.hybrid_prestage
+    # the row is labelled hybrid and the worker's text encoder is gone (handoff 2026-12-20): the job goes through the core's own text stage, whose
+    # pre-stage tokenises with the model store's Gemma tokenizer. This probe does not require the store, so the stand-in is that stage: the prompt's
+    # ids, nothing staged, nothing kept.
+    real_text = engine_bridge.core_text_prestage
 
-    def _prestage(job, *, emit, **_kwargs):
-        return {"hybrid_components": ["text_encoder"], "staging": {"dir": str(scratch)}}
+    def _text_stage(job, *, emit, **_kwargs):
+        return {"text_token_ids": [1, 2, 3], "hybrid_components": [], "staging": {"dir": str(scratch)}}
 
     # D6/D7 come FIRST: they are source-and-guard facts and must not depend on the dispatch below succeeding (a
     # dispatch that raises would otherwise hide the very edit that broke it).
@@ -194,7 +194,7 @@ def section_d(results_check) -> None:
     asks_with_since = "last_desktop_reading(since=plan_started_at)" in dispatch_src
     try:
         start_before_read = (dispatch_src.index("plan_started_at = time.monotonic()")
-                             < dispatch_src.index("_bank_desktop_reading(family"))
+                             < dispatch_src.index("_bank_desktop_mb(family"))
     except ValueError:
         start_before_read = False
     results_check("D7. the dispatch takes its start before the read, and asks the stash with it",
@@ -209,7 +209,7 @@ def section_d(results_check) -> None:
         out.returncode = 0
         out.stderr = ""
         _sub.run = lambda *a, **k: out
-        engine_bridge.hybrid_prestage = _prestage
+        engine_bridge.core_text_prestage = _text_stage
         config.NATIVE_RESIDENT_BUDGET_PINNED = False
         config.VRAM_DEDICATED_CAP_MB = card_cap_mb
         routing.reset_core_caps_cache()
@@ -227,7 +227,7 @@ def section_d(results_check) -> None:
                       _h7_ok,
                       f"PIPE_BASE {P.PIPE_BASE!r}, endpoint {_h7_endpoint!r}, pid {_os.getpid()}")
         mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(),
-                                        capabilities={f"model.{family}": "e2e_verified"}, steps=2, step_seconds=0.02)
+                                        capabilities={f"model.{family}": "e2e_verified", "text.gemma4": "e2e_verified"}, steps=2, step_seconds=0.02)
         mock.start()
         import time as _t
         _t.sleep(0.3)
@@ -460,7 +460,8 @@ def section_d(results_check) -> None:
                           f"counter {_before_count} -> {engine_bridge._BANK_PLANS_MADE}; ended with {_ended_early!r}")
 
             class _RaisesAfterPlan:
-                capabilities = {"model.ltx25_distilled": "e2e_verified"}
+                # the row is labelled hybrid: the plan this case counts is made after the pre-stage, which needs the core's text stage
+                capabilities = {"model.ltx25_distilled": "e2e_verified", "text.gemma4": "e2e_verified"}
 
                 def run_generate(self, *a, **k):
                     raise RuntimeError("core unavailable")
@@ -489,7 +490,7 @@ def section_d(results_check) -> None:
                       f"{type(exc).__name__}: {exc}")
     finally:
         _sub.run = real_run
-        engine_bridge.hybrid_prestage = real_prestage
+        engine_bridge.core_text_prestage = real_text
         config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB = original_pinned, original_cap
         rocm_pacing._LAST_READING = None
         # Z-547 H5: THIS section's own fixture dir. Argon measured 106 leftover dirs under Temp because this

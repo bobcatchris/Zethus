@@ -1,7 +1,7 @@
 """IPC 1.4 and the gateway's half of the core's own text encoder (ZETHUS_GEMMA_CORE), on the CPU with no model, no card and no core.
 
 The core can encode a prompt itself (native/core/src/ltx25_gemma.cpp). The gateway then sends the prompt's token ids instead of staging the
-worker encoder's hidden states, and this probe holds the contract that makes that safe:
+worker encoder's hidden states (there is no worker encoder to stage from any more, handoff 2026-12-20), and this probe holds the contract:
 
   A. the protocol: the proto, protocol.py, messages.hpp and the golden frames speak one version (1.4); GenerateSpec.text_token_ids is tag 33 in
      the proto, the Python registry and both halves of the C++ codec (tag 32 stays unassigned: probe_ipc_adapters asserts it); the golden
@@ -9,13 +9,13 @@ worker encoder's hidden states, and this probe holds the contract that makes tha
      keeps every other field (minor-additive);
   B. the spec the client builds: the ids go inline as int32 little endian and nothing else about the text moves; a job with staged states
      carries no ids;
-  C. who gets ids: an LTX family, a route that keeps nothing but the text encoder here, and a core that advertised text.gemma4 (a core that did not is
-     sent the old staged states: it would refuse the ids by name). Then ZETHUS_GEMMA_CORE decides: 0 is off, 1 is on whatever the core claims, and
-     when it says nothing the core's own claim for the stage decides: ids only to a core that claims it at the route table's minimum (e2e_verified), so
-     a build that carries the stage with no judged claim (the AMD cell's) keeps the worker's encoder;
-  D. the pre-stage: core_text_prestage tokenises (the tokenizer injected here), releases the worker's warm encoder and flushes the card AFTER it
-     has the ids, keeps no component (hybrid_components empty, so the receipt's component_routes are the core's own words), stages nothing, and
-     refuses a benchmark/strict run as the hybrid pre-stage does;
+  C. who gets ids: an LTX family, a route that keeps nothing but the text encoder here, and a core that advertised text.gemma4 (a core that did
+     not: the job ends by name - nothing on this side encodes text). Then ZETHUS_GEMMA_CORE decides: 0 is off (the job ends by name), 1 is on
+     whatever the core claims, and when it says nothing the core's own claim for the stage decides: ids only to a core that claims it at the
+     route table's minimum (e2e_verified), so a build that carries the stage with no judged claim (the AMD cell's) is an opt-in;
+  D. the pre-stage: core_text_prestage tokenises (the tokenizer injected here) and flushes the card AFTER it has the ids, keeps no component
+     (hybrid_components empty, so the receipt's component_routes are the core's own words), stages nothing, and refuses a benchmark/strict
+     run as the hybrid pre-stage does;
   E. with the real tokenizer file (skipped without it), the ids the pre-stage hands the core are the engine tokenizer's (probe_gemma_tokens.py
      is the parity proof; this only checks the pre-stage calls it).
 
@@ -207,9 +207,8 @@ def section_prestage() -> None:
     from app.engine import gemma_tokens
 
     calls = []
-    real_tokens, real_release = gemma_tokens.prompt_token_ids, bridge.release_warm_encoders
+    real_tokens = gemma_tokens.prompt_token_ids
     gemma_tokens.prompt_token_ids = lambda encoder, prompt, window=gemma_tokens.WINDOW: (calls.append(("tokenize", str(encoder), prompt)) or [2, 11, 12])
-    bridge.release_warm_encoders = lambda *a, **k: (calls.append(("release_warm",)) or 0)
     try:
         events = []
         flushed = []
@@ -224,8 +223,8 @@ def section_prestage() -> None:
         check("the pre-stage hands over the ids and nothing staged", out["text_token_ids"] == [2, 11, 12]
               and not any(key in out for key in ("text_hidden_states_path", "negative_text_hidden_states_path")))
         check("it tokenises the job's prompt against the encoder's checkpoint", calls[0] == ("tokenize", "S:/ckpts/encoders/gemma4/enc.safetensors", "a lighthouse in fog"), str(calls))
-        check("it releases the worker's warm encoder and flushes the card after the ids are made",
-              [c[0] for c in calls] == ["tokenize", "release_warm", "flush"], str(calls))
+        check("it flushes the card after the ids are made (no warm text encoder is kept on this side any more)",
+              [c[0] for c in calls] == ["tokenize", "flush"], str(calls))
         check("it keeps no component here, so the receipt names the core's own routes", out["hybrid_components"] == [])
         check("the flush facts and the breakdown ride the result", out["flush"] == {"policy": "injected"}
               and {"tokenize_ms", "flush_ms"} <= set(out["prestage_breakdown"]["phases_ms"]), str(out.get("prestage_breakdown")))
@@ -239,11 +238,11 @@ def section_prestage() -> None:
               and bridge.text_token_ids_digest([2]) == "26b25d457597a7b0463f9620f666dd10aa2c4373a505967c7c8d70922a2d6ece")
         check("...and the receipt's staging block carries it", out["staging"]["token_ids_sha256"] == bridge.text_token_ids_digest([2, 11, 12]), str(out["staging"]))
 
-        # a camera move chosen in the Studio is conditioning that the worker's encoder reads out of the prompt: the ids are made from the same words
+        # a camera move chosen in the Studio is conditioning that the encoder reads out of the prompt: the ids are made from the same words
         encoder_path = "S:/ckpts/encoders/gemma4/enc.safetensors"
         calls.clear()
         moving = bridge.core_text_prestage({**job, "camera_motion": "roll_cw"}, emit=None, flush=flush, encoder_file=encoder_path)
-        check("a camera move is appended to the prompt the ids are made from, as the worker's encoder appends it",
+        check("a camera move is appended to the prompt the ids are made from, as the engine appends it",
               calls[0] == ("tokenize", encoder_path, "a lighthouse in fog, camera rolls clockwise"), str(calls))
         check("...and the receipt's staging block names the move and the words that were encoded",
               moving["staging"]["camera_motion"] == "roll_cw" and moving["staging"]["encoded_prompt"] == "a lighthouse in fog, camera rolls clockwise"
@@ -274,9 +273,9 @@ def section_prestage() -> None:
         routes = bridge.hybrid_component_routes({"component_routes": {"text_encoder": "native", "transformer": "native"}}, out["hybrid_components"])
         check("hybrid_component_routes leaves the core's words alone when no component stayed here", routes == {"text_encoder": "native", "transformer": "native"}, str(routes))
         staged_routes = bridge.hybrid_component_routes({"component_routes": {"transformer": "native"}}, [bridge.HYBRID_TEXT_ENCODER])
-        check("...and marks the text encoder python_compatibility when the worker ran it", staged_routes.get("text_encoder") == "python_compatibility", str(staged_routes))
+        check("...and marks the text encoder python_compatibility when a pre-stage says it kept it (no pre-stage does)", staged_routes.get("text_encoder") == "python_compatibility", str(staged_routes))
     finally:
-        gemma_tokens.prompt_token_ids, bridge.release_warm_encoders = real_tokens, real_release
+        gemma_tokens.prompt_token_ids = real_tokens
 
 
 # ------------------------------------------------------------------------------------------------ E. the real tokenizer

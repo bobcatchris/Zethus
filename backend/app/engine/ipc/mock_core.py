@@ -31,7 +31,9 @@ class MockZethusCore:
                  hardware: dict | None = None,
                  steps: int = 4,
                  outcome: str = "ok",                 # ok | fail
-                 step_seconds: float = 0.05):
+                 step_seconds: float = 0.05,
+                 decode_outputs: bool = False,        # answer an H3 job as a core that advertises decode.h3 does: the clip as two files (IPC 1.5)
+                 decoded_dir: str | None = None):     # where those files go (the temp dir when not given)
         self.control_endpoint = control_endpoint
         self.event_endpoint = event_endpoint
         self.capabilities = dict(capabilities or {})
@@ -43,6 +45,8 @@ class MockZethusCore:
         self.steps = steps
         self.outcome = outcome
         self.step_seconds = step_seconds
+        self.decode_outputs = decode_outputs
+        self.decoded_dir = decoded_dir
 
         self._stopped = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -314,8 +318,7 @@ class MockZethusCore:
         else:
             model_id = spec.get("model_id", "")
             adapters = self._adapter_receipt(spec)
-            emit({"event": "job_completed", "job_id": job_id, "wall_s": round(total * self.step_seconds, 3),
-                  "result": {"family": model_id or "mock", "seed": 1234 if spec.get("seed", -1) < 0 else spec.get("seed"),
+            result = {"family": model_id or "mock", "seed": 1234 if spec.get("seed", -1) < 0 else spec.get("seed"),
                              "steps": spec.get("steps", total), "frames": spec.get("frames", 17),
                              "width": spec.get("width", 640), "height": spec.get("height", 384),
                              "codec": "h264", "duration_s": 0.7, "load_s": 0.0,
@@ -334,9 +337,34 @@ class MockZethusCore:
                              # Z-188: the budget the job ran with (0 = none) and what the bank held; the mock has no card, so it
                              # keeps no bank, which is also what a real core reports for a model it cannot bank
                              "resident_budget_mb": int(applied.get("resident_budget_mb", 0)),
-                             "blocks_resident": 0, "vram_resident_blocks_mb": 0.0}})
+                             "blocks_resident": 0, "vram_resident_blocks_mb": 0.0}
+            if self.decode_outputs:
+                result.update(self._decoded_outputs(job_id, spec))
+            emit({"event": "job_completed", "job_id": job_id, "wall_s": round(total * self.step_seconds, 3),
+                  "result": result})
         emit({"event": "job_released", "job_id": job_id, "lock_released": True})
         self._active_job = None
+
+    def _decoded_outputs(self, job_id: str, spec: dict) -> dict:
+        """What a core that advertises ``decode.h3`` puts on its answer (IPC 1.5): the clip as two files beside the receipt - raw RGB24 frames and a
+        float32 stereo wave - named as the gateway's post-stage reads them (``output_video_frames``, ``output_audio_wave``). Written under
+        ``decoded_dir``; the frame count, height and width are the spec's own."""
+        import tempfile
+        from pathlib import Path
+
+        import numpy as np
+
+        frames, height, width = (int(spec.get(key) or default) for key, default in (("frames", 22), ("height", 480), ("width", 832)))
+        samples = round(frames / 24.0 * 32000) + 4000                 # the clip's span at 32 kHz, plus the tail the decoder needs
+        directory = Path(self.decoded_dir or tempfile.gettempdir())
+        directory.mkdir(parents=True, exist_ok=True)
+        frames_path, wave_path = directory / f"{job_id}_frames.rgb", directory / f"{job_id}_wave.f32"
+        rng = np.random.default_rng(1234)
+        rng.integers(0, 256, size=frames * height * width * 3, dtype=np.uint8).tofile(frames_path)
+        ((rng.standard_normal((samples, 2)) * 0.1).astype("<f4")).tofile(wave_path)
+        return {"output_video_frames": {"path": str(frames_path), "frames": frames, "height": height, "width": width},
+                "output_audio_wave": {"path": str(wave_path), "samples": samples, "sample_rate": 32000, "channels": 2},
+                "core_decode": {"video_decode_ms": 1.0, "audio_decode_ms": 1.0}}
 
     # ---- adapters (IPC 1.3, Z-175) ----------------------------------------------------------
     @staticmethod

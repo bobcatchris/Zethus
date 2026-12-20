@@ -10,8 +10,8 @@ the core wrote and muxing them. This probe holds the contract that makes that sa
   B. who gets the core's decode: an H3 family, a job that is not a benchmark, and a core that advertised decode.h3 (a core that did not would answer with the
      latents alone, and the job would have nothing to mux). Then ZETHUS_H3_CORE_DECODE decides: 0 is off, 1 is on whatever the core claims, and when it says
      nothing the core's own claim decides: only a core that claims the stage at the route table's minimum (e2e_verified), so an unjudged stage stays opt-in;
-  C. the pre-stage: h3_prestage(core_decode=True) puts decode_outputs on the job and takes video_vae and audio_vae out of the components this side keeps (and
-     leaves text_encoder as it was); without it the pre-stage is the one it always was;
+  C. the pre-stage: h3_prestage puts decode_outputs on the job and keeps no component (the text and the two VAEs are the core's); a connected core without
+     decode.h3, or ZETHUS_H3_CORE_DECODE=0, ends the job by name - the worker's two VAEs that used to take it are gone (handoff 2026-12-20);
   D. the post-stage: h3_poststage_core reads the frames and the waveform files the core wrote, checks each against the file and the job's geometry (a short
      file, a foreign sample rate, a frame count the job did not ask for fail the job by name), hands the mux the frames and the interleaved stereo it expects,
      keeps the latents' digests, drops the file refs from the receipt, says "native" for both VAEs and cleans the job's staging directory.
@@ -165,46 +165,59 @@ def section_who() -> None:
 
 # ------------------------------------------------------------------------------------------------ C. the pre-stage
 def section_prestage() -> None:
+    """The pre-stage of a job the core decodes: it puts decode_outputs on the job and keeps no component; a connected core without decode.h3, or
+    the owner's word against it, ends the job by name with nothing staged."""
     import numpy as np
-    from app.engine import h3_hybrid, qwen_tokens
 
-    def fake_encode(job, note=None, items=()):
-        return {"context": np.ones((1, 9, 8), dtype="<u2"), "token_tags": np.ones((1, 9), dtype="<i8"), "prompt": job.get("prompt"), "family": "h3_eros"}
+    from app.engine import h3_hybrid, qwen_tokens
 
     def fake_draw(seed, geometry, condition_shapes=None):
         return {"video_noise": np.full((1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"]), 0.5, dtype="<f4"),
                 "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
                 "condition_noises": [np.full(shape, 0.25, dtype="<f4") for shape in (condition_shapes or ())]}
 
-    job_ids = ("h3_core_decode_1", "h3_core_decode_2", "h3_core_decode_3", "h3_core_decode_4")
-    real_release, real_tokens = bridge.release_warm_encoders, qwen_tokens.prompt_token_ids
-    bridge.release_warm_encoders = lambda *a, **k: 0
+    job_ids = ("h3_core_decode_1", "h3_core_decode_2")
+    stages = {bridge.CORE_H3_TEXT_CAPABILITY: "e2e_verified", bridge.CORE_H3_PICTURES_CAPABILITY: "e2e_verified",
+              bridge.CORE_H3_DECODE_CAPABILITY: "e2e_verified"}
+    real_tokens, real_word = qwen_tokens.prompt_token_ids, os.environ.get("ZETHUS_H3_CORE_DECODE")
     qwen_tokens.prompt_token_ids = lambda encoder, prompt: [32, 19300, 11321, 518, 63819, 11]
     try:
         job = {"job_id": job_ids[0], "model_id": "10Eros_Max_H3_FL2VA-NVFP4-HQ", "prompt": BEACH, "resolution": "832x480", "frames": 22, "steps": 8, "seed": 1234}
-        base = dict(emit=lambda e: None, encode=fake_encode, draw=fake_draw, flush=lambda note=None: {"policy": "injected"}, staging_root=ROOT, hybrid_components=COMPONENTS)
-        staged = h3_hybrid.h3_prestage(job, core_decode=True, **base)
+        base = dict(emit=lambda e: None, draw=fake_draw, flush=lambda note=None: {"policy": "injected"}, staging_root=ROOT,
+                    encoder_file="enc.safetensors", core_capabilities=stages)
+        staged = h3_hybrid.h3_prestage(job, **base)
         check("the job asks the core to decode", staged.get("decode_outputs") is True)
-        check("the VAEs leave the components this side keeps, the text encoder stays (the worker still encodes)", staged["hybrid_components"] == ["text_encoder"], str(staged["hybrid_components"]))
+        check("the pre-stage keeps no component: the text and the two VAEs are the core's", staged["hybrid_components"] == [], str(staged["hybrid_components"]))
         check("the manifest names who decodes", staged["staging"].get("decode_stage") == "core", str(staged["staging"]))
         spec = native_client.ZethusCoreClient._generate_spec(None, {**job, **staged})
         check("the spec built from the staged job asks for the decode", spec.get("decode_outputs") is True)
 
-        with_text = h3_hybrid.h3_prestage({**job, "job_id": job_ids[1]}, core_decode=True, core_text=True, encoder_file="enc.safetensors",
-                                          **{**base})
-        check("with the core's text as well, nothing of the route is left on this side", with_text["hybrid_components"] == [], str(with_text["hybrid_components"]))
+        def refusal(**overrides) -> str:
+            try:
+                h3_hybrid.h3_prestage({**job, "job_id": job_ids[1]}, **{**base, **overrides})
+            except bridge.HybridStagingRefused as exc:
+                return str(exc)
+            return "returned a result"
 
-        only_vaes = h3_hybrid.h3_prestage({**job, "job_id": job_ids[2]}, core_decode=True, **{**base, "hybrid_components": ("video_vae", "audio_vae")})
-        check("a route that kept only the VAEs here keeps nothing now", only_vaes["hybrid_components"] == [], str(only_vaes["hybrid_components"]))
+        said = refusal(core_capabilities={key: value for key, value in stages.items() if key != bridge.CORE_H3_DECODE_CAPABILITY})
+        check("with no decode.h3 on the connected core the job is refused by name, and nothing is staged (the worker's two VAEs that used to take it are gone)",
+              "decode stage (decode.h3)" in said and "the connected core does not advertise it" in said and "nothing on this side decodes a clip" in said
+              and not (ROOT / "Temp" / "ipc_staging" / job_ids[1]).exists(), said[:200])
+        os.environ["ZETHUS_H3_CORE_DECODE"] = "0"
+        try:
+            said = refusal()
+        finally:
+            if real_word is None:
+                os.environ.pop("ZETHUS_H3_CORE_DECODE", None)
+            else:
+                os.environ["ZETHUS_H3_CORE_DECODE"] = real_word
+        check("ZETHUS_H3_CORE_DECODE=0 ends the job by name too, naming the word", "ZETHUS_H3_CORE_DECODE=0 turns the core's stage off" in said, said[:200])
 
-        plain = h3_hybrid.h3_prestage({**job, "job_id": job_ids[3]}, **base)
-        check("without core_decode the pre-stage is the one it always was", "decode_outputs" not in plain and plain["hybrid_components"] == list(COMPONENTS)
-              and "decode_stage" not in plain["staging"])
         routes = bridge.hybrid_component_routes({"component_routes": {"transformer": "native", "video_vae": "native", "audio_vae": "native"}}, [])
         check("the dispatch's reading: with no component kept here the core's own words stand",
               routes == {"transformer": "native", "video_vae": "native", "audio_vae": "native"}, str(routes))
     finally:
-        bridge.release_warm_encoders, qwen_tokens.prompt_token_ids = real_release, real_tokens
+        qwen_tokens.prompt_token_ids = real_tokens
         for name in job_ids:
             shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
 

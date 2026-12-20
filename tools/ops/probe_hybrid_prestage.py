@@ -1,9 +1,8 @@
-"""Z-110 + Z-141 probe: IPC v1.1/v1.2 + the explicit hybrid text pre-stage.
+"""The pre-stage of a row labelled hybrid (Z-110, Z-141, Z-845): this side stages a job's inputs, and the core runs every model stage.
 
-Proves, on the CPU with no torch model and no GPU (the encoders and the VRAM
-flush are injected, exactly as the design allows; the noise tape and the
-geometry cross-checks use the real CPU ``torch.Generator`` the reference
-engine draws with):
+Proves, on the CPU with no torch model and no GPU (the noise draw and the flush are injected where a section needs no torch
+model, the geometry cross-checks use the real CPU ``torch.Generator`` the reference engine draws with, and a tokenizer fixture
+stands in for the model store):
 
   A. protocol v1.2 - the new GenerateSpec fields (Z-110 tags 21-24, Z-141 tags
      25-31) encode/decode, and an older peer's frames still decode
@@ -14,36 +13,50 @@ engine draws with):
      and the descriptor the client sends defers rank/alpha to the file
   B. staging - safetensors written with a header the reader (and the core's own
      reader) understands, plus a manifest naming the job
-  C. ORDER - the states are staged and the resident pipeline is released with
-     gc.collect() before any handoff; the release reaches the worker's cache
-     through the PipelineCache registry, not by editing worker.py
-  D. hybrid routing + receipt - a manifest entry with mode "hybrid" routes the
-     job, the spec carries the staged refs and the camera/LoRA fields, and the
-     returned receipt says execution_mode "hybrid" with hybrid_components
-  E. benchmark refusal - a benchmark/strict job is refused, not hybridised
+  C. an LTX 2.5 row labelled hybrid - the core's own text stage or the job ends by
+     name: a connected core that does not take text.gemma4 ends the job before
+     anything reaches it, one that takes it runs the job whole; the route's reason
+     says that none of the entry's components runs on the Python worker, the
+     handoff spec still resolves LoRA descriptors into the store, and the real
+     flush releases every registered pipeline
   F. H3 geometry - the staged-tape geometry matches the reference engine's own
      frame ladder (snap_frames + the vendored normalize_frame_count) and the
      vendored unpack_audio_tokens shapes the audio latent
   G. H3 noise tape - the CPU generator draw is bit-stable per seed, seed
      sensitive, drawn in the reference's order (conditions -> video -> audio),
      and conditioning shapes shift the tape exactly as _prepare_condition_rows does
-  H. H3 pre-stage - h3_hybrid.h3_prestage stages context (BF16 bits), token
-     tags, both noise tensors and the manifest, refuses misaligned material,
-     and the handoff spec carries the v1.2 refs; a full dispatch through the
-     mock core routes hybrid and receipts it
+  H. H3 pre-stage - h3_hybrid.h3_prestage stages inputs only: the prompt's token
+     ids, a pictured job's pictures as raw pixels and a text-only job's noise
+     tape, with the manifest; nothing of the text is staged and no model runs; the
+     job asks the core to decode; a stage the core does not take, a size the
+     picture stage does not take and a prompt over the window are refused by name
+     before anything is staged; a misaligned tape is refused, and so is a benchmark job
   I. prestage timing (Z-112 item 4, Cursor 19:38) - the prestage wall is named
-     per phase (encoder load, encode, noise draw, stage writes, VRAM flush),
-     the total covers the named phases, a mock encoder without a self-reported
-     split still yields the breakdown, and the dispatch receipt adds the pipe
-     connect
+     per phase (tokenize, noise draw, stage writes, VRAM flush), the total covers
+     the named phases, and the dispatch receipt adds the pipe connect
+  J. the demote mechanism (Z-185 commit 1) - ``PipelineCache.demote()`` frees the
+     VRAM blocks and keeps the host weights; the flush reports the policy it ran and
+     defaults to full (Z-819 retired the choice; the worker's pre-stage that would
+     have made it is gone)
+  K. an H3 row labelled hybrid, through the mock core - the decision carries the
+     manifest's split, the core receives the ids and the tape and is asked to decode,
+     the post-stage only muxes, the receipt says native with nothing kept on this
+     side, a core that answers with latents alone fails the job by name, and one
+     that does not take a stage never sees the job
   L. staging release (Z-241) - a job's Temp/ipc_staging/<job>/ is removed when the job
      ends (finished, failed or cancelled; kept for a failed H3 decode, whose directory
-     holds the core's output latents, and by the diagnostic switch), the text cache
-     keeps its entry, the janitor ages out the gateway's own orphans and spares the
-     hand-named reference directories, and no job id reaches outside the staging root
+     holds the core's output latents, and by the diagnostic switch), the janitor ages
+     out the gateway's own orphans and spares the hand-named reference directories,
+     and no job id reaches outside the staging root
+
+Retired with the worker's pre-stage (handoff 2026-12-20): the staged Gemma text states and their stacking, the prompt-hash
+text cache and its cap (Z-185 commit 2, Z-197) and the route-component post-stage that ran the worker's two VAEs. The staged-text
+cache helpers remain in engine_bridge for a picture stage the dispatch no longer calls.
 
 Run:  python tools/ops/probe_hybrid_prestage.py
 """
+
+
 from __future__ import annotations
 
 import json
@@ -87,10 +100,9 @@ if str(BACKEND) not in sys.path:
 
 os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-hybrid-{os.getpid()}"
 os.environ.pop("ZETHUS_FORCE_ROUTE", None)
-# the prompt-hash text cache (Z-185 commit 2) persists across probe runs, which would turn
-# the seeded pre-stage sections into cache hits; every section that pins the encode path
-# runs with it off, and section_z185_text_cache exercises the cache explicitly
-os.environ["ZETHUS_TEXT_CACHE"] = "off"
+for _var in ("ZETHUS_FORCE_ROUTE", "ZETHUS_NATIVE_ROUTES", "ZETHUS_QWEN_CORE", "ZETHUS_H3_CORE_DECODE",
+             "ZETHUS_H3_CORE_PICTURES", "ZETHUS_H3_CORE_TAPE", "ZETHUS_GEMMA_CORE"):
+    os.environ.pop(_var, None)
 
 try:
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -112,6 +124,66 @@ def check(name: str, ok: bool, detail: str = "") -> bool:
     results.append({"check": name, "pass": bool(ok), "detail": detail})
     print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" - {detail}" if detail else ""), flush=True)
     return ok
+
+
+def tokenizer_fixture() -> Path:
+    """A WordLevel tokenizer that carries Qwen's <|endoftext|> and picture markers, beside a placeholder encoder file: what
+    ``h3_prestage`` tokenises with (``encoder_file``) when the model store is not required."""
+    import tempfile
+
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from app.engine import qwen_tokens
+
+    fixture = Path(tempfile.mkdtemp(prefix="hybrid_tokenizer_", dir=str(ROOT / "Temp")))
+    (fixture / "qwen3vl.safetensors").write_bytes(b"fixture: the core encodes the prompt; nothing reads this file")
+    vocab = {"<unk>": 0, "<|endoftext|>": qwen_tokens.TEXT_PAD, "<|vision_start|>": qwen_tokens.VISION_START,
+             "<|vision_end|>": qwen_tokens.VISION_END, "<|image_pad|>": qwen_tokens.IMAGE_PAD}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.save(str(fixture / qwen_tokens.TOKENIZER_FILE))
+    return fixture
+
+
+H3_STAGES = {"text.qwen3vl": "e2e_verified", "pictures.h3": "e2e_verified", "decode.h3": "e2e_verified"}
+H3_MODEL = "MiniMax-H3-FL2VA_int8_convrot"
+LTX_MODEL = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
+AMD = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+
+
+def quiet_tape(seed, geometry, shapes=None) -> dict:
+    """A noise tape of the geometry's exact shape (the real draw is pinned in section G)."""
+    import numpy as np
+
+    return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"]), dtype="<f4"),
+            "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+            "condition_noises": []}
+
+
+def mux_double(calls: list):
+    """``finalize`` as the post-stage takes it: no ffmpeg here. It records what it was handed and answers what the real one does."""
+    def finalize(job_id, frames, fps, codec, audio=None, sample_rate=None, **_more):
+        calls.append({"job_id": job_id, "frames": len(frames), "samples": None if audio is None else int(audio.shape[0]),
+                      "rate": sample_rate})
+        return {"url": f"/outputs/videos/{job_id}.mp4", "file": str(ROOT / "outputs" / "videos" / f"{job_id}.mp4"),
+                "bytes": 4096, "frames": len(frames), "duration_s": len(frames) / float(fps), "codec": codec}
+
+    return finalize
+
+
+def await_handshake(wanted: dict) -> dict:
+    """The mock core's answer once it is up; the capability cache is pinned for the caller's section (Z-572: a 5 s TTL under load
+    caches a miss and every later dispatch then routes as with no core)."""
+    from app.engine.ipc import routing
+
+    routing.CORE_CAPS_TTL_S = 3600.0
+    caps = None
+    for _attempt in range(40):
+        caps = routing.connected_core_capabilities(timeout_s=3.0, refresh=True)
+        if caps:
+            break
+        time.sleep(0.25)
+    return caps or {}
 
 
 def section_protocol() -> None:
@@ -243,46 +315,6 @@ def section_protocol_v13() -> None:
           deferred == bare)
 
 
-def section_real_contract() -> None:
-    """Z-110 follow-up: the staged block is the reference engine's own material for the text
-    conditioning head - 49 states of [1, tokens, 3840] stacked to [tokens, 3840, 49] plus the
-    0/1 mask - so the core can do the projection itself (its Z-091)."""
-    import numpy as np
-    from app.engine import engine_bridge
-
-    class Raw:
-        def __init__(self, tokens):
-            self.hidden_states = tuple(np.zeros((1, tokens, 3840), dtype="<f4") + i
-                                       for i in range(49))
-            self.attention_mask = np.ones((1, tokens), dtype="<f4")
-
-    stacked, mask = engine_bridge.stack_text_states(Raw(7))
-    check("49 Gemma states stack to [tokens, 3840, 49] float32 with the batch axis dropped",
-          stacked.shape == (7, 3840, 49) and stacked.dtype.str.endswith("f4"),
-          f"shape {stacked.shape} dtype {stacked.dtype}")
-    check("the attention mask rides beside the states as 0/1",
-          mask is not None and mask.shape == (7,) and float(mask.sum()) == 7.0,
-          f"mask shape {None if mask is None else mask.shape}")
-    check("the constants match the feature extractor (3840 x 49)",
-          engine_bridge.TEXT_STATE_EMBED_DIM == 3840
-          and engine_bridge.TEXT_STATE_LAYERS_PLUS_EMBED == 49)
-    # a wrong layer count or width is refused, not staged
-    class WrongLayers:
-        hidden_states = tuple(np.zeros((1, 4, 3840), dtype="<f4") for _ in range(20))
-        attention_mask = np.ones((1, 4), dtype="<f4")
-
-    class WrongDim:
-        hidden_states = tuple(np.zeros((1, 4, 512), dtype="<f4") for _ in range(49))
-        attention_mask = np.ones((1, 4), dtype="<f4")
-
-    for label, raw in (("20 states", WrongLayers()), ("a 512-wide state", WrongDim())):
-        try:
-            engine_bridge.stack_text_states(raw)
-            check(f"{label} is refused rather than staged", False, "no error")
-        except RuntimeError as exc:
-            check(f"{label} is refused rather than staged", True, str(exc)[:80])
-
-
 def section_staging() -> None:
     import numpy as np
     directory = staging.stage_dir(ROOT, "probe_staging")
@@ -311,143 +343,116 @@ def section_staging() -> None:
         check("a truncated staged file is refused", True, str(exc)[:80])
 
 
-def section_order_and_dispatch() -> None:
-    import numpy as np
+def section_ltx_hybrid_row() -> None:
+    """C: an LTX 2.5 row labelled hybrid (the Linux cells' entries). The worker's Gemma encoder, its staged states and their
+    cache are gone: the core's own text stage runs the job whole, or the job ends by name before anything reaches the core."""
     import tempfile
+
     from app.engine import engine_bridge
     from app.engine.ipc import mock_core
+    from app.engine.ipc import routing as _routing
+    from app.engine.ipc.native_client import ZethusCoreClient
 
-    # Z-114: the fixture's adapter name is now validated against ckpts/loras, so give it a
-    # real (temporary) store entry rather than a name that does not exist
     store = Path(tempfile.mkdtemp(prefix="hybrid_lora_", dir=str(ROOT / "Temp")))
     (store / "x.safetensors").write_bytes(b"stub")
     original_lora_dir = engine_bridge.lora_dir
     engine_bridge.lora_dir = lambda: store
-
-    order: list[str] = []
-
-    def fake_encode(job, note=None):
-        order.append("encode")
-        return {"text_hidden_states": np.ones((1, 4, 8), dtype="<f4"),
-                "negative_text_hidden_states": np.zeros((1, 4, 8), dtype="<f4"),
-                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+    original_instances = engine_bridge.PipelineCache._instances
+    real_prestage, real_ttl = engine_bridge.core_text_prestage, _routing.CORE_CAPS_TTL_S
 
     class FakeCache:
         def __init__(self):
-            self.key = "ltx25_distilled"
-            self.handle = object()
+            self.key, self.handle = "ltx25_distilled", object()
 
         def release(self):
-            order.append("release")
             self.key, self.handle = None, None
 
-    original_instances = engine_bridge.PipelineCache._instances
-    engine_bridge.PipelineCache._instances = {FakeCache()}
     try:
-        def fake_flush(note=None):
-            order.append("flush")
-            return {"pipelines_released": 1, "gc_collected": True, "cache_emptied": False}
-
-        job = {"job_id": "hybrid_1", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
-               "prompt": "a lighthouse", "negative_prompt": "blurry",
-               "resolution": "640x384", "steps": 2, "camera_motion": "zoomin",
-               "loras": [{"name": "x.safetensors", "strength": 0.8}]}
-        staged = engine_bridge.hybrid_prestage(job, emit=lambda e: None, encode=fake_encode,
-                                               flush=fake_flush, staging_root=ROOT)
-        check("the pre-stage encodes, then flushes - in that order",
-              order == ["encode", "flush"], str(order))
-        # the release lives inside the REAL flush: assert it reaches the registry's caches
         cached = FakeCache()
         engine_bridge.PipelineCache._instances = {cached}
         facts = engine_bridge._flush_worker_vram()
-        check("the real flush releases every registered pipeline and collects",
-              facts["pipelines_released"] == 1 and facts["gc_collected"] is True
-              and cached.key is None,
+        check("the real flush releases every registered pipeline, collects, and runs the full policy",
+              facts["pipelines_released"] == 1 and facts["gc_collected"] is True and facts["policy"] == "full" and cached.key is None,
               json.dumps(facts))
-        check("the staged file and the job manifest exist",
-              Path(staged["text_hidden_states_path"]).is_file()
-              and Path(staged["staging"]["dir"], "manifest.json").is_file()
-              and staged["staging"]["text_hidden_states"]["shape"] == [1, 4, 8],
-              str(staged["text_hidden_states_path"]))
-        check("the negative prompt is staged too when one exists",
-              "negative_text_hidden_states_path" in staged,
-              str(staged.get("negative_text_hidden_states_path")))
 
-        # the handoff spec carries everything the core needs
-        client = engine_bridge.ZethusCoreClient if hasattr(engine_bridge, "ZethusCoreClient") else None
-        from app.engine.ipc.native_client import ZethusCoreClient
-        spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
-                                              {**job, **staged})
-        # M1-060 (c108071d): a staged text handoff carries the move INSIDE the prompt tokens, so the
-        # core refuses any camera_motion but "static" on that route (ipc_engine.cpp 499-505:
-        # "the staged text carries no move"). The check reads the staged handoff, so its word is
-        # "static"; the raw preset is pinned on the unstaged path by probe_h3_camera_motion.py.
-        check("the handoff spec carries the staged refs, the staged route's camera word and the LoRA "
-              "descriptors (path resolved into the store, rank/alpha deferred to the file)",
-              spec.get("text_hidden_states", {}).get("path") == staged["text_hidden_states_path"]
-              and spec.get("negative_text_hidden_states", {}).get("path")
-              == staged["negative_text_hidden_states_path"]
+        job = {"job_id": "hybrid_1", "model_id": LTX_MODEL, "prompt": "a lighthouse", "negative_prompt": "blurry",
+               "resolution": "640x384", "steps": 2, "camera_motion": "static",
+               "loras": [{"name": "x.safetensors", "strength": 0.8}]}
+        staged_route = {**job, "text_hidden_states_path": str(ROOT / "Temp" / "not-read-by-this-probe.safetensors")}
+        spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient), staged_route)
+        # M1-060 (c108071d): a staged text handoff carries the move INSIDE the prompt tokens, so the core refuses any camera_motion
+        # but "static" on that route. The check reads the staged handoff, so its word is "static".
+        check("the handoff spec of a staged-text route carries the staged ref, that route's camera word and the LoRA descriptors "
+              "(path resolved into the store, rank/alpha deferred to the file)",
+              spec.get("text_hidden_states", {}).get("path") == staged_route["text_hidden_states_path"]
               and spec.get("camera_motion") == "static"
-              and spec.get("loras") == [{"name": "x.safetensors", "strength": 0.8,
-                                         "path": str(store / "x.safetensors"),
-                                         "rank": 0, "alpha": 0}],
+              and spec.get("loras") == [{"name": "x.safetensors", "strength": 0.8, "path": str(store / "x.safetensors"),
+                                         "rank": 0, "alpha": 0.0}],
               json.dumps(spec, default=str)[:170])
 
-        # benchmark refusal
-        try:
-            engine_bridge.hybrid_prestage({**job, "benchmark": True}, emit=lambda e: None,
-                                          encode=fake_encode, flush=fake_flush, staging_root=ROOT)
-            check("a benchmark job is refused the hybrid route", False, "not refused")
-        except engine_bridge.HybridStagingRefused as exc:
-            check("a benchmark job is refused the hybrid route", True, str(exc)[:90])
-
-        # the full dispatch through a live mock core, routed by a hybrid manifest entry
         manifest = ROOT / "Temp" / "hybrid_routes.json"
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
-                                        "routes": [{"family": "ltx25_distilled",
-                                                    "capability_cell": HOST_CELL,
-                                                    "mode": "hybrid",
+                                        "routes": [{"family": "ltx25_distilled", "capability_cell": HOST_CELL, "mode": "hybrid",
                                                     "hybrid_components": ["text_encoder"],
                                                     "accepts": {"kind": "two_stage", "adapters": True},   # Z-411: an entry without it takes no input
-                                                    "qualification": "e2e_verified",
-                                                    "reason": "probe hybrid"}]}), encoding="utf-8")
+                                                    "qualification": "e2e_verified", "reason": "probe hybrid"}]}), encoding="utf-8")
         os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
-        real_prestage = engine_bridge.hybrid_prestage
-        engine_bridge.hybrid_prestage = lambda job, *, emit, **_kwargs: real_prestage(
-            job, emit=emit, encode=fake_encode, flush=fake_flush, staging_root=ROOT)
+        real_text = engine_bridge.core_text_prestage
+
+        def token_stage(job, *, emit, **_more):
+            """The core's text stage as this box runs it without a Gemma tokenizer: the prompt's ids, nothing staged, nothing kept."""
+            return {"text_token_ids": [1, 2, 3], "hybrid_components": [], "flush": {"policy": "full"},
+                    "staging": {"family": "ltx25_distilled", "text_stage": "probe_tokens", "tokens": 3},
+                    "prestage_breakdown": {"phases_ms": {"tokenize_ms": 0.0}, "total_ms": 0.0}}
+
+        engine_bridge.core_text_prestage = token_stage
         try:
-            ctl, evt = P.control_endpoint(), P.event_endpoint()
-            mock = mock_core.MockZethusCore(ctl, evt,
-                                            capabilities={"model.ltx25_distilled": "e2e_verified"},
-                                            steps=2, step_seconds=0.03)
-            mock.start()
-            time.sleep(0.2)
-            try:
-                order.clear()                      # only the dispatch call's ordering matters here
-                events: list[dict] = []
-                # Z-411: the core defines no camera move but static on this route, so a job that carries one goes to the worker
-                result = engine_bridge.dispatch_generate({**job, "camera_motion": "static"}, emit=events.append,
-                                                        hardware={"vendor": "AMD", "backend": "rocm",
-                                                                  "device": "AMD Radeon RX 7900 XTX"})
-                route = next(e for e in events if e.get("event") == "route_selected")["route"]
-                check("a hybrid manifest entry routes the job (mode hybrid, reason names the component)",
-                      route["mode"] == "hybrid" and "text_encoder" in route["reason"],
-                      route["reason"][:110])
-                check("the receipt says hybrid and names the component route",
-                      result is not None and result.get("execution_mode") == "hybrid"
-                      and result.get("hybrid_components") == ["text_encoder"]
-                      and result.get("component_routes", {}).get("text_encoder")
-                      == "python_compatibility",
-                      json.dumps({k: result.get(k) for k in ("execution_mode", "hybrid_components",
-                                                             "component_routes")})[:170])
-                check("the pre-stage ran before the core was handed the job",
-                      order == ["encode", "flush"], str(order))
-            finally:
-                mock.stop()
+            for label, offered, needle in (("a core that does not advertise text.gemma4", {"model.ltx25_distilled": "e2e_verified"}, None),
+                                           ("a core that advertises text.gemma4", {"model.ltx25_distilled": "e2e_verified",
+                                                                                    "text.gemma4": "e2e_verified"}, "taken")):
+                _routing.reset_core_caps_cache()                 # a partial reset is not a reset since Z-202
+                mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(), capabilities=offered,
+                                                steps=2, step_seconds=0.03)
+                mock.start()
+                try:
+                    caps = await_handshake(offered)
+                    check(f"the mock core answers its handshake ({label})",
+                          caps.get("model.ltx25_distilled") == "e2e_verified", str(caps)[:120])
+                    events: list[dict] = []
+                    result, got = None, "returned a result"
+                    try:
+                        result = engine_bridge.dispatch_generate(dict(job), emit=events.append, hardware=dict(AMD))
+                    except engine_bridge.HybridStagingRefused as exc:
+                        got = str(exc)
+                    route = next(e for e in events if e.get("event") == "route_selected")["route"]
+                    check("a hybrid manifest entry routes the job, and its reason names the component and says none of them runs on "
+                          "the Python worker",
+                          route["mode"] == "hybrid" and "text_encoder (pre-stage)" in route["reason"]
+                          and "none of them runs on the Python worker" in route["reason"] and "stays on the Python worker" not in route["reason"],
+                          route["reason"][:170])
+                    if needle is None:
+                        check(f"{label}: the job ends in the pre-stage by name - the core does not take the text stage - and nothing "
+                              "reaches the core",
+                              result is None and got.startswith("ltx25_distilled: the core does not take this job's text stage (text.gemma4)")
+                              and "the connected core does not advertise it" in got and "nothing on this side encodes text" in got
+                              and not mock.received_specs, got[:260])
+                    else:
+                        routes = (result or {}).get("component_routes") or {}
+                        check(f"{label}: the prompt goes to the core as token ids, nothing is staged or kept, and the receipt says native",
+                              isinstance(result, dict) and result.get("execution_mode") == "native" and result.get("hybrid_components") == []
+                              and "text_encoder" not in routes and "python_compatibility" not in routes.values()
+                              and len(mock.received_specs) == 1 and mock.received_specs[0].get("text_token_ids", {}).get("inline_bytes")
+                              and "text_hidden_states" not in mock.received_specs[0]
+                              and (result.get("staging") or {}).get("dir") is None,
+                              json.dumps({k: (result or {}).get(k) for k in ("execution_mode", "hybrid_components", "component_routes")})[:200])
+                finally:
+                    mock.stop()
         finally:
-            engine_bridge.hybrid_prestage = real_prestage
+            engine_bridge.core_text_prestage = real_text
             os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
             manifest.unlink(missing_ok=True)
+            _routing.CORE_CAPS_TTL_S = real_ttl
+            _routing.reset_core_caps_cache()
     finally:
         engine_bridge.PipelineCache._instances = original_instances
         engine_bridge.lora_dir = original_lora_dir
@@ -567,236 +572,233 @@ def section_h3_noise() -> None:
 
 
 def section_h3_prestage() -> None:
-    """H: the pre-stage flow with everything heavy injected - staging layout, the
-    handoff spec, the misalignment refusals, and the benchmark refusal."""
+    """H: the pre-stage with the heavy parts injected (the noise draw, the flush, the tokenizer) - what it stages, what it refuses by
+    name, and the handoff spec. No model runs: the core encodes the prompt, makes the pictures and decodes the clip."""
+    import shutil
+    import struct
+
     import numpy as np
-    from app.engine import engine_bridge, h3_hybrid
-    from app.engine.ipc import staging
+    from PIL import Image
+
+    from app.engine import engine_bridge, h3_hybrid, qwen_tokens
     from app.engine.ipc.native_client import ZethusCoreClient
 
+    fixture = tokenizer_fixture()
+    encoder = fixture / "qwen3vl.safetensors"
     order: list[str] = []
-
-    def fake_encode(job, note=None, items=()):
-        order.append("encode")
-        order.append(f"items:{len(items)}")
-        return {"context": np.ones((1, 9, 8), dtype="<u2"),      # bf16-bit-shaped payload
-                "token_tags": np.ones((1, 9), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+    refused_ids = [f"h3_refused_{index}" for index in range(7)]
+    for job_id in [*refused_ids, "h3_pre_1", "h3_pre_bad", "h3_pre_core_tape", "h3_pre_fasth3", "h3_pre_first"]:
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / job_id, ignore_errors=True)
 
     def fake_draw(seed, geometry, condition_shapes=None):
         order.append("draw")
-        return {"video_noise": np.full((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                        geometry["latent_w"]), 0.5, dtype="<f4"),
+        return {"video_noise": np.full((1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"]), 0.5, dtype="<f4"),
                 "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": [np.full(shape, 0.25, dtype="<f4")
-                                     for shape in (condition_shapes or ())]}
+                "condition_noises": []}
 
     def fake_flush(note=None):
         order.append("flush")
         return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
 
-    conditioning = [{"anchor": "first", "latent": np.full((1, 24, 1, 30, 52), 0.75, dtype="<f4"),
-                     "shape": (1, 24, 1, 30, 52), "timestep": h3_hybrid.VISUAL_COND_TIMESTEP,
-                     "presentation": np.zeros((1, 30, 52, 3), dtype="<f4")}]
-    job = {"job_id": "h3_pre_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
-           "prompt": "a lantern festival at night", "resolution": "832x480",
-           "frames": 22, "steps": 8, "seed": 1234,
-           "image_b64": "data:image/png;base64,AAAA"}   # the conditioning the probe injects
-    staged = h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode, draw=fake_draw,
-                                   flush=fake_flush, conditions=conditioning, staging_root=ROOT)
-    check("the pre-stage encodes (with the condition shown to the encoder), draws, then flushes",
-          order == ["encode", "items:1", "draw", "flush"], str(order))
-    check("the staged tape files exist with the exact geometry",
-          Path(staged["initial_video_noise_path"]).is_file()
-          and staging.read_safetensors(staged["initial_video_noise_path"])["video_noise"].shape
-          == (1, 24, 7, 30, 52)
-          and staging.read_safetensors(staged["initial_audio_noise_path"])["audio_noise"].shape
-          == (1, 32, 2, 42))
-    header, _data = staging.read_safetensors_header(staged["text_hidden_states_path"])
-    tags_read = staging.read_safetensors(staged["text_token_tags_path"])["token_tags"]
-    check("the context stages as BF16 bits and the tags as I32",
-          header["hidden_states"]["dtype"] == "BF16" and header["hidden_states"]["shape"] == [1, 9, 8]
-          and tags_read.dtype.str.endswith("i4") and tags_read.shape == (1, 9),
-          json.dumps(header))
-    cond = staging.read_safetensors(staged["first_frame_latent_path"])
-    manifest = json.loads(Path(staged["staging"]["dir"], "manifest.json").read_text(encoding="utf-8"))
-    check("the conditioning latent stages with its noise-aug draw and manifest metadata",
-          set(cond) == {"latent", "cond_noise"}
-          and cond["latent"].shape == (1, 24, 1, 30, 52)
-          and manifest["first_frame_latent"]["anchor"] == "first"
-          and abs(manifest["first_frame_latent"]["timestep"]
-                  - h3_hybrid.VISUAL_COND_TIMESTEP) < 1e-9,
-          json.dumps(manifest.get("first_frame_latent", {})))
-    check("the manifest names the job, the prompt, the seed and the geometry",
-          manifest["job_id"] == "h3_pre_1" and manifest["prompt"] == job["prompt"]
-          and manifest["seed"] == 1234 and manifest["geometry"]["latent_t"] == 7
-          and manifest["geometry"]["audio_t"] == 42)
-    check("the default component list is the pre-stage's own and veda resolves to auto on the wire",
-          staged["hybrid_components"] == ["text_encoder"]
-          and staged["attention_mode"] == "auto"
-          and staged["attention_requested"] == "veda"
-          and manifest.get("attention_requested") == "veda"
-          and manifest.get("attention_mode") == "auto",
-          f"wire {staged.get('attention_mode')} / asked {staged.get('attention_requested')}")
-    # the route's own split flows through when the dispatch hands it in (Cursor 17:50 A):
-    staged_routed = h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode,
-                                          draw=fake_draw, flush=fake_flush,
-                                          conditions=[], staging_root=ROOT,
-                                          hybrid_components=("text_encoder", "video_vae",
-                                                             "audio_vae"))
-    check("a route-driven component list is carried verbatim into the staged dict",
-          staged_routed["hybrid_components"] == ["text_encoder", "video_vae", "audio_vae"],
-          str(staged_routed["hybrid_components"]))
-    import shutil
-    shutil.rmtree(staged_routed["staging"]["dir"], ignore_errors=True)
-    # the FastH3 Omni student (Lead directive 19:30) rides the same pre-stage: its
-    # family default is vsa, which stages as auto on today's core with the request
-    # recorded, and the manifest names the fasth3 family
-    staged_fasth3 = h3_hybrid.h3_prestage(
-        {**job, "model_id": "fasth3-omni-8-step-v1-pruned_rank8_int8_convrot",
-         "job_id": "h3_pre_fasth3"},
-        emit=lambda e: None, encode=fake_encode, draw=fake_draw, flush=fake_flush,
-        conditions=[], staging_root=ROOT)
-    check("a FastH3 Omni job rides the same pre-stage: vsa requested, auto on the wire",
-          staged_fasth3["staging"]["family"] == "h3_fasth3_omni"
-          and staged_fasth3["attention_requested"] == "vsa"
-          and staged_fasth3["attention_mode"] == "auto"
-          and json.loads(Path(staged_fasth3["staging"]["dir"], "manifest.json")
-                         .read_text(encoding="utf-8"))["family"] == "h3_fasth3_omni",
-          f"family {staged_fasth3['staging']['family']} / "
-          f"wire {staged_fasth3['attention_mode']}")
-    shutil.rmtree(staged_fasth3["staging"]["dir"], ignore_errors=True)
-    spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
-                                           {**job, **staged})
-    check("the handoff spec carries the v1.2 refs (tags, both noise tapes, condition, attention)",
-          spec.get("text_hidden_states", {}).get("path") == staged["text_hidden_states_path"]
-          and spec.get("text_token_tags", {}).get("path") == staged["text_token_tags_path"]
-          and spec.get("initial_video_noise", {}).get("path") == staged["initial_video_noise_path"]
-          and spec.get("initial_audio_noise", {}).get("path") == staged["initial_audio_noise_path"]
-          and spec.get("first_frame_latent", {}).get("path") == staged["first_frame_latent_path"]
-          and spec.get("attention_mode") == staged["attention_mode"],
-          json.dumps(spec, default=str)[:200])
-    # misaligned material is refused: tags that do not match the context tokens
-    def bad_tags(job, note=None, items=()):
-        return {"context": np.ones((1, 9, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 4), dtype="<i8"), "prompt": "p", "family": "h3_fl2va"}
-
-    base = dict(emit=lambda e: None, encode=fake_encode, draw=fake_draw,
-                flush=fake_flush, conditions=[], staging_root=ROOT)
-    for label, overrides in (("a misaligned tape", {"draw": lambda s, g, c=None: {
-                                "video_noise": np.zeros((1, 24, 3, 30, 52), dtype="<f4"),
-                                "audio_noise": np.zeros((1, 32, 2, 42), dtype="<f4"),
-                                "condition_noises": []}}),
-                             ("a misaligned tag count", {"encode": bad_tags})):
-        try:
-            h3_hybrid.h3_prestage(job, **{**base, **overrides})
-            check(f"{label} is refused rather than staged", False, "no error")
-        except RuntimeError as exc:
-            check(f"{label} is refused rather than staged", True, str(exc)[:80])
+    job = {"job_id": "h3_pre_1", "model_id": H3_MODEL, "prompt": "a lantern festival at night", "resolution": "832x480",
+           "frames": 22, "steps": 8, "seed": 1234}
+    base = dict(emit=lambda e: None, draw=fake_draw, flush=fake_flush, staging_root=ROOT, encoder_file=encoder,
+                core_capabilities=H3_STAGES)
     try:
-        h3_hybrid.h3_prestage({**job, "benchmark": True}, **base)
-        check("a benchmark H3 job is refused the hybrid route", False, "not refused")
-    except engine_bridge.HybridStagingRefused:
-        check("a benchmark H3 job is refused the hybrid route", True)
-    import shutil
-    shutil.rmtree(staged["staging"]["dir"], ignore_errors=True)
+        staged = h3_hybrid.h3_prestage(job, **base)
+        directory = Path(staged["staging"]["dir"])
+        ids = qwen_tokens.prompt_token_ids(encoder, job["prompt"])
+        check("the pre-stage draws the tape, then flushes - in that order - and encodes nothing (the core encodes the prompt)",
+              order == ["draw", "flush"], str(order))
+        check("the staged tape files exist with the exact geometry",
+              Path(staged["initial_video_noise_path"]).is_file()
+              and staging.read_safetensors(staged["initial_video_noise_path"])["video_noise"].shape == (1, 24, 7, 30, 52)
+              and staging.read_safetensors(staged["initial_audio_noise_path"])["audio_noise"].shape == (1, 32, 2, 42))
+        check("nothing of the text is staged: the ids ride the job, and the directory holds the two tapes and the manifest only",
+              staged["text_token_ids"] == ids
+              and sorted(p.name for p in directory.iterdir()) == ["audio_noise.safetensors", "manifest.json", "video_noise.safetensors"]
+              and "text_hidden_states_path" not in staged and "text_token_tags_path" not in staged and "text_cache" not in staged["staging"],
+              str(sorted(p.name for p in directory.iterdir())))
+        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+        check("the manifest names the job, the prompt, the seed, the geometry and the core's stages",
+              manifest["job_id"] == "h3_pre_1" and manifest["prompt"] == job["prompt"] and manifest["seed"] == 1234
+              and manifest["geometry"]["latent_t"] == 7 and manifest["geometry"]["audio_t"] == 42
+              and manifest["text_stage"] == "core_qwen3vl" and manifest["decode_stage"] == "core" and manifest["tokens"] == len(ids)
+              and manifest["token_ids_sha256"] == engine_bridge.text_token_ids_digest(ids),
+              json.dumps({k: v for k, v in manifest.items() if k != "geometry"}))
+        check("the pre-stage keeps no component (every stage is the core's), and veda resolves to auto on the wire",
+              staged["hybrid_components"] == [] and staged["decode_outputs"] is True
+              and staged["attention_mode"] == "auto" and staged["attention_requested"] == "veda"
+              and manifest.get("attention_requested") == "veda" and manifest.get("attention_mode") == "auto",
+              f"components {staged['hybrid_components']} / wire {staged.get('attention_mode')} / asked {staged.get('attention_requested')}")
+        staged_fasth3 = h3_hybrid.h3_prestage({**job, "model_id": "fasth3-omni-8-step-v1-pruned_rank8_int8_convrot",
+                                               "job_id": "h3_pre_fasth3"}, **base)
+        check("a FastH3 Omni job rides the same pre-stage: vsa requested, auto on the wire",
+              staged_fasth3["staging"]["family"] == "h3_fasth3_omni" and staged_fasth3["attention_requested"] == "vsa"
+              and staged_fasth3["attention_mode"] == "auto"
+              and json.loads((Path(staged_fasth3["staging"]["dir"]) / "manifest.json").read_text(encoding="utf-8"))["family"]
+              == "h3_fasth3_omni",
+              f"family {staged_fasth3['staging']['family']} / wire {staged_fasth3['attention_mode']}")
+        shutil.rmtree(staged_fasth3["staging"]["dir"], ignore_errors=True)
+        spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient), {**job, **staged})
+        check("the handoff spec carries the ids, both noise tapes, the attention mode and the request to decode - and no staged text",
+              spec.get("text_token_ids", {}).get("inline_bytes") == struct.pack(f"<{len(ids)}i", *ids)
+              and spec.get("initial_video_noise", {}).get("path") == staged["initial_video_noise_path"]
+              and spec.get("initial_audio_noise", {}).get("path") == staged["initial_audio_noise_path"]
+              and spec.get("attention_mode") == "auto" and spec.get("decode_outputs") is True
+              and "text_hidden_states" not in spec and "text_token_tags" not in spec,
+              json.dumps(spec, default=str)[:200])
+
+        picture = fixture / "first.png"
+        Image.new("RGB", (640, 360), (200, 120, 40)).save(picture)
+        order.clear()
+        pictured = h3_hybrid.h3_prestage({**job, "job_id": "h3_pre_first", "image_path": str(picture)}, **base)
+        with_pictures = qwen_tokens.prompt_token_ids_with_pictures(encoder, job["prompt"], 1)
+        pixels = Path(pictured["first_picture_rgb_path"]).read_bytes()
+        check("a job with a first picture: the picture is staged as raw pixels at the job's size, the ids carry one placeholder, "
+              "and no tape is staged (the core's picture stage draws it)",
+              order == ["flush"] and len(pixels) == 832 * 480 * 3
+              and pixels == h3_hybrid.picture_pixels(None, str(picture), width=832, height=480)
+              and pictured["text_token_ids"] == with_pictures and qwen_tokens.IMAGE_PAD in with_pictures
+              and "initial_video_noise_path" not in pictured and pictured["staging"]["picture_stage"] == "core"
+              and [p["anchor"] for p in pictured["staging"]["pictures"]] == ["first"],
+              f"order {order} pixels {len(pixels)} ids {len(with_pictures)}")
+        shutil.rmtree(pictured["staging"]["dir"], ignore_errors=True)
+        order.clear()
+        core_tape = h3_hybrid.h3_prestage({**job, "job_id": "h3_pre_core_tape"},
+                                          **{**base, "core_capabilities": {**H3_STAGES, "tape.h3": "e2e_verified"}})
+        check("a core that draws the tape (tape.h3): nothing of the tape is staged, the ids still go, and the manifest says the core "
+              "draws it",
+              order == ["flush"] and "initial_video_noise_path" not in core_tape and core_tape["text_token_ids"] == ids
+              and core_tape["staging"]["noise_tape"] == "core"
+              and sorted(p.name for p in Path(core_tape["staging"]["dir"]).iterdir()) == ["manifest.json"],
+              f"order {order} files {sorted(p.name for p in Path(core_tape['staging']['dir']).iterdir())}")
+        shutil.rmtree(core_tape["staging"]["dir"], ignore_errors=True)
+
+        def bad_draw(seed, geometry, shapes=None):
+            return {"video_noise": np.zeros((1, 24, 3, 30, 52), dtype="<f4"), "audio_noise": np.zeros((1, 32, 2, 42), dtype="<f4"),
+                    "condition_noises": []}
+
+        try:
+            h3_hybrid.h3_prestage({**job, "job_id": "h3_pre_bad"}, **{**base, "draw": bad_draw})
+            check("a misaligned tape is refused rather than staged", False, "no error")
+        except RuntimeError as exc:
+            check("a misaligned tape is refused rather than staged",
+                  h3_hybrid.H3_FAMILY in str(exc) and "shape" in str(exc), str(exc)[:90])
+        try:
+            h3_hybrid.h3_prestage({**job, "benchmark": True}, **base)
+            check("a benchmark H3 job is refused the hybrid route", False, "not refused")
+        except engine_bridge.HybridStagingRefused:
+            check("a benchmark H3 job is refused the hybrid route", True)
+
+        def without(*names: str) -> dict:
+            return {key: value for key, value in H3_STAGES.items() if key not in names}
+
+        for index, (label, capabilities, words, extra, needles) in enumerate((
+            ("no text.qwen3vl", without("text.qwen3vl"), {}, {},
+             ("text stage (text.qwen3vl)", "the connected core does not advertise it", "nothing on this side encodes text")),
+            ("no pictures.h3, a job with a first picture", without("pictures.h3"), {}, {"image_path": str(picture)},
+             ("pictures stage (pictures.h3)", "the connected core does not advertise it", "nothing on this side makes a job's pictures")),
+            ("no decode.h3", without("decode.h3"), {}, {},
+             ("decode stage (decode.h3)", "the connected core does not advertise it", "nothing on this side decodes a clip")),
+            ("ZETHUS_QWEN_CORE=0", H3_STAGES, {"ZETHUS_QWEN_CORE": "0"}, {},
+             ("text stage (text.qwen3vl)", "ZETHUS_QWEN_CORE=0 turns the core's stage off")),
+            ("ZETHUS_H3_CORE_DECODE=0", H3_STAGES, {"ZETHUS_H3_CORE_DECODE": "0"}, {},
+             ("decode stage (decode.h3)", "ZETHUS_H3_CORE_DECODE=0 turns the core's stage off")),
+            ("a picture job whose size is not a multiple of 16", H3_STAGES, {}, {"image_path": str(picture), "resolution": "804x480"},
+             ("multiple of 16 (804x480 is not)", "nothing on this side makes a job's pictures")),
+            ("a prompt over the core's window", H3_STAGES, {}, {"prompt": "lantern " * 2100},
+             ("is 2100 tokens, more than the core's window (2048)", "nothing on this side encodes text")),
+        )):
+            job_id = f"h3_refused_{index}"
+            saved = {name: os.environ.get(name) for name in words}
+            for name, value in words.items():
+                os.environ[name] = value
+            try:
+                h3_hybrid.h3_prestage({**job, "job_id": job_id, **extra}, **{**base, "core_capabilities": capabilities})
+                said, ok = "returned a result", False
+            except engine_bridge.HybridStagingRefused as exc:
+                said = str(exc)
+                ok = all(needle in said for needle in needles) and not (ROOT / "Temp" / "ipc_staging" / job_id).exists()
+            finally:
+                for name, value in saved.items():
+                    if value is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = value
+            check(f"{label}: refused by name before anything is staged, and the reason says nothing on this side runs the stage", ok, said[:240])
+        check("the worker's encoders, the conditioning latents and the two VAEs are gone from h3_hybrid, and the pre-stage stages inputs only",
+              not [name for name in ("encode_prompt_standalone", "encode_conditioning_latents", "load_standalone_vaes", "h3_poststage",
+                                     "_encode_prompt_worker", "_encode_prompt_via_child", "_run_h3_child", "native_video_decode")
+                   if hasattr(h3_hybrid, name)]
+              and not [name for name in ("_encode_text_hidden_states_worker", "_encode_text_via_child", "_encode_text_warm",
+                                         "release_warm_encoders", "stack_text_states", "_hybrid_flush_policy")
+                       if hasattr(engine_bridge, name)]
+              and "_text_cache_" not in Path(h3_hybrid.__file__).read_text(encoding="utf-8"),
+              "names still in the tree")
+    finally:
+        for job_id in [*refused_ids, "h3_pre_1", "h3_pre_bad", "h3_pre_core_tape"]:
+            shutil.rmtree(ROOT / "Temp" / "ipc_staging" / job_id, ignore_errors=True)
+        shutil.rmtree(fixture, ignore_errors=True)
 
 
 def section_prestage_timing() -> None:
-    """Z-112 item 4 (Cursor 19:38): about 10 s of every hybrid job sat between
-    route_selected and the core handoff named by no receipt field. The prestage now
-    names its phases - the encoder load, the encode, the noise draw, the staging
-    writes and the VRAM flush - and the dispatch adds the pipe connect."""
+    """I, Z-112 item 4 (Cursor 19:38): the wall between route_selected and the core handoff is named per phase - the tokenize, the
+    noise draw, the staging writes and the VRAM flush - and the dispatch adds the pipe connect."""
     import shutil
 
-    import numpy as np
-    from app.engine import engine_bridge, h3_hybrid
+    from app.engine import h3_hybrid
 
-    def timed_encode(job, note=None, items=()):
+    fixture = tokenizer_fixture()
+    stages_root = ROOT
+
+    def slow_draw(seed, geometry, shapes=None):
         time.sleep(0.03)
-        return {"context": np.ones((1, 6, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va",
-                # the load share the real standalone load reports (Z-112 item 4)
-                "encoder_load_ms": 5.0}
-
-    def quiet_encode(job, note=None, items=()):
-        return {"context": np.ones((1, 6, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+        return quiet_tape(seed, geometry, shapes)
 
     def slow_flush(note=None):
         time.sleep(0.02)
         return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
 
-    def quiet_draw(seed, geometry, shapes=None):
-        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                         geometry["latent_w"]), dtype="<f4"),
-                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": []}
-
-    job = {"job_id": "h3_pre_timing", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
-           "prompt": "a paper lantern rises", "resolution": "832x480",
+    job = {"job_id": "h3_pre_timing", "model_id": H3_MODEL, "prompt": "a paper lantern rises", "resolution": "832x480",
            "frames": 22, "steps": 8, "seed": 1234}
-    base = dict(emit=lambda e: None, draw=quiet_draw, flush=slow_flush,
-                conditions=[], staging_root=ROOT)
-    staged = h3_hybrid.h3_prestage(job, encode=timed_encode, **base)
-    breakdown = staged.get("prestage_breakdown") or {}
-    phases = breakdown.get("phases_ms") or {}
-    check("the h3 prestage attaches a per-phase breakdown with the schema tag",
-          breakdown.get("schema") == "zethus.prestage_breakdown/1"
-          and set(phases) == {"encode_ms", "noise_draw_ms", "stage_write_ms", "flush_ms"}
-          and (breakdown.get("subshares_ms") or {}).get("encoder_load_ms") == 5.0,
-          json.dumps(breakdown))
-    check("encode_ms is the measured wall of the encode call and the load share sits inside it",
-          phases.get("encode_ms", 0.0) >= 30.0
-          and 0.0 < (breakdown.get("subshares_ms") or {}).get("encoder_load_ms", 0.0)
-          <= phases.get("encode_ms", 0.0),
-          f"encode_ms {phases.get('encode_ms')} / load subshare "
-          f"{(breakdown.get('subshares_ms') or {}).get('encoder_load_ms')}")
-    check("the flush phase measures the injected flush's own wall",
-          phases.get("flush_ms", 0.0) >= 20.0, f"flush_ms {phases.get('flush_ms')}")
-    check("the breakdown total covers every named phase (subshares are refinements, not additions)",
-          # each phase is rounded to 0.1 ms on its own, so the named sum can pass the total by up to half a step per phase
-          breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05 * (len(phases) + 1),
-          f"total {breakdown.get('total_ms')} vs named sum {round(sum(phases.values()), 1)}")
-    # an encoder that does not report its own split (a mock) must not break the breakdown
-    staged_quiet = h3_hybrid.h3_prestage(job, encode=quiet_encode, **base)
-    quiet_breakdown = staged_quiet.get("prestage_breakdown") or {}
-    check("an encoder with no self-reported split still yields a breakdown, without the load subshare",
-          quiet_breakdown.get("schema") == "zethus.prestage_breakdown/1"
-          and quiet_breakdown.get("subshares_ms") == {} and "encode_ms" in (quiet_breakdown.get("phases_ms") or {}),
-          json.dumps(quiet_breakdown))
-
-    # the Z-110 (LTX/Gemma) text pre-stage names the same three candidates
-    def z110_encode(job, note=None):
-        return {"text_hidden_states": np.ones((1, 4, 8), dtype="<f4"),
-                "negative_text_hidden_states": np.zeros((1, 4, 8), dtype="<f4"),
-                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
-
-    ltx = engine_bridge.hybrid_prestage(
-        {"job_id": "ltx_pre_timing", "model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
-         "prompt": "waves against a sea wall", "steps": 8, "seed": 7},
-        emit=None, encode=z110_encode, flush=slow_flush, staging_root=ROOT)
-    ltx_breakdown = ltx.get("prestage_breakdown") or {}
-    ltx_phases = ltx_breakdown.get("phases_ms") or {}
-    check("the Z-110 text pre-stage attaches the same breakdown (encode, stage_write, flush)",
-          ltx_breakdown.get("schema") == "zethus.prestage_breakdown/1"
-          and {"encode_ms", "stage_write_ms", "flush_ms"} <= set(ltx_phases)
-          and ltx_breakdown.get("total_ms", 0.0) >= sum(ltx_phases.values()) - 0.05,
-          json.dumps(ltx_breakdown))
-    for directory in (staged.get("staging", {}).get("dir"),
-                      staged_quiet.get("staging", {}).get("dir"),
-                      ltx.get("staging", {}).get("dir")):
-        if directory:
-            shutil.rmtree(directory, ignore_errors=True)
+    base = dict(emit=lambda e: None, draw=slow_draw, flush=slow_flush, staging_root=stages_root,
+                encoder_file=fixture / "qwen3vl.safetensors", core_capabilities=H3_STAGES)
+    try:
+        staged = h3_hybrid.h3_prestage(job, **base)
+        breakdown = staged.get("prestage_breakdown") or {}
+        phases = breakdown.get("phases_ms") or {}
+        check("the h3 prestage attaches a per-phase breakdown with the schema tag, and names no encode",
+              breakdown.get("schema") == "zethus.prestage_breakdown/1"
+              and set(phases) == {"tokenize_ms", "noise_draw_ms", "stage_write_ms", "flush_ms"}
+              and breakdown.get("subshares_ms") == {},
+              json.dumps(breakdown))
+        check("noise_draw_ms is the measured wall of the draw call", phases.get("noise_draw_ms", 0.0) >= 30.0,
+              f"noise_draw_ms {phases.get('noise_draw_ms')}")
+        check("the flush phase measures the injected flush's own wall", phases.get("flush_ms", 0.0) >= 20.0,
+              f"flush_ms {phases.get('flush_ms')}")
+        check("the breakdown total covers every named phase",
+              # each phase is rounded to 0.1 ms on its own, so the named sum can pass the total by up to half a step per phase
+              breakdown.get("total_ms", 0.0) >= sum(phases.values()) - 0.05 * (len(phases) + 1),
+              f"total {breakdown.get('total_ms')} vs named sum {round(sum(phases.values()), 1)}")
+        staged_tape = h3_hybrid.h3_prestage(job, **{**base, "core_capabilities": {**H3_STAGES, "tape.h3": "e2e_verified"}})
+        tape_breakdown = staged_tape.get("prestage_breakdown") or {}
+        tape_phases = tape_breakdown.get("phases_ms") or {}
+        check("a job whose tape the core draws names no noise draw, and its total still covers what it names",
+              set(tape_phases) == {"tokenize_ms", "stage_write_ms", "flush_ms"}
+              and tape_breakdown.get("total_ms", 0.0) >= sum(tape_phases.values()) - 0.05 * (len(tape_phases) + 1),
+              json.dumps(tape_breakdown))
+        for directory in (staged.get("staging", {}).get("dir"), staged_tape.get("staging", {}).get("dir")):
+            if directory:
+                shutil.rmtree(directory, ignore_errors=True)
+    finally:
+        shutil.rmtree(fixture, ignore_errors=True)
 
 
 def section_z185_demote() -> None:
-    """J, Z-185 commit 1: the demote policy. ``PipelineCache.demote()`` frees the VRAM
+    """J, Z-185 commit 1: the demote mechanism. ``PipelineCache.demote()`` frees the VRAM
     blocks through the manager's ``unload_all`` while the host weights and the cache key
-    stay (the next same-family ``ensure`` hits the resident handle); the flush carries a
-    policy and the dispatch chooses it (same-family + RAM + no post-stage -> demote)."""
+    stay; the flush carries a policy and reports the one it ran."""
     from app.engine import engine_bridge
 
     class FakeOffload:
@@ -863,415 +865,137 @@ def section_z185_demote() -> None:
     check("the flush default stays full (every pre-Z-185 caller's meaning)",
           facts["policy"] == "full" and "pipelines_released" in facts, json.dumps(facts))
 
-    # the pure dispatch decision
-    # Z-826: Z-819 (ruling 921/922) retired the demote CHOICE - "ALL NATIVE, NO HYBRID" - so
-    # _hybrid_flush_policy returns "full" for every input by design, with its own docstring saying so.
-    # The four expectations below asked the pre-Z-819 question (when may weights stay resident), which the
-    # product no longer asks; they read RED on clean main and red every land reaching stage 13. The demote()
-    # MECHANISM is still live and is still pinned by the four checks above; only the choice is now constant.
-    # The check keeps naming both halves: the choice is always "full", and the reason is in the function.
-    choose = engine_bridge._hybrid_flush_policy
-    check("Z-819: the flush policy is always full - same family, host room, no post-stage included",
-          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 32.0) == "full")
-    check("Z-819: the flush policy is always full - a family switch too",
-          choose("h3_fl2va", ("text_encoder",), "ltx25_distilled", 32.0) == "full")
-    check("Z-819: the flush policy is always full - a low host RAM figure does not change it",
-          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", 4.0) == "full")
-    check("Z-819: the flush policy is always full - an unreadable RAM figure does not change it",
-          choose("ltx25_distilled", ("text_encoder",), "ltx25_distilled", None) == "full")
-    check("Z-819: the flush policy is always full - a pending Python post-stage does not change it",
-          choose("ltx25_distilled", ("text_encoder", "video_vae", "audio_vae"),
-                 "ltx25_distilled", 32.0) == "full")
-    check("Z-819: and the function says why, in its own words (a later edit cannot turn it back silently)",
-          "Ruling 921" in (engine_bridge._hybrid_flush_policy.__doc__ or "")
-          and "full" in (engine_bridge._hybrid_flush_policy.__doc__ or ""),
-          repr((engine_bridge._hybrid_flush_policy.__doc__ or "")[:80]))
+    # Z-819 (ruling 921/922) retired the demote CHOICE ("ALL NATIVE, NO HYBRID"), and the worker's pre-stage that would have made it
+    # is gone (handoff 2026-12-20): every flush before the core runs the full policy. The mechanism is still in the tree, pinned above.
     check("the demote floor is the config constant the D6 lifecycle shares",
           isinstance(engine_bridge.config.HOST_RAM_MIN_FREE_GB, float)
           and engine_bridge.config.HOST_RAM_MIN_FREE_GB > 0)
 
 
-def section_z185_text_cache() -> None:
-    """K, Z-185 commit 2: the prompt-hash staged-text cache. A staged entry is keyed by
-    (family, prompt, negative, camera motion, H3 conditioning presentations) and nothing
-    else; a hit links the cached safetensors into the job's staging dir and skips the
-    encoder; a changed prompt/presentation misses; the env switch bypasses it.
-
-    The run's prompts carry a per-run token, so every key is fresh - no wiping of the
-    persistent cache needed (a Windows rmtree here raced its own delete-pending state
-    and swallowed freshly committed entries)."""
-    import json as _json
-    import shutil
-
-    import numpy as np
-    from app.engine import engine_bridge, h3_hybrid
-    from app.engine.ipc import staging
-
-    cache_root = ROOT / "Temp" / "ipc_text_cache"
-    os.environ.pop("ZETHUS_TEXT_CACHE", None)          # this section exercises it
-    token = f"run{os.getpid()}t{int(time.time() * 1000) % 100000000}"
-    calls = {"n": 0}
-
-    def counting_encode(job, note=None):
-        calls["n"] += 1
-        return {"text_hidden_states": np.full((1, 4, 8), calls["n"], dtype="<f4"),
-                "text_attention_mask": np.ones((4,), dtype="<f4"),
-                "negative_text_hidden_states": np.full((1, 4, 8), -calls["n"], dtype="<f4"),
-                "negative_text_attention_mask": np.ones((4,), dtype="<f4"),
-                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
-
-    job = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
-           "prompt": f"a lighthouse at dusk {token}", "negative_prompt": "blurry",
-           "steps": 8, "seed": 11}
-    first = engine_bridge.hybrid_prestage({**job, "job_id": "cache_1"}, emit=None,
-                                          encode=counting_encode, flush=lambda note=None: {},
-                                          staging_root=ROOT)
-    check("a cold pre-stage is a cache miss that commits an entry",
-          first["staging"]["text_cache"]["hit"] is False and calls["n"] == 1
-          and (cache_root / "ltx25_distilled").is_dir(), json.dumps(first["staging"]["text_cache"]))
-    second = engine_bridge.hybrid_prestage({**job, "job_id": "cache_2"}, emit=None,
-                                           encode=counting_encode, flush=lambda note=None: {},
-                                           staging_root=ROOT)
-    check("a same-prompt job hits the cache and skips the encoder",
-          second["staging"]["text_cache"]["hit"] is True and calls["n"] == 1
-          and second["staging"]["text_cache"]["key"] == first["staging"]["text_cache"]["key"],
-          json.dumps(second["staging"]["text_cache"]))
-    check("the hit's staged files exist and carry the miss's digests",
-          Path(second["text_hidden_states_path"]).is_file()
-          and second["staging"]["text_hidden_states"]["sha256"]
-          == first["staging"]["text_hidden_states"]["sha256"]
-          and second["staging"]["negative_text_hidden_states"]["sha256"]
-          == first["staging"]["negative_text_hidden_states"]["sha256"])
-    # a seed change alone must still hit (the staged text does not depend on the seed)
-    swept = engine_bridge.hybrid_prestage({**job, "job_id": "cache_3", "seed": 12}, emit=None,
-                                          encode=counting_encode, flush=lambda note=None: {},
-                                          staging_root=ROOT)
-    check("a seed sweep over one prompt still hits",
-          swept["staging"]["text_cache"]["hit"] is True and calls["n"] == 1)
-    changed = engine_bridge.hybrid_prestage({**job, "job_id": "cache_4", "prompt": f"a harbour {token}"},
-                                            emit=None, encode=counting_encode,
-                                            flush=lambda note=None: {}, staging_root=ROOT)
-    check("a changed prompt misses and encodes again",
-          changed["staging"]["text_cache"]["hit"] is False and calls["n"] == 2
-          and changed["staging"]["text_cache"]["key"] != first["staging"]["text_cache"]["key"])
-    # the switch off: no cache read, no cache write
-    os.environ["ZETHUS_TEXT_CACHE"] = "off"
-    off = engine_bridge.hybrid_prestage({**job, "job_id": "cache_5"}, emit=None,
-                                        encode=counting_encode, flush=lambda note=None: {},
-                                        staging_root=ROOT)
-    check("ZETHUS_TEXT_CACHE=off bypasses the cache in both directions",
-          off["staging"]["text_cache"]["hit"] is False and calls["n"] == 3)
-    os.environ.pop("ZETHUS_TEXT_CACHE", None)
-
-    # the H3 pair caches the token tags too, keyed by the conditioning presentation
-    h3_calls = {"n": 0}
-
-    def h3_encode(job, note=None, items=()):
-        h3_calls["n"] += 1
-        return {"context": np.full((1, 6, 8), h3_calls["n"], dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va"}
-
-    def quiet_draw(seed, geometry, shapes=None):
-        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                         geometry["latent_w"]), dtype="<f4"),
-                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": []}
-
-    def noop_flush(note=None, policy="full"):
-        return {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
-                "pipelines_skipped": 0, "gc_collected": True, "cache_emptied": False}
-
-    presentation = np.zeros((1, 30, 52, 3), dtype="<f4")
-    h3_job = {"job_id": "h3_cache_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
-              "prompt": f"a lantern festival {token}", "resolution": "832x480",
-              "frames": 22, "steps": 8, "seed": 1234}
-    base = dict(emit=None, draw=quiet_draw, flush=noop_flush,
-                conditions=[{"anchor": "first", "latent": np.zeros((1, 24, 1, 30, 52), "<f4"),
-                             "shape": (1, 24, 1, 30, 52), "timestep": h3_hybrid.VISUAL_COND_TIMESTEP,
-                             "presentation": presentation}], staging_root=ROOT)
-    h3_first = h3_hybrid.h3_prestage(h3_job, encode=h3_encode, **base)
-    h3_second = h3_hybrid.h3_prestage({**h3_job, "job_id": "h3_cache_2", "seed": 999},
-                                      encode=h3_encode, **base)
-    check("the H3 tape (context + token tags) hits across a seed change",
-          h3_first["staging"]["text_cache"]["hit"] is False
-          and h3_second["staging"]["text_cache"]["hit"] is True and h3_calls["n"] == 1
-          and h3_second["text_token_tags_path"].endswith("text_token_tags.safetensors")
-          and staging.read_safetensors(h3_second["text_token_tags_path"])["token_tags"].shape
-          == (1, 6))
-    check("the H3 receipt carries the commit's evicted, cap and bytes on a miss and none of them on a hit (the keys the LTX path carries, Z-197)",
-          {"evicted", "cap", "bytes"} <= set(h3_first["staging"]["text_cache"])
-          and not ({"evicted", "cap", "bytes"} & set(h3_second["staging"]["text_cache"])),
-          json.dumps({"miss": h3_first["staging"]["text_cache"], "hit": h3_second["staging"]["text_cache"]}))
-    # a different conditioning presentation invalidates (the encoder sees a different image)
-    other = dict(base, conditions=[{**base["conditions"][0],
-                                    "presentation": np.ones((1, 30, 52, 3), "<f4")}])
-    h3_third = h3_hybrid.h3_prestage(h3_job, encode=h3_encode, **other)
-    check("a changed conditioning presentation misses (the encoder sees a different image)",
-          h3_third["staging"]["text_cache"]["hit"] is False and h3_calls["n"] == 2)
-    # the handoff spec builder accepts a hit-built staged dict (the refs point at the staging copies)
-    from app.engine.ipc.native_client import ZethusCoreClient
-    spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
-                                           {**h3_job, **h3_second})
-    check("a cache-hit handoff spec carries the v1.2 tape refs",
-          spec.get("text_hidden_states", {}).get("path") == h3_second["text_hidden_states_path"]
-          and spec.get("text_token_tags", {}).get("path") == h3_second["text_token_tags_path"],
-          _json.dumps(spec, default=str)[:160])
-    # commit 3: the negative is only encoded when the run applies guidance > 1.0
-    asked = {"negatives": []}
-
-    def recording_encode(job, note=None):
-        calls["n"] += 1
-        asked["negatives"].append(job.get("negative_prompt"))
-        return {"text_hidden_states": np.full((1, 4, 8), calls["n"], dtype="<f4"),
-                "text_attention_mask": np.ones((4,), dtype="<f4"),
-                "negative_text_hidden_states": (np.full((1, 4, 8), -calls["n"], dtype="<f4")
-                                                if job.get("negative_prompt") else None),
-                "text_cache_probe": True,
-                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
-
-    g1 = {"model_id": "ltx-2.5-22b-distilled_diffusion_model_int8_convrot",
-          "prompt": f"guidance one {token}", "negative_prompt": "blurry",
-          "steps": 8, "seed": 5}                      # family guide_scale is 1.0
-    g1_a = engine_bridge.hybrid_prestage({**g1, "job_id": "cache_g1a"}, emit=None,
-                                         encode=recording_encode, flush=lambda note=None: {},
-                                         staging_root=ROOT)
-    check("at the family's guidance 1.0 the encoder is not asked for the negative at all",
-          asked["negatives"][-1] == "" and "negative_text_hidden_states_path" not in g1_a
-          and g1_a["staging"]["text_cache"]["hit"] is False,
-          f"asked {asked['negatives'][-1]!r}")
-    g1_b = engine_bridge.hybrid_prestage({**g1, "job_id": "cache_g1b", "negative_prompt": ""},
-                                         emit=None, encode=recording_encode,
-                                         flush=lambda note=None: {}, staging_root=ROOT)
-    check("a guidance-1.0 job with an empty negative shares the entry (same staged bytes)",
-          g1_b["staging"]["text_cache"]["hit"] is True and len(asked["negatives"]) == 1
-          and g1_b["staging"]["text_cache"]["key"] == g1_a["staging"]["text_cache"]["key"],
-          json.dumps({"b": g1_b["staging"]["text_cache"], "a": g1_a["staging"]["text_cache"],
-                      "asks": asked["negatives"]}))
-    g35 = {"model_id": "wan2.2_image2video_14B_high",   # family guide_scale 3.5
-           "prompt": f"guidance three five {token}", "negative_prompt": "blurry",
-           "steps": 16, "seed": 5, "resolution": "1280x720"}
-    g35_a = engine_bridge.hybrid_prestage({**g35, "job_id": "cache_g35"}, emit=None,
-                                          encode=recording_encode, flush=lambda note=None: {},
-                                          staging_root=ROOT)
-    check("at guidance 3.5 the negative is encoded and staged again",
-          asked["negatives"][-1] == "blurry"
-          and "negative_text_hidden_states_path" in g35_a
-          and g35_a["staging"]["text_cache"]["key"] != g1_a["staging"]["text_cache"]["key"])
-
-    # plan v4 section 5.3 C1 part 3: the LTX route fixes cfg at 1.0 and the core refuses anything
-    # else (ipc_engine.cpp:465), and the pre-stage runs before the core sees the job - so a negative
-    # asked for on that route is never read and must not be encoded or staged.
-    g35_ltx = {**g1, 'job_id': 'cache_ltx35', 'prompt': f'ltx guidance three five {token}', 'cfg': 3.5}
-    ltx35 = engine_bridge.hybrid_prestage(g35_ltx, emit=None, encode=recording_encode,
-                                          flush=lambda note=None: {}, staging_root=ROOT)
-    check('an LTX job asking for cfg 3.5 does not encode or stage the negative either',
-          asked['negatives'][-1] == '' and 'negative_text_hidden_states_path' not in ltx35,
-          f"asked {asked['negatives'][-1]!r}")
-    ltx35_b = engine_bridge.hybrid_prestage({**g35_ltx, 'job_id': 'cache_ltx35b', 'cfg': 1.0},
-                                            emit=None, encode=recording_encode,
-                                            flush=lambda note=None: {}, staging_root=ROOT)
-    check('...and shares the entry with the same prompt at the family own guide',
-          ltx35_b['staging']['text_cache']['key'] == ltx35['staging']['text_cache']['key']
-          and ltx35_b['staging']['text_cache']['hit'] is True,
-          json.dumps({'a': ltx35['staging']['text_cache'], 'b': ltx35_b['staging']['text_cache']}))
-
-
-    for name in ("h3_cache_1", "h3_cache_2", "h3_cache_3"):
-        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
-    for name in ("cache_1", "cache_2", "cache_3", "cache_4", "cache_5", "cache_ltx35", "cache_ltx35b", "cache_ltx35", "cache_ltx35b",
-                 "h3_pre_1", "h3_pre_fasth3"):
-        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
-    os.environ["ZETHUS_TEXT_CACHE"] = "off"        # back to the module default for later sections
-
-
 def section_h3_dispatch() -> None:
-    """H, dispatch: a promoted h3_fl2va hybrid entry routes through the mock core,
-    the pre-stage runs before the handoff, and the receipt names the components."""
-    import numpy as np
-    from app.engine import engine_bridge, h3_hybrid
-    from app.engine.ipc import mock_core
+    """K: an H3 row labelled hybrid, through the mock core. The decision carries the manifest's split; the pre-stage stages the
+    inputs before the handoff; the core is asked to decode; the post-stage only muxes; the receipt says native."""
+    import shutil
+    import struct
 
+    from app.engine import engine_bridge, h3_hybrid, qwen_tokens
+    from app.engine.ipc import mock_core, routing
+
+    fixture = tokenizer_fixture()
+    encoder = fixture / "qwen3vl.safetensors"
     manifest = ROOT / "Temp" / "h3_hybrid_routes.json"
     manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
-                                    "routes": [{"family": "h3_fl2va",
-                                                "capability_cell": HOST_CELL,
-                                                "mode": "hybrid",
-                                                "hybrid_components": ["text_encoder"],
-                                                "qualification": "e2e_verified",
-                                                "reason": "probe h3 hybrid"}]}), encoding="utf-8")
+                                    "routes": [{"family": "h3_fl2va", "capability_cell": HOST_CELL, "mode": "hybrid",
+                                                "hybrid_components": ["text_encoder", "video_vae", "audio_vae"],
+                                                "accepts": {"kind": "h3_staged"},
+                                                "qualification": "e2e_verified", "reason": "probe h3 hybrid"}]}), encoding="utf-8")
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
-    real_prestage = engine_bridge.hybrid_prestage
+    real_prestage, real_poststage = engine_bridge.hybrid_prestage, h3_hybrid.h3_poststage_core
+    real_ttl = routing.CORE_CAPS_TTL_S
+    muxed: list[dict] = []
 
-    def cpu_prestage(job, *, emit, **_kwargs):
-        return h3_hybrid.h3_prestage(
-            job, emit=emit,
-            encode=lambda job, note=None, items=(): {
-                "context": np.ones((1, 6, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va"},
-            draw=lambda seed, geometry, shapes=None: {
-                "video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                         geometry["latent_w"]), dtype="<f4"),
-                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": []},
-            flush=lambda note=None: {"pipelines_released": 0, "gc_collected": True,
-                                     "cache_emptied": False},
-            conditions=[], staging_root=ROOT)
+    def prestage(job, *, emit, core_capabilities=None, **_more):    # the real pre-stage; the seam's own view of the core is kept
+        return h3_hybrid.h3_prestage(job, emit=emit, draw=quiet_tape,
+                                     flush=lambda note=None: {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False},
+                                     staging_root=ROOT, encoder_file=encoder, core_capabilities=core_capabilities)
 
-    engine_bridge.hybrid_prestage = cpu_prestage
+    def poststage(job, result, **kwargs):
+        return real_poststage(job, result, finalize=mux_double(muxed), staging_root=ROOT, **kwargs)
+
+    engine_bridge.hybrid_prestage = prestage
+    h3_hybrid.h3_poststage_core = poststage
     try:
-        from app.engine.ipc import routing
-        routing.reset_core_caps_cache()      # a partial reset is not a reset since Z-202
-        ctl, evt = P.control_endpoint(), P.event_endpoint()
-        mock = mock_core.MockZethusCore(ctl, evt,
-                                        capabilities={"model.h3_fl2va": "e2e_verified"},
-                                        steps=2, step_seconds=0.02)
-        mock.start()
-        time.sleep(0.2)
+        def start(capabilities: dict, **mock_more) -> mock_core.MockZethusCore:
+            routing.reset_core_caps_cache()
+            mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(), capabilities=capabilities,
+                                            steps=2, step_seconds=0.02, **mock_more)
+            mock.start()
+            return mock
+
+        mock = start({"model.h3_fl2va": "e2e_verified", **H3_STAGES}, decode_outputs=True, decoded_dir=str(fixture))
         try:
+            check("the mock core answers its handshake, with the three stages",
+                  all(await_handshake(H3_STAGES).get(stage) == "e2e_verified" for stage in H3_STAGES))
             events: list[dict] = []
-            job = {"job_id": "h3_dispatch_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
-                   "prompt": "rain on neon glass", "resolution": "832x480",
+            job = {"job_id": "h3_dispatch_1", "model_id": H3_MODEL, "prompt": "rain on neon glass", "resolution": "832x480",
                    "frames": 22, "steps": 2, "seed": 1234}
-            result = engine_bridge.dispatch_generate(job, emit=events.append,
-                                                     hardware={"vendor": "AMD", "backend": "rocm",
-                                                               "device": "AMD Radeon RX 7900 XTX"})
+            result = engine_bridge.dispatch_generate(job, emit=events.append, hardware=dict(AMD))
             route = next(e for e in events if e.get("event") == "route_selected")["route"]
-            check("the promoted h3_fl2va entry routes hybrid with both stages named",
-                  route["mode"] == "hybrid" and "text_encoder" in route["reason"],
-                  route["reason"][:110])
+            check("the decision carries the manifest's own component split, and its reason says none of it runs on the Python worker",
+                  route["mode"] == "hybrid" and route["hybrid_components"] == ["text_encoder", "video_vae", "audio_vae"]
+                  and "none of them runs on the Python worker" in route["reason"], route["reason"][:170])
             spec = mock.received_specs[-1]
-            check("the core received the v1.2 spec (tape refs + a servable attention mode)",
-                  spec.get("initial_video_noise", {}).get("path", "").endswith("video_noise.safetensors")
+            ids = qwen_tokens.prompt_token_ids(encoder, job["prompt"])
+            check("the core received the ids, both noise tapes, a servable attention mode and the request to decode - no staged text",
+                  spec.get("text_token_ids", {}).get("inline_bytes") == struct.pack(f"<{len(ids)}i", *ids)
+                  and spec.get("initial_video_noise", {}).get("path", "").endswith("video_noise.safetensors")
                   and spec.get("initial_audio_noise", {}).get("path", "").endswith("audio_noise.safetensors")
-                  and spec.get("text_token_tags", {}).get("path", "").endswith("text_token_tags.safetensors")
-                  and spec.get("attention_mode") in ("auto", "flash", "sdpa")
-                  and spec.get("attention_mode") != "veda",
-                  json.dumps({k: spec.get(k) for k in ("initial_video_noise", "attention_mode")},
-                             default=str))
-            check("the receipt says hybrid with the component route",
-                  result is not None and result.get("execution_mode") == "hybrid"
-                  and result.get("hybrid_components") == ["text_encoder"]
-                  and result.get("component_routes", {}).get("text_encoder")
-                  == "python_compatibility",
-                  json.dumps({k: result.get(k) for k in ("execution_mode", "hybrid_components")}))
-            breakdown = (result or {}).get("prestage_breakdown") or {}
+                  and spec.get("attention_mode") in ("auto", "flash", "sdpa") and spec.get("attention_mode") != "veda"
+                  and spec.get("decode_outputs") is True and "text_token_tags" not in spec and "text_hidden_states" not in spec,
+                  json.dumps({k: spec.get(k) for k in ("initial_video_noise", "attention_mode", "decode_outputs")}, default=str)[:200])
+            routes = result.get("component_routes") or {}
+            check("the receipt says native - every stage ran in the core - and names no worker route",
+                  result is not None and result.get("execution_mode") == "native" and result.get("hybrid_components") == []
+                  and routes.get("video_vae") == "native" and routes.get("audio_vae") == "native"
+                  and "python_compatibility" not in routes.values() and "text_encoder" not in routes
+                  and (result.get("poststage") or {}).get("source") == "core",
+                  json.dumps({k: result.get(k) for k in ("execution_mode", "hybrid_components", "component_routes")})[:200])
+            check("the post-stage muxed what the core decoded (22 frames and its waveform at 32 kHz) and decoded nothing here",
+                  muxed == [{"job_id": "h3_dispatch_1", "frames": 22, "samples": round(22 / 24.0 * 32000) + 4000, "rate": 32000}],
+                  json.dumps(muxed))
+            breakdown = result.get("prestage_breakdown") or {}
             check("the dispatch receipt carries the named prestage wall and the pipe connect",
                   breakdown.get("schema") == "zethus.prestage_breakdown/1"
-                  and "encode_ms" in (breakdown.get("phases_ms") or {})
-                  and isinstance(breakdown.get("core_connect_ms"), (int, float))
-                  and breakdown["core_connect_ms"] >= 0.0,
+                  and set(breakdown.get("phases_ms") or {}) == {"tokenize_ms", "noise_draw_ms", "stage_write_ms", "flush_ms"}
+                  and isinstance(breakdown.get("core_connect_ms"), (int, float)) and breakdown["core_connect_ms"] >= 0.0,
                   json.dumps(breakdown))
         finally:
             mock.stop()
-    finally:
-        engine_bridge.hybrid_prestage = real_prestage
-        os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
-        manifest.unlink(missing_ok=True)
-        import shutil
-        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_dispatch_1", ignore_errors=True)
 
-
-def section_h3_route_components() -> None:
-    """Cursor 17:50 item A, proven end to end: with the REAL pre-stage path (only the
-    heavy encoders injected), a route naming all three components drives the dispatch's
-    post-stage hook - the core's latents are decoded, the receipt carries all three
-    component routes, and the RouteDecision itself carries the manifest's split."""
-    import numpy as np
-    from app.engine import engine_bridge, h3_hybrid
-    from app.engine.ipc import mock_core
-
-    manifest = ROOT / "Temp" / "h3_route_components_routes.json"
-    manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
-                                    "routes": [{"family": "h3_fl2va",
-                                                "capability_cell": HOST_CELL,
-                                                "mode": "hybrid",
-                                                "hybrid_components": ["text_encoder", "video_vae",
-                                                                      "audio_vae"],
-                                                "qualification": "e2e_verified",
-                                                "reason": "probe route components"}]}),
-                       encoding="utf-8")
-    os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
-    from app.engine.ipc import routing
-    routing.reset_core_caps_cache()
-    real_prestage, real_poststage = engine_bridge.hybrid_prestage, h3_hybrid.h3_poststage
-    real_encode, real_draw, real_flush = (h3_hybrid._encode_prompt_worker,
-                                          h3_hybrid.draw_initial_noise,
-                                          engine_bridge._flush_worker_vram)
-    poststage_calls: list[dict] = []
-
-    def cpu_encode(job, note=None, items=()):
-        return {"context": np.ones((1, 6, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va"}
-
-    def cpu_draw(seed, geometry, shapes=None):
-        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                         geometry["latent_w"]), dtype="<f4"),
-                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": []}
-
-    def cpu_flush(note=None, policy="full"):
-        return {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
-                "pipelines_skipped": 0, "gc_collected": True, "cache_emptied": False}
-
-    def recording_poststage(job, result, **kwargs):
-        poststage_calls.append({"result_keys": sorted(result)})
-        # the core's own attention report, exactly as the real result carries it
-        # (Agent-UI 21:22): asked auto on the wire, the core ran flash
-        return {**result, "video_url": "/outputs/videos/route_components.mp4",
-                "frames": 22, "vae_decode_ms": 1.0, "audio_vae_ms": 0.5, "mux_ms": 2.0,
-                "attention": {"requested": "auto", "ran": "flash", "kernel": "flash"}}
-
-    h3_hybrid._encode_prompt_worker = cpu_encode
-    h3_hybrid.draw_initial_noise = cpu_draw
-    engine_bridge._flush_worker_vram = cpu_flush
-    h3_hybrid.h3_poststage = recording_poststage
-    try:
-        ctl, evt = P.control_endpoint(), P.event_endpoint()
-        mock = mock_core.MockZethusCore(ctl, evt, capabilities={"model.h3_fl2va": "e2e_verified"},
-                                        steps=1, step_seconds=0.02)
-        mock.start()
-        time.sleep(0.2)
+        # a core that answers with latents alone was not the one that advertised decode.h3
+        mock = start({"model.h3_fl2va": "e2e_verified", **H3_STAGES})
         try:
-            events: list[dict] = []
-            job = {"job_id": "h3_route_components_1",
-                   "model_id": "MiniMax-H3-FL2VA_int8_convrot", "prompt": "p",
-                   "resolution": "832x480", "frames": 22, "steps": 1, "seed": 1234}
-            result = engine_bridge.dispatch_generate(job, emit=events.append,
-                                                     hardware={"vendor": "AMD", "backend": "rocm",
-                                                               "device": "AMD Radeon RX 7900 XTX"})
-            route = next(e for e in events if e.get("event") == "route_selected")["route"]
-            check("the RouteDecision carries the manifest's own component split",
-                  route.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"],
-                  str(route.get("hybrid_components")))
-            check("the pre-stage staged the route's three components and the post-stage fired",
-                  result.get("hybrid_components") == ["text_encoder", "video_vae", "audio_vae"]
-                  and len(poststage_calls) == 1,
-                  json.dumps({"components": result.get("hybrid_components"),
-                              "poststage_calls": len(poststage_calls)}))
-            routes = result.get("component_routes") or {}
-            check("the receipt carries all three python_compatibility routes",
-                  all(routes.get(name) == "python_compatibility"
-                      for name in ("text_encoder", "video_vae", "audio_vae")),
-                  json.dumps(routes))
-            check("attention_resolved names what RAN, not the wire's auto (Agent-UI 21:22)",
-                  result.get("attention_resolved") == "flash",
-                  f"{result.get('attention_resolved')} (staged wire mode was "
-                  f"{(result.get('staging') or {}).get('attention_mode')})")
+            await_handshake(H3_STAGES)
+            events = []
+            try:
+                engine_bridge.dispatch_generate({"job_id": "h3_dispatch_latents", "model_id": H3_MODEL, "prompt": "rain on neon glass",
+                                                 "resolution": "832x480", "frames": 22, "steps": 1, "seed": 1234},
+                                                emit=events.append, hardware=dict(AMD))
+                got = "returned a result"
+            except RuntimeError as exc:
+                got = str(exc)
+            check("a core that answers with latents alone fails the job by name, instead of returning a latent as if it were a video",
+                  "the job asked the core to decode the clip but the core returned output_video_frames={}" in got, got[:170])
+        finally:
+            mock.stop()
+            shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_dispatch_latents", ignore_errors=True)
+
+        # a stage the connected core does not take: the job ends in the pre-stage and nothing reaches the core
+        mock = start({"model.h3_fl2va": "e2e_verified", **{k: v for k, v in H3_STAGES.items() if k != "decode.h3"}})
+        try:
+            await_handshake(H3_STAGES)
+            events = []
+            try:
+                engine_bridge.dispatch_generate({"job_id": "h3_dispatch_nodecode", "model_id": H3_MODEL, "prompt": "rain on neon glass",
+                                                 "resolution": "832x480", "frames": 22, "steps": 1, "seed": 1234},
+                                                emit=events.append, hardware=dict(AMD))
+                got = "returned a result"
+            except engine_bridge.HybridStagingRefused as exc:
+                got = str(exc)
+            check("a core that does not take decode.h3: the job ends in the pre-stage, by name, and nothing reaches the core",
+                  "decode stage (decode.h3)" in got and "the connected core does not advertise it" in got
+                  and "nothing on this side decodes a clip" in got and not mock.received_specs, got[:220])
         finally:
             mock.stop()
     finally:
         engine_bridge.hybrid_prestage = real_prestage
-        h3_hybrid.h3_poststage = real_poststage
-        h3_hybrid._encode_prompt_worker = real_encode
-        h3_hybrid.draw_initial_noise = real_draw
-        engine_bridge._flush_worker_vram = real_flush
+        h3_hybrid.h3_poststage_core = real_poststage
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
         manifest.unlink(missing_ok=True)
-        import shutil
-        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_route_components_1", ignore_errors=True)
+        routing.CORE_CAPS_TTL_S = real_ttl
+        routing.reset_core_caps_cache()
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_dispatch_1", ignore_errors=True)
+        shutil.rmtree(fixture, ignore_errors=True)
 
 
 def section_z241_staging_release() -> None:
@@ -1280,8 +1004,8 @@ def section_z241_staging_release() -> None:
     ``Temp/ipc_staging``.
 
     The staging helpers run on a scratch root. The dispatch cases run against a second
-    scratch root that stands in for ``config.WORKSPACE_ROOT``, so the janitor, the text
-    cache and the release all see only what this section made - the probe never sweeps or
+    scratch root that stands in for ``config.WORKSPACE_ROOT``, so the janitor and the
+    release all see only what this section made - the probe never sweeps or
     caches in the real tree."""
     import inspect
     import shutil
@@ -1383,15 +1107,15 @@ def section_z241_staging_release() -> None:
         nowhere = staging.sweep_stale(scratch / "never_staged", prefix="zethus_job_", now=now)
         check("a root that never staged anything sweeps to nothing, without an error",
               nowhere["scanned"] == 0 and nowhere["removed"] == [] and nowhere["failed"] == [])
-        check("keep_requested follows ZETHUS_KEEP_H3_STAGING and h3_poststage asks the same function",
+        check("keep_requested follows ZETHUS_KEEP_H3_STAGING and the H3 post-stage asks the same function",
               _keep_env_cases(staging) and "staging.keep_requested()"
               in (Path(h3_hybrid.__file__).read_text(encoding="utf-8")))
 
         # ---- the dispatch, through the mock core --------------------------------------
         token = f"z241{os.getpid()}t{int(time.time() * 1000) % 100000000}"
-        ltx_model = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"
-        h3_model = "MiniMax-H3-FL2VA_int8_convrot"
-        hardware = {"vendor": "AMD", "backend": "rocm", "device": "AMD Radeon RX 7900 XTX"}
+        h3_model = H3_MODEL
+        ltx_model = LTX_MODEL
+        hardware = dict(AMD)
         manifest = ROOT / "Temp" / "z241_routes.json"
         manifest.write_text(json.dumps({"version": 1, "minimum_qualification": "e2e_verified",
             "routes": [{"family": "ltx25_distilled", "capability_cell": HOST_CELL,
@@ -1405,38 +1129,38 @@ def section_z241_staging_release() -> None:
                         "qualification": "e2e_verified", "reason": "probe z241 h3"}]}),
             encoding="utf-8")
         stage2 = staging.stage_root(scratch2)
-
-        def fake_encode(job, note=None):
-            return {"text_hidden_states": np.ones((1, 4, 8), dtype="<f4"),
-                    "negative_text_hidden_states": np.zeros((1, 4, 8), dtype="<f4"),
-                    "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+        fixture = tokenizer_fixture()
 
         def cpu_flush(note=None, policy="full"):
             return {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
                     "pipelines_skipped": 0, "gc_collected": True, "cache_emptied": False}
 
-        real_prestage = engine_bridge.hybrid_prestage
+        real_prestage, real_text = engine_bridge.hybrid_prestage, engine_bridge.core_text_prestage
+        real_poststage = h3_hybrid.h3_poststage_core
 
-        def prestage(job, *, emit, **kwargs):
-            if engine_bridge.resolve_family(job.get("model_id") or "") == "ltx25_distilled":
-                return real_prestage(job, emit=emit, encode=fake_encode, flush=cpu_flush,
-                                     staging_root=scratch2)
-            return real_prestage(job, emit=emit, **kwargs)        # H3: the real pre-stage
+        def poststage(job, result, **kwargs):               # the real post-stage; only the mux is doubled (no ffmpeg on this box)
+            return real_poststage(job, result, finalize=mux_double([]), staging_root=scratch2, **kwargs)
+
+        def prestage(job, *, emit, core_capabilities=None, **_more):   # H3: the real pre-stage; draw, flush and tokenizer injected
+            return real_prestage(job, emit=emit, draw=quiet_tape, flush=cpu_flush, staging_root=scratch2,
+                                 encoder_file=fixture / "qwen3vl.safetensors", core_capabilities=core_capabilities)
+
+        def token_stage(job, *, emit, **_more):             # LTX: the core's text stage stages nothing
+            return {"text_token_ids": [1, 2, 3], "hybrid_components": [], "flush": cpu_flush(),
+                    "staging": {"family": "ltx25_distilled", "text_stage": "probe_tokens", "tokens": 3},
+                    "prestage_breakdown": {"phases_ms": {"tokenize_ms": 0.0}, "total_ms": 0.0}}
 
         handoff: dict = {}
         real_run = ZethusCoreClient.run_generate
 
         def spying_run(self, job, **kwargs):
-            path = job.get("text_hidden_states_path")
+            path = job.get("initial_video_noise_path")
             here = bool(path) and Path(path).is_file()
             handoff.update({"present": here, "nlink": os.stat(path).st_nlink if here else 0,
                             "bytes": os.stat(path).st_size if here else 0})
             return real_run(self, job, **kwargs)
 
         real_connect = inspect.getattr_static(ZethusCoreClient, "connect")   # the classmethod itself
-        real_poststage = h3_hybrid.h3_poststage
-        real_h3 = (h3_hybrid._encode_prompt_worker, h3_hybrid.draw_initial_noise,
-                   engine_bridge._flush_worker_vram)
         real_root = config.WORKSPACE_ROOT
         real_caps_ttl = routing.CORE_CAPS_TTL_S
         keep_before = os.environ.get("ZETHUS_KEEP_H3_STAGING")
@@ -1445,40 +1169,31 @@ def section_z241_staging_release() -> None:
         config.WORKSPACE_ROOT = scratch2
         routing.reset_core_caps_cache()
         engine_bridge.hybrid_prestage = prestage
+        engine_bridge.core_text_prestage = token_stage
+        h3_hybrid.h3_poststage_core = poststage
         ZethusCoreClient.run_generate = spying_run
-        h3_hybrid._encode_prompt_worker = lambda job, note=None, items=(): {
-            "context": np.ones((1, 6, 8), dtype="<u2"), "token_tags": np.ones((1, 6), dtype="<i8"),
-            "prompt": job.get("prompt"), "family": "h3_fl2va"}
-        h3_hybrid.draw_initial_noise = lambda seed, geometry, shapes=None: {
-            "video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                     geometry["latent_w"]), dtype="<f4"),
-            "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-            "condition_noises": []}
-        engine_bridge._flush_worker_vram = cpu_flush
         try:
             mock = mock_core.MockZethusCore(
                 P.control_endpoint(), P.event_endpoint(),
-                capabilities={"model.ltx25_distilled": "e2e_verified",
-                              "model.h3_fl2va": "e2e_verified"}, steps=2, step_seconds=0.02)
+                capabilities={"model.ltx25_distilled": "e2e_verified", "text.gemma4": "e2e_verified",
+                              "model.h3_fl2va": "e2e_verified", **H3_STAGES}, steps=2, step_seconds=0.02,
+                decode_outputs=True, decoded_dir=str(scratch2))
             mock.start()
             time.sleep(0.2)
             # Z-572: pin the core-capabilities answer for the whole section. routing caches the handshake for
             # CORE_CAPS_TTL_S (5 s) and a cache older than that is re-read through ZethusCoreClient.connect,
             # which case (c) replaces with a refusal: on a busy host the dispatches before (c) take longer than
             # the TTL, the re-read goes through the refusal, "no core" is cached, and every later dispatch
-            # returns None (the legacy route) instead of raising - four "did not raise" and then an
-            # AttributeError on None at the janitor case. The handshake is also asked here with a generous
+            # returns None (the legacy route) instead of raising. The handshake is also asked here with a generous
             # timeout (the default 0.5 s misses under load and caches that miss for 5 s the same way).
-            routing.CORE_CAPS_TTL_S = 3600.0
-            caps_seen = None
-            for _attempt in range(40):
-                caps_seen = routing.connected_core_capabilities(timeout_s=3.0, refresh=True)
-                if caps_seen:
-                    break
-                time.sleep(0.25)
+            caps_seen = await_handshake(H3_STAGES)
             check("the mock core answers its handshake before the dispatch cases, and the answer is pinned",
                   bool(caps_seen) and caps_seen.get("model.ltx25_distilled") == "e2e_verified", str(caps_seen))
             try:
+                def h3_job(name: str, prompt: str = "rain on neon glass") -> dict:
+                    return {"job_id": f"{token}_{name}", "model_id": h3_model, "prompt": prompt,
+                            "resolution": "832x480", "frames": 22, "steps": 2, "seed": 1234}
+
                 def ltx_job(name: str, prompt: str) -> dict:
                     return {"job_id": f"{token}_{name}", "model_id": ltx_model, "prompt": prompt,
                             "negative_prompt": "blurry", "resolution": "640x384", "steps": 2,
@@ -1488,60 +1203,19 @@ def section_z241_staging_release() -> None:
                     return engine_bridge.dispatch_generate(job, emit=lambda event: None,
                                                            hardware=hardware)
 
-                # (a) a cache-off job: staged, handed to the core, then released
-                os.environ["ZETHUS_TEXT_CACHE"] = "off"
-                job_a = ltx_job("a", f"a lighthouse {token}")
+                # (a) a job that stages its inputs: staged, handed to the core, then released
+                job_a = h3_job("a", f"rain on neon glass {token}")
                 result = run(job_a)
                 released = result.get("staging_released") or {}
-                check("an LTX job's staging is there while the core runs and gone when the job "
-                      "ends, and the receipt says so",
-                      handoff.get("present") is True and not (stage2 / job_a["job_id"]).exists()
-                      and result.get("staging_cleaned") is True and released.get("removed") is True
-                      and released.get("files", 0) >= 2 and released.get("freed_bytes", 0) > 0
-                      and (result.get("staging") or {}).get("dir")
-                      == str(stage2 / job_a["job_id"]),
+                check("an H3 job's staging is there while the core runs and gone when the job ends, and the receipt says so",
+                      handoff.get("present") is True and handoff.get("bytes", 0) > 0
+                      and not (stage2 / job_a["job_id"]).exists()
+                      and result.get("staging_cleaned") is True
+                      and (result.get("staging") or {}).get("dir") == str(stage2 / job_a["job_id"]),
                       json.dumps({"handoff": handoff, "staging_cleaned": result.get("staging_cleaned"),
-                                  "released": {k: released.get(k)
-                                               for k in ("files", "bytes", "freed_bytes")}}))
-
-                # (b) the text cache: a miss commits, the release keeps the entry, a hit reads it
-                os.environ.pop("ZETHUS_TEXT_CACHE", None)
-                prompt_b = f"a harbour at dawn {token}"
-                miss = run(ltx_job("b1", prompt_b))
-                key = (miss.get("staging") or {}).get("text_cache", {}).get("key", "")
-                entry = engine_bridge._text_cache_dir(scratch2, "ltx25_distilled", key)
-                entry_file = entry / "text_hidden_states.safetensors"
-                miss_released = miss.get("staging_released") or {}
-                linked_at_handoff = handoff.get("nlink", 0) >= 2
-                check("a cache miss: the job's staging is released and the committed cache entry "
-                      "keeps the staged text (a hard-linked file frees nothing)",
-                      (miss.get("staging") or {}).get("text_cache", {}).get("hit") is False
-                      and not (stage2 / f"{token}_b1").exists() and entry_file.is_file()
-                      and entry_file.stat().st_size == (miss["staging"]["text_hidden_states"]["bytes"])
-                      and (not linked_at_handoff
-                           or (miss_released.get("freed_bytes", 0) < miss_released.get("bytes", 0)
-                               and entry_file.stat().st_nlink == 1)),
-                      json.dumps({"nlink_at_handoff": handoff.get("nlink"), "entry_nlink_after":
-                                  entry_file.stat().st_nlink if entry_file.is_file() else None,
-                                  "released": {k: miss_released.get(k)
-                                               for k in ("bytes", "freed_bytes")}}))
-                hit = run(ltx_job("b2", prompt_b))
-                check("a cache hit: the linked staged text is intact at the handoff, the job's "
-                      "staging is released afterwards, and the entry still serves the next job",
-                      (hit.get("staging") or {}).get("text_cache", {}).get("hit") is True
-                      and handoff.get("present") is True
-                      and handoff.get("bytes") == miss["staging"]["text_hidden_states"]["bytes"]
-                      and not (stage2 / f"{token}_b2").exists() and entry_file.is_file(),
-                      json.dumps({"hit": (hit.get("staging") or {}).get("text_cache"),
-                                  "handoff": handoff}))
-                again = run(ltx_job("b3", prompt_b))
-                check("the entry survived two releases and still hits",
-                      (again.get("staging") or {}).get("text_cache", {}).get("hit") is True
-                      and not (stage2 / f"{token}_b3").exists())
+                                  "released": {k: released.get(k) for k in ("files", "bytes", "freed_bytes")}}))
 
                 # (c) a job that fails or is cancelled leaves nothing behind either
-                os.environ["ZETHUS_TEXT_CACHE"] = "off"
-
                 def refuse_connect(*args, **kwargs):
                     raise RuntimeError("no core to connect to")
 
@@ -1549,7 +1223,7 @@ def section_z241_staging_release() -> None:
                 # below is seen by this job's route itself: the job ends at the dispatch by the route's reason, and nothing is staged.
                 ZethusCoreClient.connect = staticmethod(refuse_connect)
                 try:
-                    run(ltx_job("c1", f"unreachable {token}"))
+                    run(h3_job("c1", f"unreachable {token}"))
                     check("a job whose core cannot be reached fails", False, "did not raise")
                 except (RuntimeError, P.NativeCoreUnavailable) as exc:
                     check("a job whose core cannot be reached fails, and its staging is released",
@@ -1564,7 +1238,7 @@ def section_z241_staging_release() -> None:
 
                 ZethusCoreClient.run_generate = cancelled_run
                 try:
-                    run(ltx_job("c2", f"cancelled {token}"))
+                    run(h3_job("c2", f"cancelled {token}"))
                     check("a cancelled job raises", False, "did not raise")
                 except engine_bridge.GenerationCancelled:
                     check("a cancelled job leaves no staging behind",
@@ -1575,47 +1249,47 @@ def section_z241_staging_release() -> None:
                 # (d) the diagnostic keep switch retains the directory and the result names it
                 os.environ["ZETHUS_KEEP_H3_STAGING"] = "1"
                 try:
-                    kept = run(ltx_job("d", f"keep {token}"))
+                    kept = run(h3_job("d", f"keep {token}"))
                 finally:
                     os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
                 check("ZETHUS_KEEP_H3_STAGING keeps the job's staging and the result says which",
                       (stage2 / f"{token}_d").is_dir()
                       and (kept.get("staging_retained") or {}).get("dir") == str(stage2 / f"{token}_d")
                       and "staging_cleaned" not in kept)
+                shutil.rmtree(stage2 / f"{token}_d", ignore_errors=True)
 
                 # (e) a failed H3 decode keeps its directory: the core's output latents are in it
                 def failing_poststage(job, result, **kwargs):
                     raise RuntimeError("the VAE decode failed")
 
-                h3_hybrid.h3_poststage = failing_poststage
-                h3_job = {"job_id": f"{token}_e", "model_id": h3_model, "prompt": "p",
-                          "resolution": "832x480", "frames": 22, "steps": 1, "seed": 1234}
+                h3_hybrid.h3_poststage_core = failing_poststage
                 try:
-                    run(h3_job)
+                    run(h3_job("e", "p"))
                     check("a failed H3 decode raises", False, "did not raise")
                 except RuntimeError as exc:
-                    check("a failed H3 decode keeps its staging for the receipt (h3_poststage's "
-                          "rule), where a failed LTX job's was released",
+                    check("a failed H3 decode keeps its staging for the receipt (h3_poststage_core's "
+                          "rule), where a failed job's was released",
                           "VAE decode failed" in str(exc)
                           and (stage2 / f"{token}_e").is_dir()
                           and any((stage2 / f"{token}_e").iterdir()), str(exc))
                 finally:
-                    h3_hybrid.h3_poststage = real_poststage
+                    h3_hybrid.h3_poststage_core = poststage
+                shutil.rmtree(stage2 / f"{token}_e", ignore_errors=True)
 
                 # (f) the janitor reaches the dispatch: an old gateway directory is gone, a
                 # hand-named old one stays, and the result names what the janitor did
                 orphan = stage2 / "zethus_job_z241_orphan"
                 orphan.mkdir(parents=True)
-                (orphan / "text_hidden_states.safetensors").write_bytes(b"o" * 4096)
+                (orphan / "video_noise.safetensors").write_bytes(b"o" * 4096)
                 reference = stage2 / "z241-reference-states"
                 reference.mkdir()
                 (reference / "text_context.safetensors").write_bytes(b"r" * 64)
-                for path in (orphan / "text_hidden_states.safetensors", orphan,
+                for path in (orphan / "video_noise.safetensors", orphan,
                              reference / "text_context.safetensors", reference):
                     os.utime(path, (now - 3 * day, now - 3 * day))
                 running = stage2 / "zethus_job_z241_running"       # a gateway job still in flight
                 running.mkdir()
-                (running / "text_hidden_states.safetensors").write_bytes(b"j" * 64)
+                (running / "video_noise.safetensors").write_bytes(b"j" * 64)
                 swept_result = run(ltx_job("f", f"janitor {token}"))
                 janitor = swept_result.get("staging_janitor") or {}
                 check("a dispatch sweeps the gateway's aged orphan, spares a hand-named reference "
@@ -1632,19 +1306,18 @@ def section_z241_staging_release() -> None:
             ZethusCoreClient.run_generate = real_run
             ZethusCoreClient.connect = real_connect
             engine_bridge.hybrid_prestage = real_prestage
-            h3_hybrid.h3_poststage = real_poststage
-            (h3_hybrid._encode_prompt_worker, h3_hybrid.draw_initial_noise,
-             engine_bridge._flush_worker_vram) = real_h3
+            engine_bridge.core_text_prestage = real_text
+            h3_hybrid.h3_poststage_core = real_poststage
             config.WORKSPACE_ROOT = real_root
             routing.CORE_CAPS_TTL_S = real_caps_ttl
             routing.reset_core_caps_cache()
             os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
-            os.environ["ZETHUS_TEXT_CACHE"] = "off"            # the module default for later sections
             if keep_before is None:
                 os.environ.pop("ZETHUS_KEEP_H3_STAGING", None)
             else:
                 os.environ["ZETHUS_KEEP_H3_STAGING"] = keep_before
             manifest.unlink(missing_ok=True)
+            shutil.rmtree(fixture, ignore_errors=True)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
         shutil.rmtree(scratch2, ignore_errors=True)
@@ -1668,150 +1341,6 @@ def _keep_env_cases(staging_module) -> bool:
         else:
             os.environ["ZETHUS_KEEP_H3_STAGING"] = before
 
-
-def section_z197_c1() -> None:
-    """Z-197 / plan §5.3 C1: the stack is written in place, only the real text rows are
-    staged, and the prompt-hash cache is bounded.
-
-    All three are host-side and measurable here: the preallocated fill is compared with the
-    concat loop it replaced (bit-identical), the trimmed tensor is compared with the tail of
-    the untrimmed one (bit-identical), and the evictor is driven over a scratch cache root
-    with a cap small enough to force a choice."""
-    import json as _json
-    import shutil
-
-    import numpy as np
-    from app.engine import engine_bridge
-
-    rng = np.random.default_rng(197)
-
-    class Raw:
-        def __init__(self, total, real):
-            self.hidden_states = tuple(rng.random((1, total, 3840), dtype="<f4") + i for i in range(49))
-            mask = np.zeros((1, total), dtype="<f4")
-            mask[0, total - real:] = 1.0
-            self.attention_mask = mask
-
-    # -- the stack: one array, filled; the bits are the concat loop's ----------------------------
-    full = Raw(8, 8)
-    stacked, mask = engine_bridge.stack_text_states(full)
-    concat = None
-    for state in full.hidden_states:
-        piece = state[0][..., None]
-        concat = piece if concat is None else np.concatenate([concat, piece], axis=-1)
-    check("the preallocated stack is bit-identical to the concat loop it replaced",
-          np.array_equal(stacked, concat) and stacked.shape == (8, 3840, 49)
-          and stacked.flags["C_CONTIGUOUS"],
-          f"shape {stacked.shape} equal={np.array_equal(stacked, concat)}")
-
-    # -- the trim: real rows only, the same bits, the matching mask ------------------------------
-    padded = Raw(16, 5)
-    trimmed, trimmed_mask = engine_bridge.stack_text_states(padded)
-    untrimmed = np.concatenate([h[0][..., None] for h in padded.hidden_states], axis=-1)
-    check("only the real rows are staged (5 of 16), and they are the untrimmed tail bit for bit",
-          trimmed.shape == (5, 3840, 49) and np.array_equal(trimmed, untrimmed[-5:]),
-          f"shape {trimmed.shape}")
-    check("the staged mask matches the trimmed rows",
-          trimmed_mask is not None and trimmed_mask.shape == (5,) and float(trimmed_mask.sum()) == 5.0,
-          f"mask {None if trimmed_mask is None else trimmed_mask.shape}")
-    # the size claim the row is measured on: what a real LTX prompt actually writes
-    wide = Raw(64, 5)
-    wide_stacked, _ = engine_bridge.stack_text_states(wide)
-    untrimmed_bytes = 64 * 3840 * 49 * 4
-    check("the trim is a size win, not only a shape: 5 of 64 rows is 7.8% of the untrimmed write " 
-          "(the 1,024-row case scales the same way)",
-          wide_stacked.nbytes == untrimmed_bytes * 5 // 64,
-          f"{wide_stacked.nbytes} of {untrimmed_bytes} bytes")
-    check("a prompt that fills the window is not trimmed",
-          engine_bridge.stack_text_states(Raw(8, 8))[0].shape == (8, 3840, 49))
-
-    class Broken(Raw):
-        def __init__(self):
-            super().__init__(16, 5)
-            self.attention_mask = np.ones((1, 16), dtype="<f4")
-            self.attention_mask[0, 3] = 0.0            # ones, a hole, ones: not a suffix
-
-    broken_stacked, broken_mask = engine_bridge.stack_text_states(Broken())
-    check("a mask that is not one contiguous suffix falls back to the untrimmed tensor",
-          broken_stacked.shape == (16, 3840, 49) and broken_mask.shape == (16,),
-          f"shape {broken_stacked.shape}")
-
-    # -- the cache cap: LRU, the newest kept, the oldest evicted --------------------------------
-    scratch = ROOT / "Temp" / "probe_z197_cache"
-    shutil.rmtree(scratch, ignore_errors=True)
-    base = scratch / "Temp" / "ipc_text_cache"
-    stamps = {"old": 300, "mid": 200, "new": 100}
-    for key, age in stamps.items():
-        entry = base / "ltx25_distilled" / key
-        entry.mkdir(parents=True, exist_ok=True)
-        (entry / "text_hidden_states.safetensors").write_bytes(b"x" * (3 * 1024 * 1024))
-        (entry / "meta.json").write_text(_json.dumps({"version": "2", "files": {"text_hidden_states": {}}}),
-                                         encoding="utf-8")
-        when = time.time() - age
-        os.utime(entry / "meta.json", (when, when))
-    os.environ["ZETHUS_TEXT_CACHE_MB"] = "7"          # 3 x 3 MB against a 7 MB cap: one goes
-    try:
-        facts = engine_bridge._text_cache_evict(scratch)
-    finally:
-        os.environ.pop("ZETHUS_TEXT_CACHE_MB", None)
-    left = sorted(p.name for p in base.glob("*/*"))
-    check("the cache cap evicts the least recently used entry and keeps the rest",
-          [Path(p).name for p in facts["evicted"]] == ["old"] and left == ["mid", "new"]
-          and facts["bytes"] <= facts["cap"],
-          _json.dumps({"evicted": [Path(p).name for p in facts["evicted"]], "left": left,
-                       "bytes": facts["bytes"], "cap": facts["cap"]}))
-    os.environ["ZETHUS_TEXT_CACHE_MB"] = "0"
-    try:
-        unbounded = engine_bridge._text_cache_evict(scratch)
-    finally:
-        os.environ.pop("ZETHUS_TEXT_CACHE_MB", None)
-    check("a cap of 0 is unbounded: nothing is evicted",
-          unbounded["evicted"] == [] and sorted(p.name for p in base.glob("*/*")) == ["mid", "new"],
-          _json.dumps({"evicted": unbounded["evicted"]}))
-    shutil.rmtree(scratch, ignore_errors=True)
-
-    # -- the cap through the real path: a seed sweep cannot grow the cache without bound ---------
-    sweep_root = ROOT / 'Temp' / 'probe_z197_sweep'
-    shutil.rmtree(sweep_root, ignore_errors=True)
-    os.environ['ZETHUS_TEXT_CACHE_MB'] = '8'          # one 6 MB entry fits, a second must push it out
-    os.environ.pop('ZETHUS_TEXT_CACHE', None)
-
-    def big_encode(job, note=None):
-        return {'text_hidden_states': np.full((8, 3840, 49), 1.0, dtype='<f4'),
-                'text_attention_mask': np.ones((8,), dtype='<f4'),
-                'prompt': job.get('prompt'), 'family': 'ltx25_distilled'}
-
-    sweep_job = {'model_id': 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot',
-                 'negative_prompt': '', 'steps': 8, 'seed': 3}
-    keys = []
-    receipts = []
-    disk_after = []
-    try:
-        for index in range(3):
-            out = engine_bridge.hybrid_prestage(
-                {**sweep_job, 'job_id': f'sweep_{index}', 'prompt': f'sweep prompt {index} {time.time_ns()}'},
-                emit=None, encode=big_encode, flush=lambda note=None: {}, staging_root=sweep_root)
-            keys.append(out['staging']['text_cache']['key'])
-            receipts.append(dict(out['staging']['text_cache']))
-            disk_after.append(sum(f.stat().st_size for f in (sweep_root / 'Temp' / 'ipc_text_cache').rglob('*') if f.is_file()))
-    finally:
-        os.environ.pop('ZETHUS_TEXT_CACHE_MB', None)
-    sweep_base = sweep_root / 'Temp' / 'ipc_text_cache'
-    entries = list(sweep_base.glob('*/*'))
-    live = sum(f.stat().st_size for e in entries for f in e.iterdir() if f.is_file())
-    cap8 = 8 * 1024 * 1024
-    check('a seed sweep through the real path stays under the cap, and the entry it just wrote survives',
-          len(entries) >= 1 and live <= cap8 and (sweep_base / 'ltx25_distilled' / keys[-1]).is_dir(),
-          _json.dumps({'entries': len(entries), 'live_bytes': live, 'cap': cap8}))
-    # Z-197's card leg judges these off the receipt, so the worker's own figures must be on it and must be true
-    check("a miss's receipt carries the worker's own cap and the bytes the cache held once the commit was done (the card leg reads them, not an environment variable)",
-          len(receipts) == 3 and all(r.get('cap') == cap8 and r.get('bytes') == disk for r, disk in zip(receipts, disk_after)),
-          _json.dumps({'receipts': receipts, 'disk': disk_after}))
-    check("a miss's receipt names the entries its commit evicted, and they are gone from disk",
-          sum(len(r.get('evicted') or []) for r in receipts) >= 2
-          and all(not Path(p).exists() for r in receipts for p in (r.get('evicted') or [])),
-          _json.dumps([r.get('evicted') for r in receipts]))
-    shutil.rmtree(sweep_root, ignore_errors=True)
 
 def section_w4a8_families() -> None:
     """N, the W4A8 exports: two more families, each its own, resolved by its own file and never taken for the int8 family it exports.
@@ -1934,23 +1463,19 @@ def section_z290_attention() -> None:
 
 def main() -> int:
     started = time.time()
-    print("== Z-110 + Z-141 hybrid pre-stage probe ==")
+    print("== the pre-stage of a row labelled hybrid: inputs here, every model stage in the core ==")
     section_protocol()
     section_protocol_v12()
     section_protocol_v13()
-    section_real_contract()
     section_staging()
-    section_order_and_dispatch()
+    section_ltx_hybrid_row()
     section_h3_geometry()
     section_h3_noise()
     section_h3_prestage()
     section_prestage_timing()
     section_z185_demote()
-    section_z185_text_cache()
     section_h3_dispatch()
-    section_h3_route_components()
     section_z241_staging_release()
-    section_z197_c1()
     section_z290_attention()
     section_w4a8_families()
     failed = [r for r in results if not r["pass"]]
@@ -1958,7 +1483,7 @@ def main() -> int:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     receipt = RECEIPTS / f"{stamp}_hybrid_prestage.json"
     receipt.write_text(json.dumps({
-        "task": "Z-110 + Z-141", "agent": "ZCode-1: Agent-Bridge",
+        "task": "Z-110 + Z-141 + Z-845: the pre-stage stages inputs only", "agent": "ZCode-1: Agent-Bridge",
         "verdict": "PASS" if not failed else "FAIL",
         "checks": len(results), "failed": len(failed),
         "duration_s": round(time.time() - started, 2), "results": results}, indent=2),

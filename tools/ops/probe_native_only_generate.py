@@ -25,6 +25,12 @@ queued job that completes or fails by name.
      is staged natively by the real pre-stage (a tokenizer fixture stands in for the model store)
  13 what a job kept on this side: an empty hybrid_components is none (every stage ran in the core), which is not a missing key; an LTX job on a
     row labelled hybrid, on a core that encodes its text, is reported native with no worker text encoder
+ 14 an LTX 2.5 row labelled hybrid (the Linux cells'): the core's own text stage or the job ends by name, said plainly - the worker's Gemma encoder
+    is gone (no core text stage, ZETHUS_GEMMA_CORE=0, a claim below the table's minimum), and ZETHUS_GEMMA_CORE=1 takes the stage by name
+ 15 an H3 job's pre-stage stages inputs only: token ids, picture pixels, the noise tape (the reference's own CPU draw for the job's seed); the core
+    encodes, makes the pictures and decodes, a stage it does not take ends the job by name with the reason, and nothing of the worker's encoders,
+    conditioning latents or VAEs is left in the tree; a camera move's words are in the prompt the ids are made from (as the worker's encoder had
+    them) and the core, which refuses every move but static, is not told of it
 
 
 CPU only: no GPU, no lease, no checkpoint. A host that cannot open the mock core's pipes reports the core cases as SKIP, not PASS.
@@ -105,30 +111,48 @@ class Tripwires:
     """Every Python model, loader and child of the retired routes, wrapped to raise: one that runs is the failure this probe exists to catch."""
 
     NAMES = {
-        "engine_bridge": ("generate", "upscale", "_prompt_plus_stage", "_encode_text_hidden_states_worker", "first_frame_prestage",
-                          "last_frame_prestage"),
-        "h3_hybrid": ("_encode_conditioning_via_child", "_encode_prompt_via_child", "_encode_prompt_worker", "encode_prompt_standalone",
-                      "encode_conditioning_latents", "h3_poststage", "load_standalone_vaes"),
+        "engine_bridge": ("generate", "upscale", "_prompt_plus_stage", "first_frame_prestage", "last_frame_prestage"),
         "krea_pose": ("extract_openpose",),
         "prompt_plus": ("rewrite",),
+    }
+    # The worker's text encoders, the H3 Python stages and the encode child's text kinds: wrapped where the tree still has one (a trip is the
+    # failure this probe exists to catch), and named as gone once the pre-stage stages inputs only (14e, 15z)
+    GONE = {
+        "engine_bridge": ("_encode_text_hidden_states_worker", "_encode_text_via_child", "_encode_text_warm", "release_warm_encoders",
+                          "warm_encoder_wanted", "warm_encoder_state", "_arm_warm_timer", "_encode_text_only", "_build_text_only_encoder",
+                          "_encode_raw_states", "stack_text_states", "_hybrid_flush_policy", "_hybrid_last_family", "_free_host_ram_gb"),
+        "h3_hybrid": ("_encode_conditioning_via_child", "_encode_prompt_via_child", "_encode_prompt_worker", "encode_prompt_standalone",
+                      "encode_conditioning_latents", "h3_poststage", "load_standalone_vaes", "native_video_decode", "native_vae_requested",
+                      "_run_h3_child", "_checked_states", "_frames_view"),
+        "encode_child": ("_run_h3_conditioning_child", "_run_h3_prompt_child"),
     }
     METHODS = ("_real_generate_job", "_synthetic_pipeline")
 
     def __enter__(self) -> "Tripwires":
-        from app.engine import engine_bridge, h3_hybrid, krea_pose, prompt_plus, worker
-        self.modules = {"engine_bridge": engine_bridge, "h3_hybrid": h3_hybrid, "krea_pose": krea_pose, "prompt_plus": prompt_plus}
+        from app.engine import encode_child, engine_bridge, h3_hybrid, krea_pose, prompt_plus, worker
+        self.modules = {"engine_bridge": engine_bridge, "h3_hybrid": h3_hybrid, "krea_pose": krea_pose, "prompt_plus": prompt_plus,
+                        "encode_child": encode_child}
         self.saved: dict = {}
         self.hits: list[str] = []
         for module, names in self.NAMES.items():
             for name in names:
                 self.saved[(module, name)] = getattr(self.modules[module], name)
                 setattr(self.modules[module], name, self._trip(f"{module}.{name}"))
+        for module, names in self.GONE.items():
+            for name in names:
+                if callable(getattr(self.modules[module], name, None)):       # a name that is a call is wrapped; a stash is only named
+                    self.saved[(module, name)] = getattr(self.modules[module], name)
+                    setattr(self.modules[module], name, self._trip(f"{module}.{name}"))
         self.saved[("engine_bridge", "PipelineCache.ensure")] = engine_bridge.PipelineCache.ensure
         engine_bridge.PipelineCache.ensure = self._trip("engine_bridge.PipelineCache.ensure")
         for name in self.METHODS:
             self.saved[("worker", name)] = getattr(worker.EngineWorker, name)
             setattr(worker.EngineWorker, name, self._trip(f"worker.EngineWorker.{name}"))
         return self
+
+    def still_here(self) -> list[str]:
+        """The names in GONE the tree still has."""
+        return [f"{module}.{name}" for module, names in self.GONE.items() for name in names if hasattr(self.modules[module], name)]
 
     def _trip(self, name: str):
         def tripped(*_a, **_k):
@@ -308,10 +332,10 @@ class Harness:
             self.terminal[evt.get("job_id")] = evt
 
     # ---- the mock core
-    def start_core(self, caps: dict, *, steps: int = 2, step_seconds: float = 0.02) -> bool:
+    def start_core(self, caps: dict, *, steps: int = 2, step_seconds: float = 0.02, **mock) -> bool:
         try:
             self.mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(), capabilities=caps,
-                                                 steps=steps, step_seconds=step_seconds)
+                                                 steps=steps, step_seconds=step_seconds, **mock)
             self.mock.start()
         except (OSError, PermissionError) as exc:
             self.mock, self.pipes = None, False
@@ -805,6 +829,380 @@ def case_kept_components(h: Harness) -> None:
           f"routes={json.dumps(routes)[:200]} error={str((evt or {}).get('error'))[:160]}")
 
 
+# ------------------------------------------------------------------------------------------ cases 14 and 15
+H3 = "h3_fl2va"
+H3_OMNI = "h3_fasth3_omni"
+H3_STAGES = {"text.qwen3vl": "e2e_verified", "pictures.h3": "e2e_verified", "decode.h3": "e2e_verified"}
+H3_BODY = {"prompt": "a courier crosses a bridge", "resolution": "512x288", "frames": 22, "steps": 4, "seed": 7}
+
+
+@contextlib.contextmanager
+def in_env(**words):
+    """Owner words (ZETHUS_*) for the length of a block; a None unsets one."""
+    saved = {name: os.environ.get(name) for name in words}
+    for name, value in words.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    try:
+        yield
+    finally:
+        for name, value in saved.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def h3_fixture() -> Path:
+    """What the H3 pre-stage resolves by name: a tokenizer beside the family's own encoder file (FAMILY_SPECS), in place of the model store this probe
+    does not require. The encoder file is a placeholder: the core encodes the prompt."""
+    from tokenizers import Tokenizer, models, pre_tokenizers
+
+    from app.engine import engine_bridge as eb, qwen_tokens
+
+    fixture = Path(tempfile.mkdtemp(prefix="h3_stage_", dir=str(ROOT / "Temp")))
+    (fixture / Path(eb.FAMILY_SPECS[H3]["files"]["text_encoder"]).name).write_bytes(b"fixture: the core encodes the prompt; nothing reads this file")
+    vocab = {"<unk>": 0, "<|endoftext|>": qwen_tokens.TEXT_PAD, "courier": 4, "crosses": 5, "a": 6, "bridge": 7}
+    tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="<unk>"))
+    tokenizer.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    tokenizer.save(str(fixture / qwen_tokens.TOKENIZER_FILE))
+    return fixture
+
+
+@contextlib.contextmanager
+def real_h3_store(fixture: Path):
+    """The fixture in place of the model store for the length of a block."""
+    from app import config
+
+    real = config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT
+    config.CKPTS_DIR = config.REFERENCE_ENGINE_ROOT = fixture
+    try:
+        yield
+    finally:
+        config.CKPTS_DIR, config.REFERENCE_ENGINE_ROOT = real
+
+
+@contextlib.contextmanager
+def mux_double(calls: list):
+    """``exporter.finalize`` as a stand-in: no ffmpeg here. It records what the post-stage handed it and answers what the real one does."""
+    from app.engine import exporter
+
+    real = exporter.finalize
+
+    def finalize(job_id, frames, fps, codec, audio=None, sample_rate=None, **_more):
+        calls.append({"job_id": job_id, "frames": len(frames), "fps": float(fps), "codec": codec,
+                      "size": tuple(int(side) for side in frames[0].shape[:2]),
+                      "samples": None if audio is None else int(audio.shape[0]), "rate": sample_rate})
+        return {"url": f"/outputs/videos/{job_id}.mp4", "file": str(ROOT / "outputs" / "videos" / f"{job_id}.mp4"), "bytes": 4096,
+                "frames": len(frames), "duration_s": len(frames) / float(fps), "codec": codec}
+
+    exporter.finalize = finalize
+    try:
+        yield calls
+    finally:
+        exporter.finalize = real
+
+
+def picture_file(path: Path, width: int, height: int) -> str:
+    """A width x height picture written to ``path``."""
+    from PIL import Image
+
+    Image.new("RGB", (width, height), (30, 90, 160)).save(path)
+    return str(path)
+
+
+def run_h3(h: Harness, name: str, **extra):
+    """One H3 job through the real seam and the real pre-stage (the route read at this host's cell unless a caller wraps it in linux_cell)."""
+    from app.engine import engine_bridge as eb
+
+    events: list[dict] = []
+    try:
+        out = eb.dispatch_generate({"job_id": f"case15_{name}", "model_id": model_id_of(extra.pop("family", H3)), **H3_BODY, **extra},
+                                   emit=events.append, hardware=dict(h.hardware))
+        return out, "returned a result"
+    except Exception as exc:                                    # noqa: BLE001
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def wire_ids(spec: dict, ids: list[int]) -> tuple:
+    """The token ids as the core receives them (inline int32 little endian), read at the buffer's own length so a spec that carries other ids still reports."""
+    import struct
+
+    data = (spec.get("text_token_ids") or {}).get("inline_bytes") or b""
+    return struct.unpack(f"<{len(data) // 4}i", data[:4 * (len(data) // 4)])
+
+
+def case_ltx_hybrid_row(h: Harness) -> None:
+    """14 An LTX 2.5 row labelled hybrid (the Linux cells'): the core's own text stage or the job ends by name - the worker's Gemma encoder is gone."""
+    head = f"{h.eb.HybridStagingRefused.__name__}: ltx25_distilled: the core does not take this job's text stage (text.gemma4)"
+    whole = {"model.ltx25_distilled": "e2e_verified", "text.gemma4": "e2e_verified"}
+    for tag, label, offered, words, needle in (
+        ("14a", "a core that does not advertise text.gemma4", {key: value for key, value in whole.items() if key != "text.gemma4"}, {},
+         "the connected core does not advertise it"),
+        ("14b", "ZETHUS_GEMMA_CORE=0 on a core that advertises it", whole, {"ZETHUS_GEMMA_CORE": "0"},
+         "ZETHUS_GEMMA_CORE=0 turns the core's stage off"),
+        ("14c", "a core whose claim is build_verified, below the route table's minimum", {**whole, "text.gemma4": "build_verified"}, {},
+         "the core claims it as build_verified"),
+    ):
+        h.reset(gate_caps=offered)
+        if not h.start_core(offered):
+            return skip("14 an LTX 2.5 row labelled hybrid", "no mock core")
+        with linux_cell(), in_env(**words):
+            status, reply, job_id = generate(h)
+            evt = h.wait_terminal(job_id) if job_id else None
+        error = str((evt or {}).get("error") or "")
+        check(f"{tag} {label}: the job ends in the pre-stage by name, the claim is released, and nothing reaches the core",
+              status == 200 and (evt or {}).get("event") == "job_failed" and error.startswith(head) and needle in error
+              and "nothing on this side encodes text" in error and h.claim_at_terminal.get(job_id) == job_id
+              and h.state.active_job_id is None and not h.mock.received_specs,
+              f"{status} {(evt or {}).get('event')} handed={len(h.mock.received_specs)} error={error[:340]}")
+    low = {**whole, "text.gemma4": "build_verified"}
+    h.reset(gate_caps=low)
+    if not h.start_core(low):
+        return
+    with linux_cell(), in_env(ZETHUS_GEMMA_CORE="1"):
+        status, reply, job_id = generate(h)
+        evt = h.wait_terminal(job_id) if job_id else None
+    result = (evt or {}).get("result") or {}
+    check("14d the same core with ZETHUS_GEMMA_CORE=1 (the owner asks for the stage by name): the job runs whole in the core and completes native",
+          status == 200 and (evt or {}).get("event") == "job_completed" and result.get("execution_mode") == "native"
+          and result.get("hybrid_components") == [] and len(h.mock.received_specs) == 1 and h.state.active_job_id is None,
+          f"{status} {(evt or {}).get('event')} mode={result.get('execution_mode')} handed={len(h.mock.received_specs)} "
+          f"error={str((evt or {}).get('error'))[:200]}")
+    check("14e the worker's Gemma encoder was never entered (no Python model ran), and the pre-stage has nothing left to encode with",
+          not [hit for hit in h.wires.hits if "text" in hit or "encode" in hit] and not h.wires.still_here(),
+          json.dumps({"hits": h.wires.hits, "still_here": h.wires.still_here()}))
+
+
+def case_h3_inputs_only(h: Harness) -> None:
+    """15 An H3 job's pre-stage stages inputs only - token ids, picture pixels, the noise tape - and the core runs every model stage; one it does not
+    take ends the job by name. The real seam and the real pre-stage, a mock core that decodes, a tokenizer fixture and a mux stand-in."""
+    from app.engine import engine_bridge as eb, h3_hybrid, qwen_tokens
+    from app.engine.ipc import staging
+
+    if not h.pipes:
+        return skip("15 an H3 job's pre-stage stages inputs only", "no mock core")
+    fixture = h3_fixture()
+    encoder = next(fixture.glob("*.safetensors"))
+    decoded = Path(tempfile.mkdtemp(prefix="h3_decoded_", dir=str(ROOT / "Temp")))
+    calls: list[dict] = []
+    geometry = h3_hybrid.latent_geometry(22, 288, 512, 24.0)
+    prompt = H3_BODY["prompt"]
+    caps = {"model.h3_fl2va": "e2e_verified", "model.h3_fasth3_omni": "e2e_verified", **H3_STAGES}
+    refuse = f"{eb.HybridStagingRefused.__name__}: h3_fl2va: the core does not take this job's "
+    try:
+        with mux_double(calls), real_h3_store(fixture):
+            # ---- every stage taken: a text-only job runs whole in the core
+            h.reset()
+            if not h.start_core(caps, decode_outputs=True, decoded_dir=str(decoded)):
+                return skip("15 an H3 job's pre-stage stages inputs only", "no mock core")
+            out, got = run_h3(h, "all")
+            spec = (h.mock.received_specs or [{}])[-1]
+            ids = qwen_tokens.prompt_token_ids(encoder, prompt)
+            routes = (out or {}).get("component_routes") or {}
+            staged = (out or {}).get("staging") or {}
+            check("15a a text-only job, every stage taken: the prompt's token ids and the job's noise tape are what reaches the core, the job asks it to decode, and it completes native",
+                  isinstance(out, dict) and out.get("execution_mode") == "native" and out.get("hybrid_components") == []
+                  and wire_ids(spec, ids) == tuple(ids) and "text_hidden_states" not in spec and "text_token_tags" not in spec
+                  and (spec.get("initial_video_noise") or {}).get("path") and (spec.get("initial_audio_noise") or {}).get("path")
+                  and spec.get("decode_outputs") is True and routes.get("video_vae") == "native" and routes.get("audio_vae") == "native"
+                  and "python_compatibility" not in routes.values() and "text_encoder" not in routes
+                  and (out.get("poststage") or {}).get("source") == "core" and str(out.get("video_url", "")).endswith(".mp4") and out.get("frames") == 22,
+                  f"{got[:220]} mode={(out or {}).get('execution_mode')} routes={json.dumps(routes)[:170]}")
+            check("15b the receipt names the stage that made the text and the one that decoded, and stages no hidden state, token tags or text cache",
+                  staged.get("text_stage") == "core_qwen3vl" and staged.get("decode_stage") == "core" and staged.get("tokens") == len(ids)
+                  and staged.get("token_ids_sha256") == eb.text_token_ids_digest(ids) and "text_cache" not in staged
+                  and "text_hidden_states" not in staged and "text_token_tags" not in staged,
+                  json.dumps({key: value for key, value in staged.items() if key != "geometry"})[:280])
+
+            import numpy as np
+
+            def tape_digest(seed: int, name: str) -> str:
+                """The sha256 the staging writer records for the reference's own CPU draw of this seed."""
+                noises = h3_hybrid.draw_initial_noise(seed, geometry, [])
+                work = Path(tempfile.mkdtemp(prefix="h3_tape_", dir=str(ROOT / "Temp")))
+                try:
+                    return staging.write_safetensors(work / f"{name}.safetensors",
+                                                     {name: np.ascontiguousarray(noises[name], dtype="<f4")})["sha256"]
+                finally:
+                    shutil.rmtree(work, ignore_errors=True)
+
+            again, _ = run_h3(h, "again")
+            other, _ = run_h3(h, "other", seed=8)
+            drawn = ((out or {}).get("staging") or {}).get("video_noise") or {}
+            check("15c the noise tape is the reference's own CPU draw for the job's seed - the same for the same seed, another for another - and nothing staged it but that draw",
+                  bool(drawn.get("sha256")) and drawn.get("sha256") == tape_digest(7, "video_noise")
+                  and ((out or {}).get("staging") or {}).get("audio_noise", {}).get("sha256") == tape_digest(7, "audio_noise")
+                  and ((again or {}).get("staging") or {}).get("video_noise", {}).get("sha256") == drawn.get("sha256")
+                  and ((other or {}).get("staging") or {}).get("video_noise", {}).get("sha256") not in ("", None, drawn.get("sha256")),
+                  f"{got[:120]} tape={json.dumps(drawn)[:120]}")
+            check("15d the post-stage muxes what the core decoded - 22 frames of 288x512 and the waveform it wrote at 32 kHz - and decodes nothing here",
+                  calls[:1] == [{"job_id": "case15_all", "frames": 22, "fps": 24.0, "codec": "h264", "size": (288, 512), "samples": 33333, "rate": 32000}],
+                  json.dumps(calls[:1]))
+
+            # ---- the core draws the tape
+            h.reset()
+            if not h.start_core({**caps, "tape.h3": "e2e_verified"}, decode_outputs=True, decoded_dir=str(decoded)):
+                return
+            out, got = run_h3(h, "core_tape")
+            spec = (h.mock.received_specs or [{}])[-1]
+            check("15e a core that draws the tape (tape.h3): no noise file is staged, the ids still go, and the receipt names the core's draw",
+                  isinstance(out, dict) and "initial_video_noise" not in spec and "initial_audio_noise" not in spec
+                  and (out or {}).get("staging", {}).get("noise_tape") == "core" and (out or {}).get("execution_mode") == "native",
+                  f"{got[:200]} noise={spec.get('initial_video_noise')}")
+
+            # ---- pictures
+            h.reset()
+            if not h.start_core(caps, decode_outputs=True, decoded_dir=str(decoded)):
+                return
+            first = picture_file(decoded / "first.png", 640, 360)
+            out, got = run_h3(h, "first", image_path=first)
+            spec = (h.mock.received_specs or [{}])[-1]
+            pictures = ((out or {}).get("staging") or {}).get("pictures") or []
+            with_pictures = qwen_tokens.prompt_token_ids_with_pictures(encoder, prompt, 1)
+            check("15f a job with a first picture: the picture goes as raw pixels and the prompt as ids with one placeholder; no tape is staged here (the core's picture stage draws it)",
+                  isinstance(out, dict) and str((spec.get("first_picture_rgb") or {}).get("path", "")).endswith("first_picture.rgb")
+                  and wire_ids(spec, with_pictures) == tuple(with_pictures) and qwen_tokens.IMAGE_PAD in with_pictures
+                  and "initial_video_noise" not in spec and "initial_audio_noise" not in spec and out.get("execution_mode") == "native",
+                  f"{got[:200]} picture={spec.get('first_picture_rgb')} ids={len(with_pictures)}")
+            try:
+                direct = eb.hybrid_prestage({"job_id": "case15_pixels", "model_id": model_id_of(H3), **H3_BODY, "image_path": first}, emit=None,
+                                            core_capabilities=caps, staging_root=str(decoded), flush=lambda note=None: {"policy": "probe"})
+            except Exception as exc:                                # noqa: BLE001
+                direct, got = {}, f"{type(exc).__name__}: {exc}"
+            pixels = Path(direct["first_picture_rgb_path"]).read_bytes() if direct.get("first_picture_rgb_path") else b""
+            check("15g the pixels are what picture_pixels makes of the picture (upright, RGB, resized to the job's size), and the pre-stage keeps nothing on this side",
+                  pixels == h3_hybrid.picture_pixels(None, first, width=512, height=288) and len(pixels) == 512 * 288 * 3
+                  and direct.get("hybrid_components") == [] and direct.get("decode_outputs") is True
+                  and direct.get("staging", {}).get("picture_stage") == "core"
+                  and [p["anchor"] for p in direct.get("staging", {}).get("pictures") or []] == ["first"] and "text_cache" not in direct.get("staging", {}),
+                  f"{got[:160]} pixels={len(pixels)} staging={json.dumps({k: v for k, v in direct.get('staging', {}).items() if k != 'geometry'})[:220]}")
+            out, got = run_h3(h, "refs", family=H3_OMNI, image_refs=[picture_file(decoded / "ref.png", 200, 80)])
+            spec = (h.mock.received_specs or [{}])[-1]
+            pictures = ((out or {}).get("staging") or {}).get("pictures") or []
+            check("15h a FastH3 Omni job with one reference: it goes as raw RGB on a canvas of its own, named as the core reads it, and the prompt carries its placeholder",
+                  isinstance(out, dict) and [str(r.get("path", "")).replace("\\", "/").split("/")[-1] for r in spec.get("image_refs") or []]
+                  == ["reference_0_608x256.rgb"]
+                  and pictures and pictures[0]["anchor"] == "ref0" and pictures[0]["width"] == 608 and pictures[0]["height"] == 256
+                  and pictures[0]["bytes"] == 608 * 256 * 3 and "initial_video_noise" not in spec,
+                  f"{got[:200]} refs={json.dumps(spec.get('image_refs'))[:160]} pictures={json.dumps(pictures)[:200]}")
+
+            # ---- a camera move (M1-060): conditioning the encoder reads out of the prompt, and every core validator refuses a move but static. The worker's
+            # encoder folded its words into the prompt; the pre-stage that tokenises does the same, and the core is not told of a move it has no input for
+            for tag, move, applied in (("15h2", "pan_left", True), ("15h3", "dolly", False)):
+                out, got = run_h3(h, "camera_" + move, camera_motion=move)
+                spec = (h.mock.received_specs or [{}])[-1]
+                words = eb.camera_motion_prompt(prompt, move)
+                want = qwen_tokens.prompt_token_ids(encoder, words) if applied else ids
+                record = (out or {}).get("camera_move") or {}
+                check(f"{tag} a camera move {move!r} ({'its words are in the prompt the ids are made from, as the worker\'s encoder had them' if applied else 'an id this build does not know: dropped, as the worker dropped it'}), "
+                      "the spec carries no move for the core to refuse, and the receipt keeps the record",
+                      isinstance(out, dict) and out.get("execution_mode") == "native" and wire_ids(spec, want) == tuple(want)
+                      and (len(want) == len(ids) + 3 if applied else want == ids) and "camera_motion" not in spec
+                      and record.get("move") == move and record.get("applied") is applied and record.get("prompt_typed") == prompt
+                      and record.get("prompt_encoded") == words,
+                      f"{got[:200]} ids={len(wire_ids(spec, want))}/{len(want)} camera_motion={spec.get('camera_motion')!r} record={json.dumps(record)[:220]}")
+
+            # ---- a stage the core does not take: the pre-stage ends the job by name, before anything reaches a core
+            def prestage(name: str, capabilities: dict, words: dict | None = None, **extra) -> str:
+                job = {"job_id": f"case15_{name}", "model_id": model_id_of(extra.pop("family", H3)), **H3_BODY, **extra}
+                try:
+                    with in_env(**(words or {})):
+                        eb.hybrid_prestage(job, emit=None, core_capabilities=capabilities, staging_root=str(decoded),
+                                           flush=lambda note=None: {"policy": "probe"})
+                    return "returned a result"
+                except Exception as exc:                                # noqa: BLE001
+                    return f"{type(exc).__name__}: {exc}"
+
+            def without(*drop: str) -> dict:
+                return {key: value for key, value in caps.items() if key not in drop}
+
+            low = {key: "operator_verified" if value == "e2e_verified" and key != f"model.{H3}" else value for key, value in caps.items()}
+            text_only = (refuse + "text stage (text.qwen3vl)", "nothing on this side encodes text")
+            pictured = (refuse + "pictures stage (pictures.h3)", "nothing on this side makes a job's pictures")
+            decode = (refuse + "decode stage (decode.h3)", "nothing on this side decodes a clip")
+            advertised = "the connected core does not advertise it"
+            for tag, label, capabilities, words, extra, needles in (
+                ("15i", "no text.qwen3vl, a text-only job", without("text.qwen3vl"), {}, {}, text_only + (advertised,)),
+                ("15j", "no pictures.h3, a job with a first picture", without("pictures.h3"), {}, {"image_path": first}, pictured + (advertised,)),
+                ("15k", "no decode.h3", without("decode.h3"), {}, {}, decode + (advertised,)),
+                ("15l", "ZETHUS_QWEN_CORE=0", caps, {"ZETHUS_QWEN_CORE": "0"}, {}, text_only + ("ZETHUS_QWEN_CORE=0 turns the core's stage off",)),
+                ("15m", "ZETHUS_H3_CORE_PICTURES=0, a job with a first picture", caps, {"ZETHUS_H3_CORE_PICTURES": "0"}, {"image_path": first},
+                 pictured + ("ZETHUS_H3_CORE_PICTURES=0 turns the core's stage off",)),
+                ("15n", "ZETHUS_H3_CORE_DECODE=0", caps, {"ZETHUS_H3_CORE_DECODE": "0"}, {}, decode + ("ZETHUS_H3_CORE_DECODE=0 turns the core's stage off",)),
+                ("15o", "claims of operator_verified, below the route table's minimum, and no word by name", low, {}, {},
+                 text_only + ("claims it as operator_verified", "ZETHUS_QWEN_CORE=1 does not ask for it by name")),
+            ):
+                said = prestage("refuse_" + tag, capabilities, words, **extra)
+                check(f"{tag} {label}: the pre-stage refuses by name and says why, and that nothing on this side runs the stage",
+                      all(needle in said for needle in needles), said[:340])
+            said = prestage("refuse_odd", caps, resolution="500x288", image_path=first)
+            check("15p a picture job whose size is not a multiple of 16: refused by name - the core's picture stage does not take it and nothing here makes the pictures",
+                  said.startswith(f"{eb.HybridStagingRefused.__name__}: h3_fl2va: the core's picture stage takes a size that is a multiple of 16 (500x288 is not)")
+                  and "nothing on this side makes a job's pictures" in said, said[:300])
+            said = prestage("refuse_window", caps, prompt="courier " * 2100)
+            check("15q a prompt over the core's window: refused by name with the count, not trimmed and not encoded here",
+                  said.startswith(f"{eb.HybridStagingRefused.__name__}: h3_fl2va: the prompt is 2100 tokens, more than the core's window (2048)")
+                  and "nothing on this side encodes text" in said, said[:300])
+            said = prestage("refuse_window_pictured", caps, image_path=first, prompt="courier " * 1950)
+            check("15r a picture job whose prompt, once its picture's 144 rows are counted, is over the window: refused by name",
+                  said.startswith(f"{eb.HybridStagingRefused.__name__}: h3_fl2va: the prompt with its pictures is 2098 tokens, more than the core's window (2048)")
+                  and "nothing on this side makes this job's pictures" in said, said[:300])
+            said = prestage("refuse_reference", caps, family=H3_OMNI, image_refs=["not a picture"])
+            check("15s a reference that cannot be read: refused by name, not dropped from the job (the core takes a job's references in order, or none)",
+                  said == f"{eb.HybridStagingRefused.__name__}: h3_fasth3_omni: reference picture 1 could not be read; the core's picture stage takes "
+                          "the references of a job in the order they were given, or none", said[:300])
+
+            # ---- the same through the seam
+            for tag, label, dropped, needles, cell in (
+                ("15t", "no text.qwen3vl", "text.qwen3vl", text_only, {}),
+                ("15u", "no decode.h3", "decode.h3", decode, {}),
+                ("15v", "no decode.h3, on the row labelled hybrid", "decode.h3", decode, {"cell": "linux+sm120+single"}),
+            ):
+                h.reset()
+                if not h.start_core(without(dropped)):
+                    return
+                with linux_cell(**cell):
+                    out, got = run_h3(h, "seam_" + tag)
+                check(f"{tag} {label}: the job ends at the seam in the pre-stage, by name, and nothing reaches the core",
+                      all(needle in got for needle in needles) and not h.mock.received_specs and isinstance(out, type(None)), got[:300])
+            h.reset()
+            if not h.start_core(low, decode_outputs=True, decoded_dir=str(decoded)):
+                return
+            with in_env(ZETHUS_QWEN_CORE="1", ZETHUS_H3_CORE_DECODE="1", ZETHUS_H3_CORE_PICTURES="1"):
+                out, got = run_h3(h, "named", image_path=first)
+            check("15w the owner's word by name (=1) takes the stages at a claim below the minimum, and the job completes native",
+                  isinstance(out, dict) and out.get("execution_mode") == "native" and out.get("hybrid_components") == [], got[:300])
+            h.reset()
+            if not h.start_core(caps, decode_outputs=True, decoded_dir=str(decoded)):
+                return
+            with linux_cell():
+                out, got = run_h3(h, "labelled")
+            check("15x the Linux cells' row labelled hybrid: every stage still runs in the core, and the receipt says native with nothing kept on this side",
+                  isinstance(out, dict) and out.get("execution_mode") == "native" and out.get("hybrid_components") == [], got[:300])
+            h.reset()
+            if not h.start_core(caps):
+                return
+            out, got = run_h3(h, "latents")
+            check("15y a core that answers with latents alone (not the one that advertised decode.h3): the job fails by name instead of returning a latent as a video",
+                  out is None and got.startswith("RuntimeError: h3_fl2va: the job asked the core to decode the clip but the core returned output_video_frames={}"), got[:300])
+    finally:
+        for name in ("all", "again", "other", "core_tape", "first", "refs", "camera_pan_left", "camera_dolly", "seam_15t", "seam_15u", "seam_15v", "named",
+                     "labelled", "latents"):
+            shutil.rmtree(staging.stage_dir(eb.config.WORKSPACE_ROOT, f"case15_{name}"), ignore_errors=True)
+        shutil.rmtree(fixture, ignore_errors=True)
+        shutil.rmtree(decoded, ignore_errors=True)
+    bridge_src = (BACKEND / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+    hybrid_src = (BACKEND / "app" / "engine" / "h3_hybrid.py").read_text(encoding="utf-8")
+    check("15z the worker's encoders, the H3 conditioning latents and the two VAEs are gone from the tree, and the pre-stage stages inputs only",
+          not h.wires.still_here() and "h3_hybrid.h3_poststage(" not in bridge_src and "hybrid_component_routes(result, components, kept=" not in bridge_src
+          and "_text_cache_" not in hybrid_src and "encode_prompt_standalone" not in hybrid_src and "encode_conditioning_latents" not in hybrid_src
+          and "def h3_prestage(" in hybrid_src and "def h3_poststage_core(" in hybrid_src,
+          json.dumps({"still_here": h.wires.still_here()}))
+
+
 def main() -> int:
     started = time.time()
     store = ROOT / "Temp" / "job_records_native_only"
@@ -829,6 +1227,8 @@ def main() -> int:
             case_families(h)
             case_krea_pose(h)
             case_kept_components(h)
+            case_ltx_hybrid_row(h)
+            case_h3_inputs_only(h)
         finally:
             h.close()
     print(f"[NOTE] torch in this process after the dispatch cases: {'torch' in sys.modules} (the stand-in runs the worker-side seam in-process)")

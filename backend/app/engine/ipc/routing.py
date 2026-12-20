@@ -1106,7 +1106,10 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
             return base
         components = tuple(pre + post)
         stayed = ", ".join([*(f"{c} (pre-stage)" for c in pre), *(f"{c} (post-stage)" for c in post)])
-        reason = f"{reason} (hybrid: {stayed or 'text_encoder (pre-stage)'} stays on the Python worker)"
+        # The label is the entry's own, from before the core carried these stages. Nothing runs on the Python worker: the pre-stage stages a job's
+        # inputs and each component here is a stage the core takes (engine_bridge.core_text_wanted, core_h3_*_wanted) or the job ends by name.
+        reason = (f"{reason} (hybrid: {stayed or 'text_encoder (pre-stage)'} are the entry's components; none of them runs on the Python worker - "
+                  "the core takes each stage, or the job ends by name)")
     else:
         components = ()
     return RouteDecision(mode=mode, reason=reason,

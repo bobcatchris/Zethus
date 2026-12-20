@@ -344,7 +344,8 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
           all(dig(j, "health_after.native_core.connected") is True and f"model.{family}" in (dig(j, "health_after.native_core.families") or []) for j in jobs),
           f"{[dig(j, 'health_after.native_core.connected') for j in jobs]}")
 
-    # ---- 5. the text stage: the worker's pre-stage, or (a baseline whose frozen route says text_stage "core") the core's own encoder
+    # ---- 5. the text stage: the core's own encoder for a baseline whose frozen route says text_stage "core". A baseline whose frozen route names the
+    # worker's staged text freezes a route that is gone (2026-12-20: nothing on this side encodes text): its checks still read the files such a receipt names
     keys_seen, text_files, noise_files, token_digests = set(), set(), set(), set()
     for job in completions:
         res = dig(job, "final_event.result", {}) or {}
@@ -357,12 +358,12 @@ def judge(legs: dict, session_dir: Path, repo: Path = REPO) -> tuple[Verdict, di
             st = res.get("staged_text") or {}
             token_digests.add(st.get("token_ids_sha256"))
             pinned_ids = served.get("text_token_ids_sha256")
-            v.add(5, f"{job['id']}: the core's own text stage encoded the prompt: the tokens of the staged grid, the ids the gateway's tokenizer made, nothing staged by the worker",
+            v.add(5, f"{job['id']}: the core's own text stage encoded the prompt: the tokens of the staged grid, the ids the gateway's tokenizer made, nothing staged by the worker and no text cache entry",
                   st.get("source") == "core_qwen3vl" and stg.get("text_stage") == "core_qwen3vl"
                   and st.get("encoder_tokens") == dig(res, "staged.text_tokens") == stg.get("tokens") and int(st.get("encoder_tokens") or 0) > 0
                   and bool(re.fullmatch(r"[0-9a-f]{64}", str(st.get("token_ids_sha256") or ""))) and st.get("token_ids_sha256") == stg.get("token_ids_sha256")
                   and (pinned_ids is None or st.get("token_ids_sha256") == pinned_ids)
-                  and dig(stg, "text_cache.hit") is False and stg.get("text_hidden_states") is None and float(st.get("encoder_ms") or 0) > 0.0,
+                  and stg.get("text_cache") is None and stg.get("text_hidden_states") is None and float(st.get("encoder_ms") or 0) > 0.0,
                   json.dumps(st)[:240])
         else:
             states = read_tensor_file(retained / "text_hidden_states.safetensors") if (retained / "text_hidden_states.safetensors").is_file() else {"error": "missing"}
@@ -788,7 +789,7 @@ def synthetic(tmp: Path, baseline_name: str | None = None, backend: str = "cuda"
                               "frames_decoded": served["frames_out"], "audio_samples": 237333, "audio_sample_rate": served["audio_sample_rate"]},
                 "latents": {"video": {"sha256": hc.sha256_of(cand_v), "shape": vshape, "dtype": "F32", "source": str(d / "video_latent.safetensors"), "finite": True},
                             "audio": {"sha256": hc.sha256_of(cand_a), "shape": ashape, "dtype": "F32", "source": str(d / "audio_latent.safetensors"), "finite": True}},
-                "staging": ({"text_cache": {"hit": False, "key": None, "off": "the core encodes the prompt"}, "text_stage": "core_qwen3vl", "tokens": tokens,
+                "staging": ({"text_stage": "core_qwen3vl", "tokens": tokens,
                              "token_ids_sha256": token_digest} if native_base else
                             {"text_cache": {"hit": hit, "key": "k1"}, "text_hidden_states": {"shape": [1, tokens, hidden], "sha256": text_sha, "bytes": 1}}) | {
                             "video_noise": {"shape": vshape, "sha256": sha256_file(d / "video_noise.safetensors")}, "audio_noise": {"shape": ashape, "sha256": sha256_file(d / "audio_noise.safetensors")}},
@@ -1012,7 +1013,7 @@ def self_test_profile(scratch: Path, backend: str, baseline_name: str) -> tuple[
     def _(l, s, r): res(l, "c1")["staged_text"]["token_ids_sha256"] = "12" * 32
 
     @mutant("a text stage taken from the worker's cache", "core's own text stage", only="native")
-    def _(l, s, r): res(l, "c1")["staging"]["text_cache"]["hit"] = True
+    def _(l, s, r): res(l, "c1")["staging"]["text_cache"] = {"hit": True, "key": "k1"}
 
     @mutant("token ids that differ between completions", "same text bytes and the same noise tape", only="native")
     def _(l, s, r):

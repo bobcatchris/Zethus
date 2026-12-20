@@ -1,7 +1,8 @@
 """Z-819 / Z-820: Probe for Worker Host-RAM Unstack, Fast-Routes Wiring, and Tier Profiles.
 
 Pins the 4 core guarantees ordered by RULING 921 and RULING 922:
-  (a) _hybrid_flush_policy unconditionally returns 'full' (no host weight retention).
+  (a) no host weight retention: every pre-stage asks the flush for the full policy (the hybrid flush
+      policy that used to answer this went with the worker's pre-stages, 2026-12-20).
   (b) unstack_host_ram_before_core calls PipelineCache.release_all('full'),
       safetensors2.close_all(), gc.collect(), and EmptyWorkingSet before ZethusCoreClient.connect.
   (c) gpu_tier_for_vram(total_mb) maps:
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import re
 import sys
 from pathlib import Path
 
@@ -25,25 +27,22 @@ if str(ROOT / "backend") not in sys.path:
 
 
 def test_section_a(eb_module=None, quiet=False) -> bool:
-    """(a) _hybrid_flush_policy unconditionally returns 'full'."""
-    eb = eb_module
-    if eb is None:
-        from app.engine import engine_bridge as eb
+    """(a) no pre-stage retains host weights: each one asks the flush for the full policy (RULING 921/922).
 
-    cases = [
-        ("ltx25_uncensored", None, "ltx25_uncensored", 64.0),
-        ("ltx25_uncensored", None, "ltx25_uncensored", 10.0),
-        ("h3_fasth3_omni", ("text_encoder",), "h3_fasth3_omni", 32.0),
-        ("wan22_i2v", None, "wan22_i2v", 100.0),
-    ]
-    for family, components, prev_family, ram_gb in cases:
-        policy = eb._hybrid_flush_policy(family, components, prev_family, ram_gb)
-        if policy != "full":
-            if not quiet:
-                print(f"  [FAIL] _hybrid_flush_policy({family}, ...) returned {policy!r}, expected 'full'")
-            return False
+    ``eb_module`` is the pre-stages' source as a stand-in (the self-test's mutant); None reads the tree's own."""
+    if eb_module is None:
+        from app.engine import engine_bridge, h3_hybrid
+
+        source = Path(engine_bridge.__file__).read_text(encoding="utf-8") + Path(h3_hybrid.__file__).read_text(encoding="utf-8")
+    else:
+        source = str(eb_module)
+    asked = re.findall(r"_flush_worker_vram\(note,\s*policy=(\"\w+\"|'\w+')\)", source)
+    if len(asked) < 2 or set(asked) != {'"full"'} or "_hybrid_flush_policy" in source:
+        if not quiet:
+            print(f"  [FAIL] a pre-stage asks the flush for something other than the full policy, or a policy of its own survives: {asked}")
+        return False
     if not quiet:
-        print("  [PASS] (a) _hybrid_flush_policy unconditionally returns 'full'")
+        print("  [PASS] (a) every pre-stage asks the flush for the full policy, and no pre-stage keeps a policy of its own")
     return True
 
 
@@ -201,16 +200,11 @@ def self_test() -> int:
     print("\n--- Running 5 Mutants: each must turn RED ---")
     failures: list[str] = []
 
-    # Mutant 1: _hybrid_flush_policy returns 'demote' for same family
-    class MutantEbA:
-        @staticmethod
-        def _hybrid_flush_policy(family, components, prev_family, ram_gb):
-            if family == prev_family and ram_gb > 16.0:
-                return "demote"
-            return "full"
-
-    red_a = not test_section_a(eb_module=MutantEbA, quiet=True)
-    print(f"  {'PASS' if red_a else 'FAIL'} [MUTANT 1] _hybrid_flush_policy returning 'demote' caught RED: {red_a}")
+    # Mutant 1: a pre-stage asks the flush for 'demote' (host weights kept for the next job of the same family)
+    mutant_source_a = 'staged["flush"] = engine_bridge._flush_worker_vram(note, policy="full")\n' \
+                      'facts = flush(note) if flush is not None else _flush_worker_vram(note, policy="demote")\n'
+    red_a = not test_section_a(eb_module=mutant_source_a, quiet=True)
+    print(f"  {'PASS' if red_a else 'FAIL'} [MUTANT 1] a pre-stage asking the flush for 'demote' caught RED: {red_a}")
     if not red_a:
         failures.append("Mutant 1 not caught")
 

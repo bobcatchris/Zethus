@@ -975,7 +975,7 @@ def family_features(family: str) -> dict:
 FASTH3_FAMILIES = ("h3_fasth3_omni", "h3_fasth3_omni_w4a8")
 # The Ref2VA model (pruned) in each of its files: the int8 ConvRot one and the W4A8 one. The reference handler builds it reference_mode=True (not PDD, not VSA).
 REF2VA_FAMILIES = ("h3_ref2va", "h3_ref2va_w4a8")
-# The families whose hybrid handoff (the Qwen3-VL text encoder, the token tags, the noise tape, the post-stage) h3_hybrid stages: every MiniMax H3 family the core runs
+# The families whose pre-stage (token ids, picture pixels, the noise tape: inputs only) h3_hybrid stages: every MiniMax H3 family the core runs
 # (the int8 Ref2VA file is the worker's only: it is the legacy anchor of the W4A8 one, and has no native pipeline).
 H3_HYBRID_STAGE_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 
@@ -1212,11 +1212,11 @@ def _route_summary(family: str) -> dict:
     return effective_route(route_for(family, family, hardware=hw, core_capabilities=caps).as_dict(), family, caps)
 
 
-# What the catalogue says about a route is what a job really leaves on the Python worker on the core that is connected now, not what the route table's
-# entry was written with. Every H3 and LTX entry was written as "hybrid" (the text encoder, and for H3 the two VAEs, stay on the worker) before the core carried
-# those stages; the dispatch drops each component whose stage the core takes (core_h3_text_wanted and the rest below), so a default family runs whole in the core
-# and its receipt says "native" - while the page, which read the entry, showed HYBRID on every model (owner msg-54, 2026-11-09). The decision a JOB gets
-# (route_for in dispatch_generate) is untouched: it still names the entry's components and the dispatch is what drops them. This reads the same rules.
+# What the catalogue says about a route is what a job of this family does on the core that is connected now, not what the route table's entry was
+# written with. Every H3 and LTX 2.5 entry of the Linux cells is still "hybrid", a label from before the core carried those stages. Nothing runs on the
+# Python worker: the pre-stage stages a job's inputs (token ids, picture pixels, the noise tape) and the core runs every model stage, each asked by the
+# rule the dispatch asks (core_h3_text_wanted and the rest below). A stage the core does not take ends the job by name, and the badge says which. The
+# decision a JOB gets (route_for in dispatch_generate) is untouched: it names the entry's components and the dispatch is what judges them.
 
 
 def _hybrid_stage_label(component: str) -> str:
@@ -1224,17 +1224,19 @@ def _hybrid_stage_label(component: str) -> str:
 
 
 def effective_route(summary: dict, family: str, core_capabilities: dict | None) -> dict:
-    """``summary`` (a route decision as a dict) as the catalogue should tell it: ``native`` when every part of a job of this family runs in the connected
-    core, ``hybrid`` with only what still stays on the worker, the entry's own words otherwise.
+    """``summary`` (a route decision as a dict) as the catalogue should tell it: ``native`` when every stage a job of this family needs runs in the
+    connected core; otherwise the entry's own words, with the stages the core does not take named - nothing runs on the Python worker, so a job that
+    needs one of them ends by name at its pre-stage.
 
     An H3 family: the text stage takes a job without a picture and the pictures stage one with a picture (which makes the text as well), so the text
-    encoder is off the worker only when both are taken; the decode stage takes the two VAEs. An LTX 2.5 family: the text stage takes the text encoder, and
+    encoder is the core's only when both are taken; the decode stage takes the two VAEs. An LTX 2.5 family: the text stage takes the text encoder, and
     a route that takes a first or last picture took it through the core's picture stage already (nothing on this side encodes one). Each stage is asked
     the rule the dispatch asks (default families, ``ZETHUS_*`` words, the core's advertised state), so the badge cannot say what a job will not do. With
     no core connected, or on a route that is not hybrid, the summary comes back as it is."""
     if summary.get("mode") != "hybrid" or not core_capabilities:
         return summary
-    left = list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER])
+    entry = list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER])
+    left = list(entry)
     taken: list[str] = []
     if family in H3_CORE_TEXT_FAMILIES:
         text = core_h3_text_wanted(family, None, core_capabilities)
@@ -1251,21 +1253,22 @@ def effective_route(summary: dict, family: str, core_capabilities: dict | None) 
             taken.append("the text")
             if summary.get("first_frame") or summary.get("last_frame"):
                 taken.append("the pictures")          # the route takes a picture only through the core's picture stage
-    if not taken or left == list(summary.get("hybrid_components") or [HYBRID_TEXT_ENCODER]):
-        return summary
     reason = str(summary.get("reason") or "")
-    cut = reason.rfind(" (hybrid:")
-    if cut >= 0 and reason.endswith("on the Python worker)"):
+    cut = reason.rfind(" (hybrid:")                   # the entry's own clause about its components: replaced by what the core takes
+    if cut >= 0:
         reason = reason[:cut]
+    said = (taken[0] if len(taken) == 1 else f"{', '.join(taken[:-1])} and {taken[-1]}") if taken else "every stage"
     out = dict(summary)
-    if left:
-        out["hybrid_components"] = left
-        out["reason"] = f"{reason} (hybrid: {', '.join(_hybrid_stage_label(c) for c in left)} stays on the Python worker)"
-    else:
+    if not left:
         out["mode"] = "native"
         out.pop("hybrid_components", None)
-        said = taken[0] if len(taken) == 1 else f"{', '.join(taken[:-1])} and {taken[-1]}"
         out["reason"] = f"{reason} (native: the core runs {said} itself, so no part of a job stays on the Python worker)"
+        return out
+    if not taken or left == entry:
+        return summary        # the core takes no stage of this family: the entry's own words already say that a job ends by name
+    out["hybrid_components"] = left
+    out["reason"] = (f"{reason} (hybrid: the core runs {said} itself and does not take {', '.join(_hybrid_stage_label(c) for c in left)}; "
+                     "nothing on this side runs them, so a job that needs one ends by name)")
     return out
 
 
@@ -1881,7 +1884,6 @@ class PipelineCache:
                 "and has no Python worker loader."
             )
         self.release()
-        release_warm_encoders()                 # a pipeline brings its own text encoder: never two of them in one worker
         prepare_environment()
         import torch
         note = load_note or (lambda _msg: None)
@@ -3906,23 +3908,9 @@ def _flush_worker_vram(note=None, policy: str = "full") -> dict:
     return facts
 
 
-def _free_host_ram_gb() -> float | None:
-    """Free host RAM in GiB, or None when it cannot be read (the policy decision then
-    refuses the demote - a flush that must never fail falls back to the full release)."""
-    try:
-        import psutil
-        return psutil.virtual_memory().available / (1024 ** 3)
-    except Exception:
-        return None
-
-
-# the previous hybrid job's family (Z-185 commit 1): a same-family hybrid job may demote
-# (host weights stay, the next encode reuses the resident encoder); a family switch must
-# release - the resident weights of the other family are dead weight in host RAM
-_hybrid_last_family: dict = {"family": None}
-
-
 # --- the prompt-hash staged-text cache (Z-185 commit 2) -------------------------------------
+# No text entry has a writer any more: the pre-stage stages inputs only and the worker's hidden states are gone. The helpers stay for the
+# staged-latent picture stage below, which the dispatch no longer calls and which awaits the owner's ruling.
 # The staged text material of a hybrid job depends only on (family, prompt, effective
 # negative, camera motion, and - H3 - the conditioning presentation shown to the encoder),
 # never on the seed, steps or resolution. Caching the safetensors under
@@ -4120,29 +4108,6 @@ def _text_cache_commit(cache_dir, staging_dir, files: dict) -> dict:
     return facts
 
 
-def _effective_guidance(job: dict, family: str) -> float:
-    """The guidance a run will actually apply: the job's cfg when it is a real override
-    (>0; None/0 is Z-184's "no opinion"), else the family's own guide_scale (Z-185
-    commit 3 reads this to skip the negative pass at guidance 1.0)."""
-    spec = FAMILY_SPECS.get(family) or {}
-    try:
-        cfg = float(job.get("cfg") or 0.0)
-    except (TypeError, ValueError):
-        cfg = 0.0
-    if cfg > 0:
-        return cfg
-    try:
-        return float((spec.get("gen_defaults") or {}).get("guide_scale") or 1.0)
-    except (TypeError, ValueError):
-        return 1.0
-
-
-def _hybrid_flush_policy(family: str, hybrid_components, previous_family: str | None,
-                         free_host_ram_gb: float | None) -> str:
-    """Under Ruling 921/922 (Z-819), NO HYBRID DUAL-PROCESS RAM STACKING is permitted.
-    Always return 'full' so host weights are never retained during core execution."""
-    return "full"
-
 def unstack_host_ram_before_core(note=None) -> dict:
     """Z-819 (Ruling 921/922): complete teardown of Python worker host RAM before native core invocation.
     
@@ -4196,346 +4161,6 @@ def unstack_host_ram_before_core(note=None) -> dict:
     return facts
 
 
-
-TEXT_STATE_LAYERS_PLUS_EMBED = 49          # the feature extractor's own num_layers_plus_embed
-TEXT_STATE_EMBED_DIM = 3840                # ... and its embedding_dim
-
-
-def _real_row_window(mask) -> tuple:
-    """(start, count) of the trailing run of ones in a 0/1 attention mask, or None.
-
-    ``encode_raw(..., padding_side="left")`` pads on the left, so the real tokens are the
-    trailing ``mask.sum()`` rows. None means "do not trim": no mask, an empty mask, or a
-    mask whose ones are not one contiguous suffix - the plan's rule is to fall back to the
-    untrimmed tensor rather than guess, because a wrong slice would change the conditioning.
-    """
-    import numpy as np
-    if mask is None:
-        return None
-    rows = np.asarray(mask).reshape(-1)
-    ones = rows > 0
-    count = int(ones.sum())
-    if count == 0:
-        return None
-    if count == rows.size:
-        return (0, count)                     # a prompt that fills the window: no trim
-    if not ones[-count:].all() or ones[:-count].any():
-        return None                           # not a left-padded suffix: leave it alone
-    return (rows.size - count, count)
-
-
-def stack_text_states(raw) -> tuple:
-    """The reference engine's raw text embeddings -> the staged pair the core reads.
-
-    ``raw`` is what the gemma text encoder returns from ``encode_raw``: a tuple of
-    ``num_layers_plus_embed`` (49) tensors shaped [1, tokens, 3840] - the input embeddings plus
-    one per layer - and the 0/1 attention mask. Stacking at the last axis gives the
-    [tokens, 3840, 49] block the core's text conditioning head consumes (it does the
-    projection itself, which is Z-091), so the states are staged BEFORE that projection.
-
-    Two things the plan's §5.3 C1 pins, both measured on this machine:
-
-    * the stack is written into one preallocated array, not grown with ``np.concatenate``
-      49 times (4,112 ms -> 1,002 ms at 1,024 tokens, bit-identical), and
-    * only the real rows are staged. The encoder pads on the left to the engine's fixed
-      length, and a padded row cannot matter: the core's staged-text reader front-pads with
-      zeros, the feature normaliser leaves a masked row at zero, and the connector replaces
-      padding with its registers. Keeping the trailing ``mask.sum()`` rows gives the core the
-      same mask and the same real rows at ~0.75 MB per token instead of 770 MB. The slice
-      happens before ``.cpu()`` so the D2H copy shrinks too; a mask that is not one
-      contiguous suffix falls back to the untrimmed tensor.
-    """
-    import numpy as np
-    states = list(getattr(raw, "hidden_states", raw) or [])
-    if not states:
-        raise RuntimeError("the text encoder returned no hidden states")
-    if len(states) != TEXT_STATE_LAYERS_PLUS_EMBED:
-        raise RuntimeError(f"the text encoder returned {len(states)} states; the feature "
-                           f"extractor expects {TEXT_STATE_LAYERS_PLUS_EMBED} "
-                           "(num_layers_plus_embed)")
-
-    raw_mask = getattr(raw, "attention_mask", None)
-    mask_rows = None
-    if raw_mask is not None:
-        mask_rows = (raw_mask.detach().cpu().float().numpy()
-                     if hasattr(raw_mask, "detach") else np.asarray(raw_mask, dtype="<f4"))
-        if mask_rows.ndim == 2 and mask_rows.shape[0] == 1:
-            mask_rows = mask_rows[0]
-    window = _real_row_window(mask_rows)
-
-    stacked = None
-    for index, state in enumerate(states):
-        on_device = hasattr(state, "detach")
-        trimmed = state
-        if window is not None and on_device and getattr(state, "ndim", 0) == 3:
-            start, count = window
-            trimmed = state[:, start:start + count, :]      # slice on the device, before D2H
-        array = (trimmed.detach().cpu().float().numpy()
-                 if on_device else np.asarray(trimmed, dtype="<f4"))
-        if array.ndim == 3 and array.shape[0] == 1:
-            array = array[0]                      # drop the batch axis
-        if window is not None and not on_device:
-            start, count = window                 # a host array: the slice is a view, no copy
-            array = array[start:start + count]
-        if array.shape[-1] != TEXT_STATE_EMBED_DIM:
-            raise RuntimeError(f"a text state has last dim {array.shape[-1]}, expected "
-                               f"{TEXT_STATE_EMBED_DIM}")
-        if stacked is None:
-            stacked = np.empty(array.shape + (len(states),), "<f4")
-        elif array.shape != stacked.shape[:-1]:
-            raise RuntimeError(f"text state {index} is {array.shape}, the first was "
-                               f"{stacked.shape[:-1]}")
-        stacked[..., index] = array
-    mask = None
-    if mask_rows is not None:
-        mask = mask_rows[window[0]:window[0] + window[1]] if window is not None else mask_rows
-    return stacked, mask
-
-
-def _build_text_only_encoder(family: str, note=None):
-    """Build the family's text encoder on its own (no DiT, no VAE) and hand it to the memory manager.
-
-    Returns ``(encoder, offload, encoder_load_ms)``; the caller owns the encoder and releases it."""
-    import torch                                                    # noqa: PLC0415
-    from pathlib import Path                                        # noqa: PLC0415
-
-    note = note or (lambda _message: None)
-    spec = FAMILY_SPECS[family]
-    gemma_file = _ck(spec["files"]["text_encoder"])
-
-    # the load-vs-run split the prestage breakdown names (Z-112 item 4): on a fresh
-    # worker the load is the cost, on a warm one the encode is
-    load_started = time.perf_counter()
-    prepare_environment()
-    config.set_profile_for_kind(spec.get("kind", "video"), family)
-    from models.ltx2.ltx_core.text_encoders.gemma.encoders.base_encoder import build_gemma_text_encoder  # noqa: PLC0415
-
-    note(f"{family}: gemma text encoder (text-only load)")
-    previous_device = torch.get_default_device()
-    torch.set_default_device(None)
-    try:
-        encoder = build_gemma_text_encoder(gemma_file, default_dtype=torch.bfloat16,
-                                           side_files_root=str(Path(gemma_file).parent))
-    finally:
-        torch.set_default_device(previous_device)
-    encoder.eval().requires_grad_(False)
-    offload = _profile_pipe({"text_encoder": encoder}, None)
-    return encoder, offload, round((time.perf_counter() - load_started) * 1000.0, 1)
-
-
-def _encode_raw_states(encoder, prompt: str, negative: str, family: str, encoder_load_ms: float) -> dict:
-    """Run a built encoder over the prompt (and the negative, when there is one) and shape what the staging writes."""
-    import torch                                                    # noqa: PLC0415
-
-    with torch.no_grad():
-        positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
-        negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
-                         if negative else (None, None))
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-    return {"text_hidden_states": positive, "text_attention_mask": mask,
-            "negative_text_hidden_states": negative_pair[0],
-            "negative_text_attention_mask": negative_pair[1],
-            "prompt": prompt, "negative_prompt": negative, "family": family,
-            "encoder_load_ms": encoder_load_ms}
-
-
-def _encode_text_only(family: str, prompt: str, negative: str, note=None) -> dict:
-    """Standalone text encoder builder and encoder for hybrid pre-stage on fresh workers (Z-136)."""
-    import torch                                                    # noqa: PLC0415
-
-    encoder, offload, encoder_load_ms = _build_text_only_encoder(family, note)
-    try:
-        return _encode_raw_states(encoder, prompt, negative, family, encoder_load_ms)
-    finally:
-        try:
-            offload.release()
-        except Exception:
-            pass
-        del encoder
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-
-
-# ---------------------------------------------------------------------------
-# The warm text encoder (CUDA only; on by default on Linux, `ZETHUS_WARM_ENCODER=0` turns it off): a cold text encode on a
-# worker with no resident pipeline keeps its encoder between jobs instead of building it again in a child process
-# ---------------------------------------------------------------------------
-# The child exists because the HIP runtime keeps the segments it committed for an encoder until the process exits
-# (Z-343, `rocm_pacing.py:296-302`). The CUDA runtime does not: the memory manager's release and the allocator's
-# `empty_cache` return the card. So on a CUDA worker the encoder can stay in the worker's host memory (Gemma 4 int8 is
-# 12 GiB there) and a new prompt costs its forward pass (about 2 s) instead of a process start, the imports, the weight
-# read and the forward (8.6 to 10.3 s measured on the 5070 Ti cell, `docs/NVIDIA_LINUX_CELL.md` section 2.5).
-#
-# What it costs, and the three things that bound it: the host memory of the encoder (so it is only kept while the host
-# has room: `ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB`, default 16, and a host that has less uses the child as before);
-# the time it is kept (`ZETHUS_WARM_ENCODER_IDLE_S`, default 900 s, 0 = until the process ends or a pipeline loads); and
-# the card, which gets everything but the CUDA context back after every encode (`unload_all` + `empty_cache`). A resident
-# pipeline loading in the same worker releases it first (`PipelineCache.ensure`), so the encoder never exists twice.
-_WARM_ENCODERS: dict[str, dict] = {}
-_WARM_LOCK = threading.RLock()
-WARM_ENCODER_IDLE_S_DEFAULT = 900.0
-WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT = 16.0
-
-
-def warm_encoder_wanted() -> bool:
-    """Off unless asked for: ``ZETHUS_WARM_ENCODER=1`` (or on / true / yes) keeps the cold encode's encoder in the worker between jobs.
-
-    Opt-in on every host since the owner's call (msg-16): it holds the encoder's ~12 GiB of host RAM for up to 15 minutes and the worker's
-    CUDA context (332 MiB on the card) between jobs, which is a machine-wide cost to pay only on request. Anything else, including a value
-    that is neither on nor off, is off and the cold encode takes the child (Z-343). It is never taken on a HIP runtime or without a CUDA
-    device, whatever the variable says."""
-    setting = os.environ.get("ZETHUS_WARM_ENCODER", "").strip().lower()
-    if setting not in ("1", "on", "true", "yes"):
-        return False
-    try:
-        import torch                                                # noqa: PLC0415
-    except ImportError:
-        return False
-    return bool(torch.cuda.is_available()) and not getattr(torch.version, "hip", None)
-
-
-def _env_float(name: str, default: float) -> float:
-    try:
-        return float(os.environ.get(name, "").strip() or default)
-    except ValueError:
-        return default
-
-
-def _host_available_gib() -> float | None:
-    """MemAvailable from /proc/meminfo in GiB; None where the host does not say (the brake then does not apply)."""
-    try:
-        with open("/proc/meminfo", encoding="ascii") as handle:
-            for line in handle:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) / (1024.0 * 1024.0)
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
-
-
-def warm_encoder_state() -> dict:
-    """What is warm right now (for the job's notes and the probes): family -> profile, encodes served and seconds idle."""
-    with _WARM_LOCK:
-        return {family: {"profile": entry["profile"], "encodes": entry["encodes"],
-                         "idle_s": round(time.monotonic() - entry["last_used"], 1), "busy": entry["busy"]}
-                for family, entry in _WARM_ENCODERS.items()}
-
-
-def release_warm_encoders(*, only_idle: bool = False) -> int:
-    """Drop the warm encoders (the memory manager's hold, the host weights, the allocator's cache). Returns how many went.
-
-    A busy entry is never dropped from under its encode. ``only_idle`` is the timer's call: it also leaves an entry
-    alone that was used again after the timer was set."""
-    gone = []
-    with _WARM_LOCK:
-        for family, entry in list(_WARM_ENCODERS.items()):
-            if entry["busy"]:
-                continue
-            if only_idle and entry["idle_limit"] > 0 and time.monotonic() - entry["last_used"] < entry["idle_limit"] - 0.5:
-                continue
-            gone.append(_WARM_ENCODERS.pop(family))
-    for entry in gone:
-        timer = entry.get("timer")
-        if timer is not None:
-            timer.cancel()
-        try:
-            entry["offload"].release()
-        except Exception:
-            pass
-        entry["encoder"] = None
-    if gone:
-        gc.collect()
-        try:
-            import torch                                            # noqa: PLC0415
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except ImportError:
-            pass
-    return len(gone)
-
-
-def _arm_warm_timer(entry: dict) -> None:
-    """(Re)start the idle timer of an entry; a limit of 0 or less means no timer."""
-    timer = entry.get("timer")
-    if timer is not None:
-        timer.cancel()
-        entry["timer"] = None
-    limit = entry["idle_limit"]
-    if limit <= 0:
-        return
-    timer = threading.Timer(limit, release_warm_encoders, kwargs={"only_idle": True})
-    timer.daemon = True
-    entry["timer"] = timer
-    timer.start()
-
-
-def _encode_text_warm(family: str, prompt: str, negative: str, note=None) -> dict | None:
-    """The cold text encode on a warm encoder: build it once, keep it, encode every prompt on it.
-
-    Returns the same dict as ``_encode_text_only``, or None when the host has less than the floor of memory available and
-    the encoder is not already kept (the caller then takes the child). The card is handed back after every encode."""
-    import torch                                                    # noqa: PLC0415
-
-    note = note or (lambda _message: None)
-    spec = FAMILY_SPECS[family]
-    config.set_profile_for_kind(spec.get("kind", "video"))
-    profile = config.MEMORY_PROFILE
-    with _WARM_LOCK:
-        entry = _WARM_ENCODERS.get(family)
-        if entry is not None and entry["busy"]:
-            return None                                             # a second encode at once: the caller takes the child
-    if entry is not None and entry["profile"] != profile:
-        note(f"{family}: the memory profile changed ({entry['profile']} -> {profile}); the warm text encoder is built again")
-        release_warm_encoders()
-        entry = None
-    encoder_load_ms = 0.0
-    if entry is None:
-        release_warm_encoders()                                     # one warm encoder at a time: another family's goes first
-        floor = _env_float("ZETHUS_WARM_ENCODER_MIN_AVAILABLE_GIB", WARM_ENCODER_MIN_AVAILABLE_GIB_DEFAULT)
-        available = _host_available_gib()
-        if available is not None and available < floor:
-            note(f"{family}: host memory {available:.1f} GiB available is under the {floor:.1f} GiB the warm text encoder needs; "
-                 "this encode takes the child")
-            return None
-        encoder, offload, encoder_load_ms = _build_text_only_encoder(family, note)
-        entry = {"encoder": encoder, "offload": offload, "profile": profile, "encodes": 0, "busy": False,
-                 "last_used": time.monotonic(), "timer": None,
-                 "idle_limit": _env_float("ZETHUS_WARM_ENCODER_IDLE_S", WARM_ENCODER_IDLE_S_DEFAULT)}
-        with _WARM_LOCK:
-            _WARM_ENCODERS[family] = entry
-    else:
-        note(f"{family}: warm text encoder (encode {entry['encodes'] + 1}, idle {time.monotonic() - entry['last_used']:.0f} s)")
-    timer = entry.get("timer")
-    if timer is not None:
-        timer.cancel()                                              # no release while this encode runs
-        entry["timer"] = None
-    entry["busy"] = True
-    try:
-        result = _encode_raw_states(entry["encoder"], prompt, negative, family, encoder_load_ms)
-        entry["encodes"] += 1
-    except BaseException:
-        entry["busy"] = False
-        release_warm_encoders()                                      # an encoder that failed mid-pass is not kept
-        raise
-    finally:
-        # the card goes back to the job that follows: the manager's blocks first, then the allocator's cache
-        try:
-            unload = getattr(entry["offload"], "unload_all", None)
-            if unload is not None:
-                unload()
-        except Exception:
-            pass
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-    entry["busy"] = False
-    entry["last_used"] = time.monotonic()
-    _arm_warm_timer(entry)
-    return result
-
-
 from . import encode_child as encode_child          # noqa: E402  (torch-free; Z-343's child side)
 
 
@@ -4543,18 +4168,6 @@ def pop_child_spill(job_id: str | None) -> dict | None:
     """Take the cold-encode child's spill for this job, once (Z-343 condition 5)."""
     return encode_child.pop_child_spill(job_id or "")
 
-
-_CHILD_EXITED_AT: dict[str, float] = {}      # job_id -> time.monotonic() of the cold encode child's end (Z-546); taken once by the dispatch, bounded below
-_CHILD_EXITED_KEEP = 8
-
-
-def _record_child_exit(job_id: str | None) -> None:
-    """Stamp normal cold-encode child exit for desktop settle in _dispatch_generate (Z-546)."""
-    if not job_id:
-        return
-    _CHILD_EXITED_AT[job_id] = time.monotonic()
-    while len(_CHILD_EXITED_AT) > _CHILD_EXITED_KEEP:
-        _CHILD_EXITED_AT.pop(next(iter(_CHILD_EXITED_AT)))
 
 # Z-547: the two worker stamps a receipt needs to tell a cold plan from a warm one without arithmetic on timings.
 _BANK_PLANS_MADE = 0
@@ -4573,255 +4186,22 @@ def _first_job_since_worker_start() -> bool:
     return first
 
 
-def _encode_text_via_child(family: str, prompt: str, negative: str, note=None, job_id: str | None = None) -> dict:
-    """Run the cold text encode in a short-lived child (Z-343); return what it staged.
+def hybrid_prestage(job: dict, *, emit, draw=None, flush=None, staging_root=None, encoder_file=None,
+                    core_capabilities: dict | None = None) -> dict:
+    """The pre-stage of a row labelled hybrid: the H3 families', :func:`app.engine.h3_hybrid.h3_prestage`, which stages a job's inputs (token ids, picture
+    pixels, the noise tape) and leaves every model stage to the core. It is the pre-stage of a promoted native H3 entry too (Z-845).
 
-    The child is ``sys.executable`` with this process's environment - so the TEMP/TMP/TMPDIR pins on
-    S: travel with it - spawned from the engine side only. Its own spill samples ride back in the
-    result and are emitted here as ``vram`` lines stamped with their source, so the guard judges the
-    encode as part of the job instead of not seeing it."""
-    import os as _os                                   # noqa: PLC0415
-    import sys as _sys                                 # noqa: PLC0415
-    import tempfile as _tempfile                       # noqa: PLC0415
-    from . import encode_child as _child                # noqa: PLC0415
-
-    staging = _tempfile.mkdtemp(prefix="z343_encode_")
-    work = Path(staging)
-    # the user's Settings choice (1, 2 or 4; null while the split default decides) is process-local to this
-    # worker, so it has to travel in the request or the child encodes under the default whatever was chosen
-    request = {"family": family, "prompt": prompt, "negative": negative,
-               "memory_profile": config.memory_profile_override()}
-    try:
-        result = _child.run_child(
-            request, python=_sys.executable, cwd=Path(__file__).resolve().parents[2],
-            env=dict(_os.environ), request_path=work / "request.json",
-            result_path=work / "result.json", log_path=work / "child.log")
-    except _child.EncodeChildFailed as exc:
-        if job_id and getattr(exc, "spill", None):
-            _child.record_child_spill(job_id, exc.spill)     # Z-409: a breach receipt shows the figures its error names
-        raise HybridStagingRefused(str(exc)) from exc
-    _record_child_exit(job_id)                                # Z-546: ended NORMALLY now; Z-556: not in a `finally`
-
-    spill = result.get("spill") or {}
-    if job_id:
-        _child.record_child_spill(job_id, spill)      # folded by the job's next vram event
-    if note is not None:
-        if spill.get("samples"):
-            note(f"hybrid: cold text encode in a child, peak shared {spill.get('peak_shared_process_mb')} MB "
-                 f"over {spill.get('samples')} samples (source {spill.get('source')})")
-        else:
-            note("hybrid: cold text encode in a child reported NO spill samples - the guard cannot see "
-                 "this encode (Z-343 condition 5)")
-    return result
-
-
-def _encode_text_hidden_states_worker(job: dict, note=None) -> dict:
-    """The real encoder path: run the family's text encoder on the resident pipeline and
-    stage its raw hidden states. Only callable inside the worker (torch + the pipeline)."""
-    import torch                                                    # noqa: PLC0415
-    family = resolve_family(job.get("model_id") or "")
-    prompt = job.get("prompt") or ""
-    spec = FAMILY_SPECS.get(family, {})
-    if spec.get("kind", "image") == "video":
-        prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
-    negative = job.get("negative_prompt") or ""
-
-    cache = next((c for c in PipelineCache._instances if c.key == family and c.handle), None)
-    if cache is None:
-        # Z-343: the cold encode runs in a CHILD. In-process, the HIP runtime keeps the encoder's
-        # committed segments until this process exits (rocm_pacing.py:296-302), and G4 measured the
-        # consequence: an in-process release, a counter that did not move, 3,543 MB held after a new
-        # prompt. The child dies and returns the commit. There is no in-process fallback: one would
-        # recreate the residue and make the acceptance unmeasurable.
-        #
-        # The one exception is a CUDA worker that takes a warm encoder (the default on Linux, ZETHUS_WARM_ENCODER=0 refuses
-        # it): the CUDA runtime gives its memory back without the process ending, so the encoder stays in this worker
-        # between jobs and a new prompt costs its forward pass. A host short of memory, or an encode already running,
-        # takes the child.
-        if warm_encoder_wanted():
-            warm = _encode_text_warm(family, prompt, negative, note)
-            if warm is not None:
-                return warm
-        return _encode_text_via_child(family, prompt, negative, note, job_id=job.get("job_id"))
-
-    handle = cache.ensure(family, note)
-    encoder = (handle.get("pipe") or {}).get("text_encoder")
-    if encoder is None:
-        raise RuntimeError(f"{family}: no text encoder in the resident pipeline")
-    if not hasattr(encoder, "encode_raw"):
-        raise RuntimeError(f"{family}: the text encoder does not expose encode_raw, so the "
-                           "hybrid pre-stage cannot reproduce the pipeline's own material")
-    with torch.no_grad():
-        positive, mask = stack_text_states(encoder.encode_raw(prompt, padding_side="left"))
-        negative_pair = (stack_text_states(encoder.encode_raw(negative, padding_side="left"))
-                         if negative else (None, None))
-    # the encoder is already resident here, so its load share is zero
-    return {"text_hidden_states": positive, "text_attention_mask": mask,
-            "negative_text_hidden_states": negative_pair[0],
-            "negative_text_attention_mask": negative_pair[1],
-            "prompt": prompt, "negative_prompt": negative, "family": family,
-            "encoder_load_ms": 0.0}
-
-
-def hybrid_prestage(job: dict, *, emit, encode=None, flush=None, staging_root=None,
-                    conditions=None, hybrid_components=None, flush_policy: str = "full",
-                    core_text: bool = False, core_decode: bool = False,
-                    core_pictures: bool = False) -> dict:
-    """The explicit hybrid pre-stage (Z-110; the H3 family has its own, Z-141).
-
-    1. encode the prompt (and the negative prompt) with the Python-resident text encoder;
-    2. stage the hidden states as safetensors under ``Temp/ipc_staging/<job>/``;
-    3. release (or demote, ``flush_policy``, Z-185) the resident pipeline and flush VRAM;
-    4. return the GenerateSpec additions the handoff needs.
-
-    ``h3_fl2va`` dispatches to :func:`app.engine.h3_hybrid.h3_prestage`, which stages the
-    Qwen3-VL context and token tags plus the deterministic CPU noise tape. The route's
-    own component split arrives as ``hybrid_components`` (Cursor 17:50: the staged list
-    must be the manifest entry's, never a hardcoded subset - the dispatch runs the
-    post-stage only for the components the route names). ``encode``, ``conditions`` and
-    ``flush`` are injectable so the probes run this on the CPU with no torch and no
-    model. A benchmark/strict job is refused here, not silently hybridised.
-    """
-    from .ipc import staging
+    No other family has one. An LTX 2.5 row labelled hybrid is a ``core_text_prestage`` job when the core encodes the text, and otherwise ends at the
+    dispatch by name: the worker's Gemma encoder, its hidden states and their cache are gone, and so are the H3 worker's Qwen3-VL encode, its conditioning
+    latents and its two VAEs. ``draw``, ``flush`` and ``encoder_file`` are injectable so the probes run this on the CPU with no torch and no model."""
+    from . import h3_hybrid
 
     family = resolve_family(job.get("model_id") or "")
-    # all H3 families share the hybrid handoff (Lead directive 2026-10-29 19:30):
-    # the same Qwen3-VL text encoder, token tags and CPU noise tape, staged by
-    # h3_hybrid for the FL2VA route and the FastH3 Omni route alike. A fasth3 job
-    # falling through to the Z-110 text-only path would stage the wrong material.
-    if family in H3_HYBRID_STAGE_FAMILIES or family == "ph3_image" or family == "minimax_h3_image" or family == "minimax_h3_image_hybrid" or (family and family.startswith("h3_")):
-        from . import h3_hybrid
-        return h3_hybrid.h3_prestage(job, emit=emit, encode=encode, flush=flush,
-                                     conditions=conditions, staging_root=staging_root,
-                                     hybrid_components=hybrid_components,
-                                     flush_policy=flush_policy, core_text=core_text,
-                                     core_decode=core_decode, core_pictures=core_pictures)
-    job_id = job.get("job_id") or "unnamed"
-    if job.get("benchmark") or job.get("strict_backend"):
-        raise HybridStagingRefused(
-            "a benchmark/strict run refuses the hybrid route: its text stage would run on a "
-            "different backend than the part being measured")
-    root = staging_root if staging_root is not None else config.WORKSPACE_ROOT
-    directory = staging.stage_dir(root, job_id)
-    note = None if emit is None else (lambda message: emit({"event": "model_load",
-                                                            "job_id": job_id, "phase": message}))
-    clock = _PrestageClock()
-    # Z-185 commit 3: the negative is only real when the run applies guidance > 1.0 - at
-    # guidance 1.0 (every LTX distilled / uncensored family and both H3 hybrids) the
-    # classifier-free-guidance branch never reads it, so encoding it is a whole second
-    # encoder pass wasted (fp32 [tokens, 3840, 49], ~770 MB staged, plus the second
-    # standalone encode). None/0 cfg is Z-184's "no opinion" -> the family's own.
-    #
-    # Plan v4 section 5.3 C1 part 3 pins a stronger rule for the LTX route: never stage a
-    # negative there, at any cfg. The core fixes that route's guide at 1.0 and refuses a
-    # job that asks for anything else ("cfg must be 1.0 for the distilled route",
-    # ipc_engine.cpp:465), and the pre-stage runs before the core sees the job - so the
-    # second encoder pass and its ~770 MB write are spent on a job that is about to be
-    # refused. Scoped to LTX on purpose: wan 2.2's guide is 3.5 by default and its negative
-    # is read, so the guidance test above still decides there.
-    ltx_route = family.startswith("ltx25")
-    effective_negative = "" if ltx_route or _effective_guidance(job, family) <= 1.0 \
-        else (job.get("negative_prompt") or "")
-    # HELD (owner option c, not on the assembly line): a non-empty negative this encoder blanks at guidance 1.0 is
-    # not applied, so the job record says so. The note rides the job's event stream (the pre-stage's note callable).
-    if not ltx_route and not effective_negative and (job.get("negative_prompt") or "") and note is not None:
-        note(f"{family}: the negative prompt is not applied at guidance {_effective_guidance(job, family):g} "
-             "(the encoder runs the positive prompt only; a guidance above 1.0 applies it)")
-    # the cache key (Z-185 commit 2) rides the EFFECTIVE negative: two guidance-1.0 jobs
-    # that differ only in an unread negative share one entry, and a guidance-3.5 job
-    # with the same prompt gets its own (its staged bytes really do include the pass).
-    # On the LTX route the effective negative is always empty, so a job that asks for
-    # cfg 3.5 shares the entry with the same prompt at the family's own guide - the bytes
-    # it would have staged are the same bytes, which is the point of the rule.
-    cache_on = _text_cache_enabled()
-    cache_key = _text_cache_key(family, job.get("prompt") or "", effective_negative,
-                                job.get("camera_motion") or "")
-    cache_dir = _text_cache_dir(root, family, cache_key)
-    cached = (_text_cache_load(cache_dir, directory, ("text_hidden_states",),
-                               optional=("negative_text_hidden_states",)) if cache_on else None)
-    if cached is not None:
-        # Z-185 commit 2: no encoder, no write - the staged text bytes depend on the key
-        # inputs only, so the linked files are the ones the encode would have produced
-        result = {"text_hidden_states_path": cached["text_hidden_states"]["path"],
-                  "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
-                                        if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
-                  "staging": {"dir": str(directory),
-                              "text_hidden_states": cached["text_hidden_states"],
-                              "prompt": job.get("prompt"), "family": family,
-                              "text_cache": {"hit": True, "key": cache_key}}}
-        if "negative_text_hidden_states" in cached:
-            result["negative_text_hidden_states_path"] = cached["negative_text_hidden_states"]["path"]
-            result["staging"]["negative_text_hidden_states"] = cached["negative_text_hidden_states"]
-        if note is not None:
-            note(f"hybrid: staged text cache HIT {cache_key} (encoder skipped)")
-    else:
-        with clock.span("encode"):
-            # the encoder sees the EFFECTIVE negative (commit 3): empty at guidance 1.0,
-            # so both real encoder paths skip their second pass entirely
-            states = (encode or _encode_text_hidden_states_worker)(
-                {**job, "negative_prompt": effective_negative}, note)
-        # the encoder's own load share, when the real path reported one (an injected probe
-        # encoder does not; the span above still names the whole encode wall)
-        reported_load = states.pop("encoder_load_ms", None)
-        if reported_load is not None:
-            clock.subshare("encoder_load_ms", reported_load)
-        with clock.span("stage_write"):
-            import numpy as np                                            # noqa: PLC0415
-            positive = np.asarray(states["text_hidden_states"], dtype="<f4")
-            tensors = {"hidden_states": positive}
-            if states.get("text_attention_mask") is not None:
-                tensors["attention_mask"] = np.asarray(states["text_attention_mask"], dtype="<f4")
-            write = staging.write_safetensors(directory / "text_hidden_states.safetensors", tensors)
-            cache_files = {"text_hidden_states": {"shape": list(positive.shape),
-                                                  "sha256": write["sha256"],
-                                                  "bytes": write["bytes"]}}
-        result = {"text_hidden_states_path": write["path"],
-                  # the route's own split when the dispatch hands it in (the text pre-stage
-                  # can only ever own the encoder side, so a post-stage component here would
-                  # be a manifest lie - but the list still comes from the route, not code)
-                  "hybrid_components": [c for c in (hybrid_components or [HYBRID_TEXT_ENCODER])
-                                        if c in (HYBRID_TEXT_ENCODER,)] or [HYBRID_TEXT_ENCODER],
-                  "staging": {"dir": str(directory),
-                              "text_hidden_states": cache_files["text_hidden_states"],
-                              "prompt": states.get("prompt"), "family": states.get("family"),
-                              "text_cache": {"hit": False, "key": cache_key}}}
-        negative = states.get("negative_text_hidden_states")
-        if negative is not None:
-            negative = np.asarray(negative, dtype="<f4")
-            negative_tensors = {"hidden_states": negative}
-            if states.get("negative_text_attention_mask") is not None:
-                negative_tensors["attention_mask"] = np.asarray(
-                    states["negative_text_attention_mask"], dtype="<f4")
-            write_n = staging.write_safetensors(directory / "negative_text_hidden_states.safetensors",
-                                                negative_tensors)
-            result["negative_text_hidden_states_path"] = write_n["path"]
-            result["staging"]["negative_text_hidden_states"] = {"shape": list(negative.shape),
-                                                               "sha256": write_n["sha256"],
-                                                               "bytes": write_n["bytes"]}
-            cache_files["negative_text_hidden_states"] = result["staging"]["negative_text_hidden_states"]
-        # the entry is complete: link the staged files into the cache (best effort)
-        if cache_on:
-            result["staging"]["text_cache"].update(_text_cache_receipt(
-                _text_cache_commit(cache_dir, directory, cache_files)))
-    kept = (directory / "manifest.json")
-    kept.write_text(json.dumps({"job_id": job_id, **result["staging"]}, indent=2), encoding="utf-8")
-    # stage first, then free: the core is handed the job only after the VRAM is back.
-    # policy comes from the dispatch's decision (Z-185 commit 1); an injected flush
-    # (the probes) keeps its own signature and takes no policy
-    with clock.span("flush"):
-        if flush is not None:
-            facts = flush(note)
-        else:
-            facts = _flush_worker_vram(note, policy=flush_policy)
-        result["flush"] = facts
-    _hybrid_last_family["family"] = family
-    result["prestage_breakdown"] = clock.breakdown()
-    if note is not None:
-        phases = result["prestage_breakdown"]["phases_ms"]
-        note("prestage breakdown: " + ", ".join(f"{name} {value:g} ms"
-                                                for name, value in phases.items())
-             + f" (total {result['prestage_breakdown']['total_ms']:g} ms)")
-    return result
+    if family in H3_HYBRID_STAGE_FAMILIES:
+        return h3_hybrid.h3_prestage(job, emit=emit, draw=draw, flush=flush, staging_root=staging_root,
+                                     encoder_file=encoder_file, core_capabilities=core_capabilities)
+    raise HybridStagingRefused(f"{family or job.get('model_id')}: nothing on this side stages a job of this family; the core is the only executor, "
+                               "and an LTX 2.5 row labelled hybrid is taken only through the core's own text stage (text.gemma4)")
 
 
 CORE_TEXT_CAPABILITY = "text.gemma4"        # IPC 1.4: the core advertises it when it can encode a prompt itself
@@ -4844,11 +4224,12 @@ def core_text_requested() -> bool:
 
 
 def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | None = None) -> bool:
-    """Whether this job's text is encoded by the core (IPC 1.4) in place of the staged states of the worker's encoder: an LTX family whose route keeps
-    nothing but the text encoder here, and a connected core that advertised ``text.gemma4`` (a core that did not would refuse the ids by name, so none are
-    sent to it). Then ``ZETHUS_GEMMA_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the
-    core's is used only if the core's own claim for ``text.gemma4`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an
-    unjudged one (a build that carries it and no claim, like the AMD cell's) stays opt-in."""
+    """Whether the core encodes this job's text (IPC 1.4): an LTX 2.5 family whose row keeps nothing but the text encoder here, and a connected
+    core that advertised ``text.gemma4``. Then ``ZETHUS_GEMMA_CORE`` decides: ``0`` keeps the stage off and the job ends by name (nothing on this
+    side encodes text), ``1`` uses the core's whatever it claims, and when it says nothing the core's is used only if its own claim for
+    ``text.gemma4`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one (a build that carries it
+    and no claim, like the AMD cell's) stays opt-in."""
+    setting = core_text_setting()
     setting = core_text_setting()
     if setting == "off" or not family.startswith("ltx25"):
         return False
@@ -4871,8 +4252,8 @@ CORE_H3_TEXT_CAPABILITY = "text.qwen3vl"    # IPC 1.4: the core advertises it wh
 H3_CORE_TEXT_FAMILIES = ("h3_fl2va", "h3_eros", "h3_fasth3_omni", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 # The owner's word of 2026-11-07 (msg-46, "default now"): for these families the core's own text encoder and clip decode are the default of a job that goes
 # to the core at all, whatever state the core's claim for the two stages is at (neither has a claim yet: both are measured, 26.4 s a clip, not judged). The
-# word covers the two stages; it does not promote a family to the core (that is the route table's entry and the judged run behind it), and ``=0`` still
-# keeps the worker's. Every other H3 family keeps the rule that an unjudged stage is an opt-in.
+# word covers the two stages; it does not promote a family to the core (that is the route table's entry and the judged run behind it), and ``=0`` now ends
+# the job by name (nothing on this side runs the stage). Every other H3 family keeps the rule that an unjudged stage is an opt-in.
 H3_CORE_STAGE_DEFAULT_FAMILIES = ("h3_eros", "h3_fl2va_w4a8", "h3_fasth3_omni_w4a8", "h3_ref2va_w4a8")
 
 
@@ -4888,12 +4269,13 @@ def core_h3_text_setting() -> str | None:
 
 
 def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
-    """Whether this H3 job's text is encoded by the core (IPC 1.4, the capability ``text.qwen3vl``) in place of the worker's Qwen3-VL: an H3 family, a
-    prompt with no first/last picture (a picture is shown to the encoder, which needs the vision tower the core does not have: those jobs keep staging
-    their text), and a connected core that advertised the capability (a core that did not would refuse the ids by name, so none are sent to it). Then
-    ``ZETHUS_QWEN_CORE`` decides: ``0`` keeps the worker's encoder, ``1`` uses the core's whatever it claims, and when it says nothing the core's is used
-    for the families the owner made the stage's default (``H3_CORE_STAGE_DEFAULT_FAMILIES``, Eros) and, for the others, only if the core's own claim for
-    ``text.qwen3vl`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    """Whether the core encodes this H3 job's text (IPC 1.4, the capability ``text.qwen3vl``): an H3 family, a job with no picture (a picture is
+    shown to the encoder by the core's pictures stage, which makes the text as well), and a connected core that advertised the capability. Then
+    ``ZETHUS_QWEN_CORE`` decides: ``0`` keeps the stage off and the job ends by name (nothing on this side encodes text), ``1`` uses the core's
+    whatever it claims, and when it says nothing the core's is used for the families the owner made the stage's default
+    (``H3_CORE_STAGE_DEFAULT_FAMILIES``) and, for the others, only if the core's own claim for ``text.qwen3vl`` reaches the route table's
+    minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    setting = core_h3_text_setting()
     setting = core_h3_text_setting()
     if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
         return False
@@ -4902,8 +4284,8 @@ def core_h3_text_wanted(family: str, job: dict | None = None, core_capabilities:
         return False
     if any(job.get(key) is not None for key in ("image_b64", "image_path", "image_end_b64", "image_end_path")):
         return False
-    # Z-845: references need the core's picture stage (its vision tower); until a core that
-    # advertises pictures.h3 claims that stage, keep the worker's staged text for these jobs.
+    # Z-845: references need the core's picture stage (its vision tower); with no pictures stage taken such a job ends by name in the pre-stage
+    # (nothing on this side makes its pictures)
     if job.get("image_refs") and not core_h3_pictures_wanted(family, job, core_capabilities):
         return False
     capabilities = core_capabilities
@@ -4934,11 +4316,13 @@ def core_h3_decode_setting() -> str | None:
 
 
 def core_h3_decode_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
-    """Whether the core decodes this H3 job's clip itself (IPC 1.5, the capability ``decode.h3``) in place of the worker's two VAEs: an H3 family and a
-    connected core that advertised the capability (a core that did not would answer with the latents alone, and the job would be left with nothing to
-    mux). Then ``ZETHUS_H3_CORE_DECODE`` decides: ``0`` keeps the worker's VAEs, ``1`` uses the core's whatever it claims, and when it says nothing the
-    core's are used for the families the owner made the stage's default (``H3_CORE_STAGE_DEFAULT_FAMILIES``, Eros) and, for the others, only if the core's own
-    claim for ``decode.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in. The opt-in native video decode of the worker's post-stage (``ZETHUS_NATIVE_VAE``) is superseded when this is on."""
+    """Whether the core decodes this H3 job's clip itself (IPC 1.5, the capability ``decode.h3``): an H3 family and a connected core that
+    advertised the capability (the post-stage is then :func:`app.engine.h3_hybrid.h3_poststage_core`, which only muxes). Then
+    ``ZETHUS_H3_CORE_DECODE`` decides: ``0`` keeps the stage off and the job ends by name (nothing on this side decodes a clip), ``1`` uses the
+    core's whatever it claims, and when it says nothing the core's are used for the families the owner made the stage's default
+    (``H3_CORE_STAGE_DEFAULT_FAMILIES``) and, for the others, only if the core's own claim for ``decode.h3`` reaches the route table's
+    minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    setting = core_h3_decode_setting()
     setting = core_h3_decode_setting()
     if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
         return False
@@ -4963,7 +4347,8 @@ CORE_H3_PICTURES_CAPABILITY = "pictures.h3"    # IPC 1.6: the core advertises it
 # 2026-11-07 (msg-41: only native implementations). The stage was checked on the card against the worker's own picture stage on 2026-11-08, the same job run twice
 # on the core's transformer, once with the worker's pictures and once with the core's: FL2VA W4A8 with a first and a last picture (video cosine 0.9974, audio 0.9632),
 # with a first picture only (0.9930, 0.9985), FastH3 Omni W4A8 with both (0.9667, 0.9993) and Eros with both (0.9568, 0.9811). It has no claim of its own, so any
-# other family stays an opt-in (ZETHUS_H3_CORE_PICTURES=1) until one exists; ZETHUS_H3_CORE_PICTURES=0 gives the worker's pictures back to these.
+# other family stays an opt-in (ZETHUS_H3_CORE_PICTURES=1) until one exists; ZETHUS_H3_CORE_PICTURES=0 ends a pictured job by name (nothing on this
+# side makes its pictures).
 H3_CORE_PICTURES_DEFAULT_FAMILIES: tuple[str, ...] = H3_CORE_STAGE_DEFAULT_FAMILIES
 
 
@@ -4979,11 +4364,13 @@ def core_h3_pictures_setting() -> str | None:
 
 
 def core_h3_pictures_wanted(family: str, job: dict | None = None, core_capabilities: dict | None = None) -> bool:
-    """Whether the core makes this H3 job's pictures itself (IPC 1.6, the capability ``pictures.h3``) in place of the worker's video VAE encoder and Qwen3-VL:
-    an H3 family, a job with a first and/or last picture, and a connected core that advertised the capability (a core that did not would refuse the pixel
-    fields by name, so none are sent to it). Then ``ZETHUS_H3_CORE_PICTURES`` decides: ``0`` keeps the worker's, ``1`` uses the core's whatever it claims, and
-    when it says nothing the core's is used for the families in ``H3_CORE_PICTURES_DEFAULT_FAMILIES`` and, for the others, only if the core's own claim for
-    ``pictures.h3`` reaches the route table's minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    """Whether the core makes this H3 job's pictures itself (IPC 1.6, the capability ``pictures.h3``): the keyframe latents, the rows the vision
+    tower sees and the tape a pictured job needs. An H3 family, a job with a first and/or last picture or with references, and a connected core
+    that advertised the capability. Then ``ZETHUS_H3_CORE_PICTURES`` decides: ``0`` keeps the stage off and the job ends by name (nothing on this
+    side makes a job's pictures), ``1`` uses the core's whatever it claims, and when it says nothing the core's is used for the families in
+    ``H3_CORE_PICTURES_DEFAULT_FAMILIES`` and, for the others, only if the core's own claim for ``pictures.h3`` reaches the route table's
+    minimum (``e2e_verified``): a judged stage is the default, an unjudged one stays opt-in."""
+    setting = core_h3_pictures_setting()
     setting = core_h3_pictures_setting()
     if setting == "off" or family not in H3_CORE_TEXT_FAMILIES:
         return False
@@ -5051,6 +4438,66 @@ def core_h3_tape_setting() -> str | None:
     return None
 
 
+# The H3 stages a job needs the core to take, and what asks for each: the owner's word, the capability the core advertises, the rule the dispatch
+# asks, what this side cannot do without it, and the families the stage is the default of.
+_H3_CORE_STAGES = {
+    "text": ("ZETHUS_QWEN_CORE", CORE_H3_TEXT_CAPABILITY, core_h3_text_setting, core_h3_text_wanted, "encodes text",
+             H3_CORE_STAGE_DEFAULT_FAMILIES),
+    "pictures": ("ZETHUS_H3_CORE_PICTURES", CORE_H3_PICTURES_CAPABILITY, core_h3_pictures_setting, core_h3_pictures_wanted,
+                 "makes a job's pictures", H3_CORE_PICTURES_DEFAULT_FAMILIES),
+    "decode": ("ZETHUS_H3_CORE_DECODE", CORE_H3_DECODE_CAPABILITY, core_h3_decode_setting, core_h3_decode_wanted, "decodes a clip",
+               H3_CORE_STAGE_DEFAULT_FAMILIES),
+}
+
+
+def core_stage_refusal(family: str, stage: str, job: dict | None = None, core_capabilities: dict | None = None,
+                       hybrid_components: tuple = (HYBRID_TEXT_ENCODER,)) -> str | None:
+    """The sentence a job ends with when the connected core does not take its ``stage``, or None when it takes it.
+
+    Nothing on this side encodes text, makes a job's pictures or decodes a clip: the worker's encoders, the H3 conditioning latents and the two VAEs
+    are gone. So each stage is asked the rule the dispatch asks (the owner's ``ZETHUS_*`` word, the core's advertised state, the route table's
+    minimum) and the answer says which of them said no. ``stage`` is ``"ltx_text"`` (an LTX 2.5 row labelled hybrid: the core's Gemma 4 encoder,
+    ``text.gemma4``, with the row's components as ``hybrid_components``) or an H3 family's ``"text"``, ``"pictures"`` or ``"decode"``."""
+    if stage == "ltx_text":
+        if not family.startswith("ltx25"):
+            names = ", ".join(_hybrid_stage_label(c) for c in hybrid_components) or "a stage"
+            return f"{family}: nothing on this side runs {names} of this job; the core is the only executor"
+        word, capability = "ZETHUS_GEMMA_CORE", CORE_TEXT_CAPABILITY
+        setting = core_text_setting()
+        wanted = core_text_wanted(family, tuple(hybrid_components), core_capabilities)
+        side, default_families = "encodes text", None
+    else:
+        word, capability, setting_of, rule, side, default_families = _H3_CORE_STAGES[stage]
+        setting = setting_of()
+        wanted = rule(family, job, core_capabilities)
+    if wanted:
+        return None
+    if setting == "off":
+        why = f"{word}=0 turns the core's stage off"
+    else:
+        capabilities = core_capabilities
+        if capabilities is None:
+            from .ipc import connected_core_capabilities
+            capabilities = connected_core_capabilities()
+        state = (capabilities or {}).get(capability)
+        if not state:
+            why = "the connected core does not advertise it"
+        elif setting != "on" and (default_families is None or family not in default_families):
+            from .ipc import routing
+            why = (f"the core claims it as {state}, below the {routing.load_manifest().get('minimum_qualification', routing.DEFAULT_MINIMUM_QUALIFICATION)} "
+                   f"this route's table asks for, and {word}=1 does not ask for it by name")
+        else:
+            why = "the core does not take it for this job"
+    return f"{family}: the core does not take this job's {'text' if stage == 'ltx_text' else stage} stage ({capability}) - {why}; nothing on this side {side}"
+
+
+def admit_core_stage(family: str, stage: str, job: dict | None = None, core_capabilities: dict | None = None) -> None:
+    """End a job whose connected core does not take one of its stages, by name (:func:`core_stage_refusal`)."""
+    refusal = core_stage_refusal(family, stage, job, core_capabilities)
+    if refusal is not None:
+        raise HybridStagingRefused(refusal)
+
+
 def text_token_ids_digest(ids) -> str:
     """SHA-256 (lower-case hex) of the ids as the IPC carries them, int32 little endian: the same figure the core's receipt (``staged_text.token_ids_sha256``) and a
     direct-drive run (``text conditioning ids: N ids, sha256 H``) give for the prompt, so that the three can say they were given the same one without carrying it."""
@@ -5061,8 +4508,8 @@ def text_token_ids_digest(ids) -> str:
 
 def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dict:
     """The pre-stage of a job whose text the core encodes itself (IPC 1.4): the prompt becomes its token ids (the engine's own
-    tokenizer through :mod:`app.engine.gemma_tokens`, no torch), the worker's warm text encoder and resident pipelines are released so
-    the card is the core's, and the ids ride the job to the core, which runs the Gemma 4 encoder, the text head and everything after it.
+    tokenizer through :mod:`app.engine.gemma_tokens`, no torch), the resident pipelines are released so the card is the
+    core's, and the ids ride the job to the core, which runs the Gemma 4 encoder, the text head and everything after it.
     Nothing is staged, so there is no text cache either: the core's encode is a few seconds of streamed weights and no host copy. The
     route keeps no component here (``hybrid_components`` is empty), so the receipt's ``component_routes`` are the core's own words.
     ``flush`` and ``encoder_file`` are injectable so a probe runs it with no worker and no checkpoint."""
@@ -5082,16 +4529,14 @@ def core_text_prestage(job: dict, *, emit, flush=None, encoder_file=None) -> dic
             if not named:
                 raise HybridStagingRefused(f"no text encoder is known for the model {job.get('model_id')!r}: the core's own text stage has nothing to tokenise for")
             encoder_file = _ck(named)
-        # the prompt the worker's encoder would be given: a video family's job has its camera move appended (_encode_text_hidden_states_worker),
-        # so the core's ids are the same words' ids and a camera move chosen in the Studio is not lost on this route
+        # the prompt the core's encoder is given: a video family's job has its camera move appended here, so the ids are the words' ids and a
+        # camera move chosen in the Studio is not lost on this route
         prompt = job.get("prompt") or ""
         if ((FAMILY_SPECS.get(family) or {}).get("kind", "image")) == "video":
             prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
         ids = gemma_tokens.prompt_token_ids(encoder_file, prompt)
     with clock.span("flush"):
-        release_warm_encoders()                       # the core's encoder replaces the worker's: its host copy and card memory go back
         facts = flush(note) if flush is not None else _flush_worker_vram(note, policy="full")
-    _hybrid_last_family["family"] = family
     result = {"text_token_ids": ids, "hybrid_components": [], "flush": facts,
               "staging": {"family": family, "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
                           "camera_motion": job.get("camera_motion") or None, "encoded_prompt": prompt,
@@ -5950,15 +5395,13 @@ def convert_export(job: dict | None, result):
     return result
 
 
-def hybrid_component_routes(result, components, *, kept=()) -> dict:
-    """The receipt's ``component_routes`` after a hybrid job: the core's own words, with every
-    hybrid component on the worker's ``python_compatibility`` route, except a component the
-    post-stage ran elsewhere and said so with one of the route words in ``kept`` (the opt-in
-    native video VAE, ``h3_hybrid.NATIVE_VAE_ROUTE``): that word is the receipt's."""
+def hybrid_component_routes(result, components) -> dict:
+    """The receipt's ``component_routes`` after a job on a row labelled hybrid: the core's own words, with every component the pre-stage says it kept
+    on this side on the worker's ``python_compatibility`` route. No pre-stage keeps one (``kept_components``): an injected one that says nothing is
+    still read as the retired worker pre-stage's split."""
     routes = dict((result or {}).get("component_routes") or {})
     for component in components:
-        if routes.get(component) not in kept:
-            routes[component] = "python_compatibility"
+        routes[component] = "python_compatibility"
     return routes
 
 
@@ -6053,45 +5496,6 @@ def _bank_desktop_mb(family: str):
     return read
 
 
-BANK_SETTLE_MAX_READS = 4          # Z-546: a cold job's desktop is read at most this many times in a row (each read is one PowerShell round trip, about 1.5 s)
-BANK_SETTLE_FALL_MB = 150.0        # ...and a step of more than this is a fall (or a rise); within it, the figure is flat
-
-
-def _bank_desktop_reading(family: str, *, cold_since: float | None = None, cancel_flag=None):
-    """(the desktop's MiB for the bank plan, the series it was read in or None) for a job of `family` (Z-546).
-
-    A job whose pre-stage ran a cold text-encode child passes `cold_since`, the `time.monotonic()` at the end of the pre-stage: the child's
-    megabytes can still be on the adapter counter then (W7 job 1 read 6,042.2 MB against 2,758.2 at the job's start and cut the bank from 39 to 31
-    blocks on the same family). So it reads up to BANK_SETTLE_MAX_READS times in a row, and what it does after each read is:
-      * the reading ROSE by more than BANK_SETTLE_FALL_MB since the one before: stop and take it (a desktop that really grew is accepted at once);
-      * the series has FALLEN (first reading less this one by more than BANK_SETTLE_FALL_MB) and this reading is within BANK_SETTLE_FALL_MB of the one
-        before: stop, it has settled;
-      * otherwise read again: still falling, or flat and not yet fallen (a leftover the counter holds for a few seconds and then drops reads flat first,
-        so two equal readings prove nothing; a settled desktop costs the full count, about 4.5 s, on a cold job only).
-    The last reading is the plan's; the series, `[seconds since `cold_since`, MiB]` for every read, rides on the plan (`bank_plan.desktop_series`) so
-    the receipt shows what settled. A warm job (no `cold_since`) reads once, exactly as before, and has no series. A counter that cannot be read
-    answers the fail-closed figure of `_bank_desktop_mb`, which ends the settle at once: that is no reading to wait on.
-    A job whose `cancel_flag` (Z-556) is already set reads once and does not settle (no series); one cancelled during the settle takes no further read, so
-    the 4.5 s the settle can take is never an uninterruptible wait before the core connects (the single read the settle replaces took 1.5 s)."""
-    first = _bank_desktop_mb(family)
-    if cold_since is None or first is None or (cancel_flag is not None and cancel_flag.is_set()):
-        return first, None
-    series = [[round(time.monotonic() - cold_since, 1), first]]
-    last = first
-    while len(series) < BANK_SETTLE_MAX_READS and last != config.NATIVE_BANK_DESKTOP_FAILCLOSED_MB:
-        if cancel_flag is not None and cancel_flag.is_set():
-            break                                       # cancelled between reads: no further round trip
-        reading = _bank_desktop_mb(family)
-        if reading is None:
-            break
-        series.append([round(time.monotonic() - cold_since, 1), reading])
-        step, fallen, last = reading - last, first - reading > BANK_SETTLE_FALL_MB, reading
-        if step > BANK_SETTLE_FALL_MB:
-            break                                       # rose: a desktop that grew
-        if fallen and abs(step) <= BANK_SETTLE_FALL_MB:
-            break                                       # fell, and has stopped falling
-    return last, series
-
 def _bank_plan_on_live_card(plan: dict, family: str, job: dict, hardware: dict | None) -> dict:
     """The bank's plan, made again against the card's own free memory when the card was read before this job and has LESS for the engine than the rule's cap
     assumed (owner msg-55 and msg-57, M1-043; the same reading the route and the guard use, ``with_live_card``). The rule's cap stays the ceiling: a card with
@@ -6122,8 +5526,8 @@ def dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | Non
     the janitor removes the gateway's job directories a day has aged, and when the job ends
     - finished, failed, refused or cancelled - its own ``Temp/ipc_staging/<job>/`` is removed
     (the LTX route never did; only the H3 post-stage did). A failed H3 decode keeps its
-    directory, as :func:`app.engine.h3_hybrid.h3_poststage` always has: the core's output
-    latents are in it. The result names both the release and the janitor."""
+    directory, as :func:`app.engine.h3_hybrid.h3_poststage_core` does: the core's output latents
+    are in it. The result names both the release and the janitor."""
     janitor = _sweep_old_staging(job)
     try:
         result = _dispatch_generate(job, emit=emit, cancel_flag=cancel_flag, hardware=hardware,
@@ -6319,44 +5723,24 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             job = {**job, "text_hidden_states_path": "native"}
     h3_seam = decision.mode == "hybrid" or (decision.mode == "native" and family in H3_CORE_TEXT_FAMILIES)
     if h3_seam:
-        # the text encoder stays here; everything downstream runs on the core. The staged
-        # states and the VRAM flush happen BEFORE the handoff (Z-110).
-        # the route decision is the single source of truth for the component split
-        # (Cursor 17:50 item A): the pre-stage records what the manifest entry names,
-        # and the post-stage below fires for the components the route keeps here
-        # the flush policy is the Z-185 commit-1 rule: a same-family consecutive hybrid
-        # job with host room and no post-stage pending demotes (host weights stay, the
-        # next encode skips the reload); anything else releases
-        # Z-845: a PROMOTED native H3 entry rides the same seam - the core's h3 pipeline is
-        # input-staged by design (kind h3_staged: token ids and the noise tape envelope), and
-        # the capability negotiation takes the models; only the Python stages are gone
-        if decision.mode == "native":
-            staged = hybrid_prestage(job, emit=emit,
-                                     hybrid_components=(),
-                                     flush_policy="full",
-                                     core_text=core_h3_text_wanted(family, job, core_capabilities),
-                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities),
-                                     core_pictures=core_h3_pictures_wanted(family, job, core_capabilities))
+        # A row labelled hybrid and a promoted native H3 entry ride the same seam. This side stages a job's inputs only - token ids, picture pixels, the
+        # noise tape - and the core runs every model stage; nothing is encoded, conditioned or decoded here (the worker's text encoders, the H3
+        # conditioning latents and the two VAEs are gone). A stage the connected core does not take ends the job in the pre-stage, by name.
+        if family in H3_CORE_TEXT_FAMILIES:
+            # Z-845: the core's h3 pipeline is input-staged by design (kind h3_staged: token ids and the noise tape envelope), and the capability
+            # negotiation takes the models. The core encodes the prompt (IPC 1.4), makes the pictures (IPC 1.6) and decodes the clip (IPC 1.5);
+            # h3_hybrid.h3_prestage admits each of them for this job or refuses it by name
+            staged = hybrid_prestage(job, emit=emit, core_capabilities=core_capabilities)
         elif core_text_wanted(family, tuple(decision.hybrid_components) or (), core_capabilities):
             # IPC 1.4 (ZETHUS_GEMMA_CORE=1, a core that advertises text.gemma4): the prompt goes to the core as token ids and the
-            # core runs the Gemma 4 text encoder itself: no worker encoder, no staged states, nothing kept here
+            # core runs the Gemma 4 text encoder itself: no staged states, nothing kept here
             staged = core_text_prestage(job, emit=emit)
         else:
-            policy = _hybrid_flush_policy(family, tuple(decision.hybrid_components) or (),
-                                          _hybrid_last_family["family"], _free_host_ram_gb())
-            # IPC 1.4 for the H3 families (ZETHUS_QWEN_CORE=1, a core that advertises text.qwen3vl, a prompt with no picture): the prompt goes to the core as
-            # token ids and the core runs the Qwen3-VL encoder itself; the noise tape is still drawn here and the VAEs are still this side's post-stage
-            staged = hybrid_prestage(job, emit=emit,
-                                     hybrid_components=tuple(decision.hybrid_components) or None,
-                                     flush_policy=policy,
-                                     core_text=core_h3_text_wanted(family, job, core_capabilities),
-                                     core_decode=core_h3_decode_wanted(family, job, core_capabilities),
-                                     core_pictures=core_h3_pictures_wanted(family, job, core_capabilities))
+            # an LTX 2.5 row labelled hybrid is taken through the core's own text stage or not at all: the worker's Gemma encoder and its staged
+            # states are gone, so a core that does not take the text ends the job here, by name
+            raise HybridStagingRefused(core_stage_refusal(family, "ltx_text", job, core_capabilities,
+                                                          tuple(decision.hybrid_components) or ()))
         job = {**job, **staged}
-    # Z-546: a job whose pre-stage ran a cold encode child has its desktop read after the counter has let the child go; any other job reads once
-    cold_child_ended = _CHILD_EXITED_AT.pop(job.get("job_id") or "", None) if decision.mode == "hybrid" else None
-    cold_since = time.monotonic() if cold_child_ended is not None else None
-
     # A picture the route takes goes to the core as prepared pixels (IPC 1.7, ltx.picture_encode): the gateway does the image work only (upright, RGB, resized as
     # the engine resizes, normalised - Pillow and numpy) and the core's own video VAE encoder makes the latents. Nothing here encodes a picture: the worker's
     # latent-child stage is gone, and the route takes a picture only on a core that advertises the stage. The core encodes every picture of a job or none, so
@@ -6383,11 +5767,9 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
     # first job whose core raises (a guard, a cancel) never reaches the result, so counting at the result reported
     # True again on a warm worker. Counting here, before the core runs, is what "first job of this process" means.
     job_is_first = _first_job_since_worker_start()
-    desktop_mb, desktop_series = _bank_desktop_reading(family, cold_since=cold_since, cancel_flag=cancel_flag)
+    desktop_mb = _bank_desktop_mb(family)                   # the one place the plan's live input is read
     bank_plan = config.native_resident_budget_plan(family, frames=job.get("frames"), resolution=job.get("resolution"),
                                                    adapters=bool(job.get("loras")), desktop_mb=desktop_mb)
-    if desktop_series:
-        bank_plan["desktop_series"] = desktop_series      # Z-546: [seconds since the pre-stage ended, MiB] per read, a cold job only
     # Z-547: what the last read saw, COPIED out of the stash (a new dict per read, so no two plans can share one),
     # and nothing at all when the stash predates this plan. The holders are raw process rows, not a share of the
     # figure: `desktop_mb + desktop_own_mb == desktop_adapter_mb` is the only arithmetic they support.
@@ -6453,35 +5835,18 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
         result["job_is_first_since_worker_start"] = job_is_first
     if h3_seam:
         components = kept_components(staged, decision.mode)
-        post_stage_routes: tuple[str, ...] = ()
-        if any(component in ("video_vae", "audio_vae") for component in components):
-            # the route keeps the VAE decode + mux here (Z-129 multi-component hybrid):
-            # the core returns its final latents as output refs and the Python post-stage
-            # turns them into the served artifact. Missing refs fail the job loudly -
-            # the route promised a post-stage, so a latent-less result is never returned
-            # as if it were a video.
-            from . import h3_hybrid
-            post_stage_routes = (h3_hybrid.NATIVE_VAE_ROUTE,)
-            try:
-                result = h3_hybrid.h3_poststage(job, result or {}, emit=emit)
-            except BaseException as exc:
-                # the core's output latents are in the job's staging directory by now and
-                # h3_poststage's rule (Z-142) is that a failed decode leaves them for the
-                # receipt: tell dispatch_generate's release to spare the directory
-                exc.keep_job_staging = True
-                raise
-        elif staged.get("decode_outputs"):
+        if staged.get("decode_outputs"):
             # IPC 1.5: the core decoded the clip itself (it ran the two VAEs on its own context): this side reads the two files it wrote and muxes them.
             # A core that answered with latents alone was not the one that advertised the capability, and the job fails by name instead of returning
-            # a latent as if it were a video.
+            # a latent as if it were a video. Nothing is decoded here: the worker's VAE post-stage is gone.
             from . import h3_hybrid
             try:
                 result = h3_hybrid.h3_poststage_core(job, result or {}, emit=emit)
             except BaseException as exc:
                 exc.keep_job_staging = True
                 raise
-        routes = hybrid_component_routes(result, components, kept=post_stage_routes)
-        # a route that kept a component here is hybrid; the core's own text stage keeps none, and then every component ran in the core
+        routes = hybrid_component_routes(result, components)
+        # a route that kept a component here is hybrid; the core's own stages keep none, and then every component ran in the core
         result = {**result, "execution_mode": "hybrid" if components else "native",
                   "hybrid_components": components, "component_routes": routes,
                   "staging": staged.get("staging"),

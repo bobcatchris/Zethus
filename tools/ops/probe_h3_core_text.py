@@ -9,10 +9,10 @@ staging the worker encoder's hidden states, and this probe holds the contract th
      have), a job that is not a benchmark, and a core that advertised text.qwen3vl (a core that did not would refuse the ids by name). Then
      ZETHUS_QWEN_CORE decides: 0 is off, 1 is on whatever the core claims, and when it says nothing the core's own claim decides: ids only to a core
      that claims the stage at the route table's minimum (e2e_verified), so an unjudged stage stays opt-in;
-  C. the pre-stage: h3_prestage(core_text=True) tokenises (the tokenizer injected here), stages the noise tape and nothing of the text (no worker
-     encoder, no text files, no text cache), releases the worker's warm encoders and flushes the card, takes text_encoder out of the components this
-     side keeps, and falls back to the worker's encoder (with the text files staged as before) for a prompt with a picture or one the core's window
-     does not take;
+  C. the pre-stage: h3_prestage tokenises (the tokenizer injected here), stages the noise tape and nothing of the text (no worker encoder, no text
+     files, no text cache), keeps no component, asks the core to decode and flushes the card; a job with a picture is a pictures job (the picture
+     goes as pixels, and no tape is staged here), and a prompt the core's window does not take, or a core without the stage, ends the job by name -
+     nothing on this side encodes text (the worker's encoder is gone, handoff 2026-12-20);
   D. with the real tokenizer file (skipped without it), the ids the pre-stage hands the core are the engine tokenizer's for the beach prompt of the first
      Eros clip (probe_qwen_tokens.py is the parity proof; this only checks the pre-stage calls it).
 
@@ -149,7 +149,14 @@ def section_who() -> None:
 
 # ------------------------------------------------------------------------------------------------ C. the pre-stage
 def section_prestage() -> None:
+    """The pre-stage of the core's text stage, on the CPU: it tokenises (the tokenizer injected here), stages the noise tape and nothing of the
+    text, keeps no component and flushes the card; what the core cannot take as ids is refused by name, with nothing staged."""
+    import base64
+    import io
+
     import numpy as np
+    from PIL import Image
+
     from app.engine import h3_hybrid, qwen_tokens
     from app.engine.ipc import staging
 
@@ -159,10 +166,8 @@ def section_prestage() -> None:
     # tape by default. This section pins the TEXT/pre-stage contract; keep the drawing here so
     # it still checks that the two noise files are staged (the core-tape branch has its own probe).
     os.environ["ZETHUS_H3_CORE_TAPE"] = "0"
-
-    def fake_encode(job, note=None, items=()):
-        order.append("encode")
-        return {"context": np.ones((1, 9, 8), dtype="<u2"), "token_tags": np.ones((1, 9), dtype="<i8"), "prompt": job.get("prompt"), "family": "h3_eros"}
+    stages = {bridge.CORE_H3_TEXT_CAPABILITY: "e2e_verified", bridge.CORE_H3_PICTURES_CAPABILITY: "e2e_verified",
+              bridge.CORE_H3_DECODE_CAPABILITY: "e2e_verified"}
 
     def fake_draw(seed, geometry, condition_shapes=None):
         order.append("draw")
@@ -175,92 +180,99 @@ def section_prestage() -> None:
         return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
 
     calls: list[tuple] = []
-    real_tokens, real_release = qwen_tokens.prompt_token_ids, bridge.release_warm_encoders
+    real_tokens, real_with_pictures = qwen_tokens.prompt_token_ids, qwen_tokens.prompt_token_ids_with_pictures
     qwen_tokens.prompt_token_ids = lambda encoder, prompt: (calls.append(("tokenize", str(encoder), prompt)) or list(state["ids"]))
-    bridge.release_warm_encoders = lambda *a, **k: (order.append("release_warm") or 0)
+    qwen_tokens.prompt_token_ids_with_pictures = lambda encoder, prompt, pictures: (
+        calls.append(("tokenize_with_pictures", pictures)) or [qwen_tokens.VISION_START, qwen_tokens.IMAGE_PAD, qwen_tokens.VISION_END] + list(state["ids"]))
     job_ids = ("h3_core_text_1", "h3_core_text_2", "h3_core_text_3", "h3_core_text_4", "h3_core_text_5")
     try:
         job = {"job_id": job_ids[0], "model_id": "10Eros_Max_H3_FL2VA-NVFP4-HQ", "prompt": BEACH, "resolution": "832x480", "frames": 22, "steps": 8, "seed": 1234}
-        base = dict(emit=lambda e: None, encode=fake_encode, draw=fake_draw, flush=fake_flush, staging_root=ROOT,
-                    hybrid_components=("text_encoder", "video_vae", "audio_vae"))
-        staged = h3_hybrid.h3_prestage(job, core_text=True, encoder_file="S:/ckpts/encoders/Qwen3-VL-32B-Instruct/enc.safetensors", **base)
+        base = dict(emit=lambda e: None, draw=fake_draw, flush=fake_flush, staging_root=ROOT, core_capabilities=stages)
+        staged = h3_hybrid.h3_prestage(job, encoder_file="S:/ckpts/encoders/Qwen3-VL-32B-Instruct/enc.safetensors", **base)
         check("the pre-stage tokenises the job's prompt against the encoder's checkpoint", calls and calls[0] == ("tokenize", "S:/ckpts/encoders/Qwen3-VL-32B-Instruct/enc.safetensors", BEACH), str(calls))
         check("it hands over the ids and stages no text", staged["text_token_ids"] == state["ids"]
               and not any(key in staged for key in ("text_hidden_states_path", "text_token_tags_path", "negative_text_hidden_states_path")))
-        check("it never runs the worker's encoder", "encode" not in order, str(order))
-        check("it draws the noise tape, releases the worker's warm encoders, then flushes the card", order == ["draw", "release_warm", "flush"], str(order))
+        check("it runs no encoder: there is none left on this side", "encode" not in order and not hasattr(h3_hybrid, "_encode_prompt_worker")
+              and not hasattr(h3_hybrid, "encode_prompt_standalone"), str(order))
+        check("it draws the noise tape, then flushes the card", order == ["draw", "flush"], str(order))
         check("the noise tape is still staged, with the exact geometry",
               staging.read_safetensors(staged["initial_video_noise_path"])["video_noise"].shape == (1, 24, 7, 30, 52)
               and staging.read_safetensors(staged["initial_audio_noise_path"])["audio_noise"].shape == (1, 32, 2, 42))
         directory = Path(staged["staging"]["dir"])
-        check("no text file is in the staging directory", not (directory / "text_hidden_states.safetensors").exists() and not (directory / "text_token_tags.safetensors").exists(),
+        check("no text file is in the staging directory", not (directory / "text_hidden_states.safetensors").exists() and not (directory / "text_token_tags.safetensors").exists()
+              and sorted(p.name for p in directory.iterdir()) == ["audio_noise.safetensors", "manifest.json", "video_noise.safetensors"],
               str(sorted(p.name for p in directory.iterdir())))
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         check("the manifest names the text stage, the token count, the digest and the checkpoint",
               manifest["text_stage"] == "core_qwen3vl" and manifest["tokens"] == 6 and manifest["token_ids_sha256"] == bridge.text_token_ids_digest(state["ids"])
               and manifest["encoder_checkpoint"] == "enc.safetensors", json.dumps(manifest)[:300])
-        check("the manifest says the text cache was not used, and why", manifest["text_cache"]["hit"] is False and manifest["text_cache"]["key"] is None and "core encodes" in manifest["text_cache"]["off"])
-        check("text_encoder leaves the components this side keeps, the VAEs stay", staged["hybrid_components"] == ["video_vae", "audio_vae"], str(staged["hybrid_components"]))
+        check("the manifest names no text cache: no entry has a writer any more", "text_cache" not in manifest, str(sorted(manifest)))
+        check("the pre-stage keeps no component - the text and the clip decode are the core's - and the job asks it to decode",
+              staged["hybrid_components"] == [] and staged["decode_outputs"] is True and manifest["decode_stage"] == "core",
+              f"{staged['hybrid_components']} decode_outputs={staged.get('decode_outputs')}")
         check("the prestage breakdown names the tokenize phase", "tokenize_ms" in staged["prestage_breakdown"]["phases_ms"] and "encode_ms" not in staged["prestage_breakdown"]["phases_ms"],
               str(staged["prestage_breakdown"]))
         spec = native_client.ZethusCoreClient._generate_spec(None, {**job, **staged})
         check("the spec built from the staged job carries ids and the tape and no text files", spec.get("text_token_ids") == {"inline_bytes": ids_bytes(state["ids"])}
-              and "text_hidden_states" not in spec and "text_token_tags" not in spec and "initial_video_noise" in spec)
+              and "text_hidden_states" not in spec and "text_token_tags" not in spec and "initial_video_noise" in spec and spec.get("decode_outputs") is True)
 
-        # the route keeps only the text encoder here: the pre-stage then keeps nothing
+        # a picture: the core's picture stage makes the text with it, so the job is a pictures job
         order.clear()
-        only_text = h3_hybrid.h3_prestage({**job, "job_id": job_ids[1]}, core_text=True, encoder_file="enc.safetensors", **{**base, "hybrid_components": ("text_encoder",)})
-        check("a route that kept only the text encoder here keeps nothing now", only_text["hybrid_components"] == [], str(only_text["hybrid_components"]))
-        default = h3_hybrid.h3_prestage({**job, "job_id": job_ids[1]}, core_text=True, encoder_file="enc.safetensors", **{**base, "hybrid_components": None})
-        check("with no component list the default (the text encoder) is taken out too", default["hybrid_components"] == [])
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 48), (10, 200, 30)).save(buf, format="PNG")
+        picture = base64.b64encode(buf.getvalue()).decode()
+        with_picture = h3_hybrid.h3_prestage({**job, "job_id": job_ids[2], "image_b64": picture}, encoder_file="enc.safetensors", **base)
+        check("a job with a picture is a pictures job: the picture goes as pixels with the ids (one placeholder), no tape is staged here, and nothing is encoded",
+              order == ["flush"] and ("tokenize_with_pictures", 1) in calls and qwen_tokens.IMAGE_PAD in with_picture["text_token_ids"]
+              and Path(with_picture["first_picture_rgb_path"]).is_file() and with_picture["staging"]["picture_stage"] == "core"
+              and "initial_video_noise_path" not in with_picture and with_picture["hybrid_components"] == [],
+              f"{order} calls {calls[-1]}")
 
-        # a picture: the encoder must be shown it, the core cannot: the worker encodes and its text is staged as it always was
-        order.clear()
-        conditioning = [{"anchor": "first", "latent": np.full((1, 24, 1, 30, 52), 0.75, dtype="<f4"), "shape": (1, 24, 1, 30, 52),
-                         "timestep": h3_hybrid.VISUAL_COND_TIMESTEP, "presentation": np.zeros((1, 30, 52, 3), dtype="<f4")}]
-        with_picture = h3_hybrid.h3_prestage({**job, "job_id": job_ids[2], "image_b64": "data:image/png;base64,AAAA"}, core_text=True, encoder_file="enc.safetensors",
-                                             conditions=conditioning, **base)
-        check("a prompt with a picture is encoded by the worker and its text staged", order[:1] == ["encode"] and "text_token_ids" not in with_picture
-              and Path(with_picture["text_hidden_states_path"]).is_file() and with_picture["hybrid_components"] == ["text_encoder", "video_vae", "audio_vae"],
-              f"{order} {sorted(with_picture)}")
-
-        # a prompt the core's window does not take
+        # a prompt the core's window does not take: refused by name, nothing staged
         order.clear()
         state["ids"] = [7] * (qwen_tokens.MAX_TOKENS + 1)
-        long_one = h3_hybrid.h3_prestage({**job, "job_id": job_ids[3]}, core_text=True, encoder_file="enc.safetensors", **base)
-        check("a prompt over the core's window is encoded by the worker", order[:1] == ["encode"] and "text_token_ids" not in long_one
-              and Path(long_one["text_hidden_states_path"]).is_file(), f"{order} {sorted(long_one)}")
+        said = ""
+        try:
+            h3_hybrid.h3_prestage({**job, "job_id": job_ids[3]}, encoder_file="enc.safetensors", **base)
+        except bridge.HybridStagingRefused as exc:
+            said = str(exc)
+        check("a prompt over the core's window is refused by name - nothing on this side encodes it",
+              f"is {qwen_tokens.MAX_TOKENS + 1} tokens, more than the core's window" in said and "nothing on this side encodes text" in said
+              and not (ROOT / "Temp" / "ipc_staging" / job_ids[3]).exists(), f"{order} {said[:200]}")
         state["ids"] = [7] * qwen_tokens.MAX_TOKENS
-        edge = h3_hybrid.h3_prestage({**job, "job_id": job_ids[3]}, core_text=True, encoder_file="enc.safetensors", **base)
+        edge = h3_hybrid.h3_prestage({**job, "job_id": job_ids[3]}, encoder_file="enc.safetensors", **base)
         check("the window's own size is the core's", len(edge.get("text_token_ids", [])) == qwen_tokens.MAX_TOKENS)
 
-        # core_text=False is the staged route, unchanged
-        order.clear()
-        state["ids"] = [1, 2, 3]
-        plain = h3_hybrid.h3_prestage({**job, "job_id": job_ids[4]}, **base)
-        check("without core_text the pre-stage is the one it always was", order[:1] == ["encode"] and "text_token_ids" not in plain and Path(plain["text_hidden_states_path"]).is_file()
-              and Path(plain["text_token_tags_path"]).is_file() and plain["hybrid_components"] == ["text_encoder", "video_vae", "audio_vae"])
+        # a core without the stage: refused by name (the worker's encoder that used to take the job is gone)
+        said = ""
+        try:
+            h3_hybrid.h3_prestage({**job, "job_id": job_ids[4]}, encoder_file="enc.safetensors",
+                                  **{**base, "core_capabilities": {key: value for key, value in stages.items() if key != bridge.CORE_H3_TEXT_CAPABILITY}})
+        except bridge.HybridStagingRefused as exc:
+            said = str(exc)
+        check("with no text.qwen3vl on the connected core the job is refused by name", "text stage (text.qwen3vl)" in said
+              and "the connected core does not advertise it" in said and "nothing on this side encodes text" in said, said[:200])
 
         refused = False
         try:
-            h3_hybrid.h3_prestage({**job, "benchmark": True}, core_text=True, encoder_file="enc.safetensors", **base)
+            h3_hybrid.h3_prestage({**job, "benchmark": True}, encoder_file="enc.safetensors", **base)
         except bridge.HybridStagingRefused:
             refused = True
         check("a benchmark/strict run is refused, as the hybrid pre-stage refuses it", refused)
         unknown = ""
         try:
-            h3_hybrid.h3_prestage({**job, "job_id": "h3_core_text_x"}, core_text=True, **{**base})
+            h3_hybrid.h3_prestage({**job, "job_id": "h3_core_text_x"}, **base)
         except Exception as exc:                                                  # noqa: BLE001 (any failure to find the checkpoint is a failure, named)
             unknown = str(exc)
         check("without an injected checkpoint the tokenizer is looked for beside the real one, and its absence is a named error", "tokenizer" in unknown.lower() or unknown == "", unknown)
 
-        # the dispatch's reading of the result: the core's own words for the text encoder, this side's for the VAEs
-        routes = bridge.hybrid_component_routes({"component_routes": {"text_encoder": "native", "transformer": "native"}}, staged["hybrid_components"],
-                                                kept=(h3_hybrid.NATIVE_VAE_ROUTE,))
-        check("hybrid_component_routes keeps the core's word for the text encoder and marks the VAEs python_compatibility",
-              routes == {"text_encoder": "native", "transformer": "native", "video_vae": "python_compatibility", "audio_vae": "python_compatibility"}, str(routes))
+        # the dispatch's reading of the result: the core's own words when nothing is kept on this side
+        routes = bridge.hybrid_component_routes({"component_routes": {"text_encode": "native", "transformer": "native"}}, staged["hybrid_components"])
+        check("hybrid_component_routes keeps the core's words when nothing is kept on this side", routes == {"text_encode": "native", "transformer": "native"}, str(routes))
+        kept = bridge.hybrid_component_routes({"component_routes": {"text_encoder": "native"}}, ["text_encoder"])
+        check("... and names a component a pre-stage says it kept as this side's (no pre-stage does)", kept == {"text_encoder": "python_compatibility"}, str(kept))
     finally:
-        qwen_tokens.prompt_token_ids, bridge.release_warm_encoders = real_tokens, real_release
+        qwen_tokens.prompt_token_ids, qwen_tokens.prompt_token_ids_with_pictures = real_tokens, real_with_pictures
         for name in job_ids + ("h3_core_text_x",):
             shutil.rmtree(ROOT / "Temp" / "ipc_staging" / name, ignore_errors=True)
 
@@ -284,15 +296,14 @@ def section_real_tokenizer() -> None:
         return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"]), dtype="<f4"),
                 "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4")}
 
-    real_release = bridge.release_warm_encoders
-    bridge.release_warm_encoders = lambda *a, **k: 0
+    stages = {bridge.CORE_H3_TEXT_CAPABILITY: "e2e_verified", bridge.CORE_H3_PICTURES_CAPABILITY: "e2e_verified",
+              bridge.CORE_H3_DECODE_CAPABILITY: "e2e_verified"}
     try:
         staged = h3_hybrid.h3_prestage({"job_id": "h3_core_text_real", "model_id": "10Eros_Max_H3_FL2VA-NVFP4-HQ", "prompt": BEACH, "resolution": "832x480", "frames": 22, "seed": 1},
-                                       emit=None, draw=draw, flush=lambda note=None: {"policy": "injected"}, staging_root=ROOT, core_text=True,
-                                       encoder_file=directory / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
+                                       emit=None, draw=draw, flush=lambda note=None: {"policy": "injected"}, staging_root=ROOT,
+                                       encoder_file=directory / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", core_capabilities=stages)
         check("with the real tokenizer the pre-stage's ids are the engine's for the beach prompt (20 tokens)", staged["text_token_ids"] == BEACH_IDS, str(staged.get("text_token_ids")))
     finally:
-        bridge.release_warm_encoders = real_release
         shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "h3_core_text_real", ignore_errors=True)
 
 

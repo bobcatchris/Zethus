@@ -17,7 +17,9 @@ normalised; Pillow and numpy, no torch). This probe holds the contract that make
   E. who gets the pixels: an LTX 2.5 family's job with a picture, on a core that advertised the stage and is taken at the state or the word;
   F. the pre-stage: one file per picture under the job's directory, the receipt's facts, the clock folded into the job's one pre-stage breakdown, every refusal named;
   G. the dispatch through a mock core: the spec carries the pixels beside the pictures and no staged latent, no encoder child is started, the core is handed nothing for a picture the
-     preparation refuses; with the stage not taken the job ends at the dispatch (the staged-latent route is gone: nothing on this side encodes a picture);
+     preparation refuses; with the stage not taken the job ends at the dispatch (the staged-latent route is gone: nothing on this side encodes a picture); the row's text
+     stage is the core's own (text.gemma4: the prompt goes as token ids from a stand-in for core_text_prestage, no staged states), and a core that does not advertise it
+     ends the job by name;
   H. mutants: each guard removed turns a check red.
 
 Run:  python tools/ops/probe_core_pictures.py        (stdlib + numpy + Pillow; torch for the engine's legs C, skipped without it, as without the engine's dependencies)
@@ -32,6 +34,7 @@ import json
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import time
@@ -293,8 +296,8 @@ def section_engine_parity() -> None:
     os.environ.setdefault("OMP_NUM_THREADS", "3")
     try:
         import torch
-    except ImportError as exc:
-        print(f"[SKIP] torch is needed for the engine's legs ({exc}); run it with the CUDA venv's interpreter and no card visible")
+    except (ImportError, OSError) as exc:                 # a library the build cannot load here is as absent as a missing module
+        print(f"[SKIP] torch is needed for the engine's legs ({str(exc)[:160]}); run it with the CUDA venv's interpreter and no card visible")
         return
     torch.set_num_threads(int(os.environ["OMP_NUM_THREADS"]))
     torch.cuda.get_device_capability = lambda *a, **k: (12, 0)
@@ -303,8 +306,8 @@ def section_engine_parity() -> None:
     sys.path.insert(0, str(ROOT / "backend" / "engine"))
     try:
         from models.ltx2.ltx_pipelines.utils.media_io import load_image_conditioning
-    except ImportError as exc:
-        print(f"[SKIP] the engine's conditioning function is not importable here ({exc})")
+    except (ImportError, OSError) as exc:                 # the package's own imports (torchaudio's library, on a CPU-only build) can fail to load the same way
+        print(f"[SKIP] the engine's conditioning function is not importable here ({str(exc)[:160]})")
         return
 
     def engine_stage(pil, width, height, stage_size, last, dtype=torch.bfloat16):
@@ -417,12 +420,12 @@ def section_route() -> None:
             for label, extra, word in (("a mask", {"mask_png": B64}, "mask"), ("a base image", {"base_image_url": "/outputs/x.png"}, "base image"), ("guide frames", {"guide_frames": [B64]}, "guide frames"),
                                        ("LoRAs", {"loras": [{"id": "a", "weight": 1}]}, "LoRAs"), ("a cfg of 3.5", {"cfg": 3.5}, "cfg")):
                 got = decide({**both, **extra}, claimed, hardware=hardware)
-                check(f"{tag}: {label} beside the pictures still goes to the worker, naming it", got.mode == "legacy" and word in got.reason, got.reason)
+                check(f"{tag}: {label} beside the pictures ends the job at the route, naming it", got.mode == "legacy" and word in got.reason, got.reason)
             # M1-048: a camera move follows the entry's own declaration (accepts.camera_motion): taken as words in the prompt where it says so, the worker's where it does not
             declares = bool(next(e for e in json.loads(read(ROOT / "backend/app/engine/ipc/native_routes.json"))["routes"]
                                  if e["family"] == "ltx25_distilled" and e.get("capability_cell") == cell)["accepts"].get("camera_motion"))
             moved = decide({**both, "camera_motion": "pan_left"}, claimed, hardware=hardware)
-            check(f"{tag}: a camera move beside the pictures is " + ("taken (the entry declares it)" if declares else "still the worker's, naming it (the entry does not declare it)"),
+            check(f"{tag}: a camera move beside the pictures is " + ("taken (the entry declares it)" if declares else "ended at the route, naming it (the entry does not declare it)"),
                   (moved.mode == "hybrid" and moved.camera_motion is True and moved.first_frame is True and moved.last_frame is True) if declares
                   else (moved.mode == "legacy" and "camera move" in moved.reason), moved.reason)
             check(f"{tag}: a text-to-video job is decided as before (the picture stage changes nothing for it)",
@@ -590,14 +593,17 @@ def section_dispatch() -> None:
     root = Path(tempfile.mkdtemp(prefix="core_pictures_dispatch_", dir=os.environ.get("TMPDIR") or None))
     data_start, data_end = png(picture(640, 384, seed=11)), png(picture(384, 640, seed=12))
     calls = {"child": [], "text": [], "latent": []}
-    real = (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.hybrid_prestage, bridge._flush_worker_vram, bridge._encode_picture_via_child,
+    real = (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram, bridge._encode_picture_via_child,
             bridge.first_frame_prestage, bridge.last_frame_prestage)
-    real_first_px, real_last_px, real_text, _real_flush, _real_child, real_first_latent, real_last_latent = real
+    real_first_px, real_last_px, _real_text, _real_flush, _real_child, real_first_latent, real_last_latent = real
+    ids = [2, 5, 11, 1]
 
-    def text_encode(job, note=None):
+    def text_tokens(job, *, emit, flush=None, encoder_file=None):
+        """A stand-in for core_text_prestage, whose real body reads the tokenizer beside the checkpoint: the prompt as ids, nothing staged, no component kept."""
         calls["text"].append(job.get("job_id"))
-        return {"text_hidden_states": np.ones((1, 4, 8), dtype="<f4"), "negative_text_hidden_states": np.zeros((1, 4, 8), dtype="<f4"),
-                "prompt": job.get("prompt"), "family": "ltx25_distilled"}
+        return {"text_token_ids": list(ids), "hybrid_components": [], "flush": {"policy": "injected"},
+                "staging": {"family": "ltx25_distilled", "text_stage": "core_gemma4", "prompt": job.get("prompt"), "tokens": len(ids),
+                            "token_ids_sha256": bridge.text_token_ids_digest(ids)}}
 
     def no_child(request, work, note=None, job_id=None, *, last=False):
         calls["child"].append(("last" if last else "first", job_id))
@@ -615,8 +621,9 @@ def section_dispatch() -> None:
     bridge.last_frame_pixels_prestage = lambda job, *, emit, **_k: real_last_px(job, emit=emit, staging_root=root)
     bridge.first_frame_prestage = lambda job, *, emit, **_k: real_first_latent(job, emit=emit, encode=fake_latents, staging_root=root)
     bridge.last_frame_prestage = lambda job, *, emit, **_k: real_last_latent(job, emit=emit, encode=fake_latents, staging_root=root)
-    bridge.hybrid_prestage = lambda job, *, emit, **_k: real_text(job, emit=emit, encode=text_encode, flush=lambda note=None: {"policy": "injected"}, staging_root=root)
+    bridge.core_text_prestage = lambda job, *, emit, **_k: text_tokens(job, emit=emit)
     bridge._encode_picture_via_child = no_child
+
     base = {"model_id": LTX_ID, "prompt": "a lighthouse in fog", "resolution": "640x384", "steps": 2}
     first_job = {**base, "image_b64": base64.b64encode(data_start).decode()}
     both_job = {**first_job, "image_end_b64": base64.b64encode(data_end).decode()}
@@ -631,7 +638,7 @@ def section_dispatch() -> None:
         try:
             with _Env(**{"ZETHUS_PICTURE_CORE": None, **env}):
                 events: list = []
-                # a prompt of its own for every job: the staged text is cached by prompt, and the checks below count the text stage's runs
+                # a prompt of its own for every job (nothing is cached now); the checks below count the text stage's runs
                 try:
                     result = bridge.dispatch_generate({**job, "prompt": f"{job.get('prompt', '')} [{job.get('job_id')}]"}, emit=events.append, hardware=hardware)
                 except P.NativeCoreUnavailable as exc:
@@ -644,8 +651,9 @@ def section_dispatch() -> None:
             mock.stop()
 
     try:
-        claimed = {**FAMILY_CAPS, STAGE: "e2e_verified"}
-        carried = {**FAMILY_CAPS, STAGE: "build_verified"}
+        text = bridge.CORE_TEXT_CAPABILITY                                # text.gemma4: the row's text stage is the core's own (a stand-in tokenises here)
+        claimed = {**FAMILY_CAPS, text: "e2e_verified", STAGE: "e2e_verified"}
+        carried = {**FAMILY_CAPS, text: "e2e_verified", STAGE: "build_verified"}
         routing.connected_core_capabilities(refresh=True)
         for cell_name, hardware, cell in CELLS:
             tag = f"{cell_name}"
@@ -654,11 +662,17 @@ def section_dispatch() -> None:
             check(f"{tag}: a core that claims the picture stage is handed both pictures as pixels beside the pictures themselves, and no staged latent",
                   route["mode"] == "hybrid" and route["cell"] == cell and len(specs) == 1 and spec.get("image_start", {}).get("inline_bytes") == data_start
                   and spec.get("image_end", {}).get("inline_bytes") == data_end
-                  and spec.get("first_frame_pixels", {}).get("path", "").endswith(f"/{pixels.FIRST_FRAME_PIXELS_FILE}")
-                  and spec.get("end_frame_pixels", {}).get("path", "").endswith(f"/{pixels.END_FRAME_PIXELS_FILE}")
+                  and Path(spec.get("first_frame_pixels", {}).get("path", "")).name == pixels.FIRST_FRAME_PIXELS_FILE
+                  and Path(spec.get("end_frame_pixels", {}).get("path", "")).name == pixels.END_FRAME_PIXELS_FILE
                   and "first_frame_latent" not in spec and "end_frame_latent" not in spec, str(sorted(spec)))
-            check(f"{tag}: ...beside the text pre-stage's states (the pictures are prepared beside the text, not instead of it), and no encoder child was started",
-                  "text_hidden_states" in spec and calls["text"][-1:] == [f"cp_d1_{cell[-6:]}"] and not calls["child"] and not calls["latent"])
+            check(f"{tag}: ...beside the prompt as ids for the core's own text encoder (the worker's staged states are gone: nothing is staged for the text), and no encoder child was started",
+                  spec.get("text_token_ids") == {"inline_bytes": struct.pack(f"<{len(ids)}i", *ids)} and "text_hidden_states" not in spec
+                  and "negative_text_hidden_states" not in spec and calls["text"][-1:] == [f"cp_d1_{cell[-6:]}"] and not calls["child"] and not calls["latent"], str(sorted(spec)))
+            check(f"{tag}: ...and the result says every stage ran in the core: the row's label stays, the text stage is the core's, no component is kept here and no state is staged",
+                  (result or {}).get("execution_mode") == "native" and (result or {}).get("hybrid_components") == []
+                  and (result or {}).get("staging", {}).get("text_stage") == "core_gemma4" and "the core takes each stage, or the job ends by name" in route["reason"]
+                  and not any(key in (result or {}).get("staging", {}) for key in ("text_hidden_states", "text_cache")),
+                  f"{(result or {}).get('execution_mode')} {(result or {}).get('hybrid_components')} {(result or {}).get('staging')} {route['reason'][-160:]}")
             check(f"{tag}: ...and the result carries the pictures' facts under the keys the staged-latent stages use, from the pixels' source",
                   (result or {}).get("first_frame_stage", {}).get("source") == "core_pixels" and (result or {}).get("last_frame_stage", {}).get("source") == "core_pixels"
                   and (result or {}).get("first_frame_stage", {}).get("picture_sha256") == hashlib.sha256(data_start).hexdigest()
@@ -680,7 +694,7 @@ def section_dispatch() -> None:
         check("a text-to-video job through the same core stages no picture and sends no pixels", route_t["mode"] == "hybrid" and text_specs and "first_frame_pixels" not in text_specs[0]
               and "end_frame_pixels" not in text_specs[0] and len(calls["text"]) == n + 1)
 
-        # not taken: the worker, with the way to take the stage; or the staged-latent route, as it ran
+        # not taken: the job ends at the dispatch by the route's reason, which names the way to take the stage (there is no worker to fall to)
         result_u, route_u, _e, unclaimed_specs = run(carried, {**both_job, "job_id": "cp_d6"})
         check("a core that carries the stage with no claim: the job ends at the dispatch by the route's reason, which names the way to take the stage, nothing is staged",
               result_u is None and ended[-1:] == [route_u["reason"]] and route_u["mode"] == "legacy" and "ZETHUS_PICTURE_CORE=1" in route_u["reason"] and not unclaimed_specs and not calls["child"] and not calls["latent"], route_u["reason"][:200])
@@ -706,6 +720,18 @@ def section_dispatch() -> None:
         check("ZETHUS_PICTURE_CORE=0 with every stage claimed: no stage takes the pictures (the latent stages' claims alone take nothing), so the job ends at the dispatch",
               result_p is None and ended[-1:] == [route_p["reason"]] and route_p["mode"] == "legacy" and not off_specs, route_p["reason"][:200])
 
+        # the row's text stage is the core's own or the job ends: a core that claims the pictures but does not advertise text.gemma4 cannot run this row
+        no_text = {key: value for key, value in claimed.items() if key != text}
+        n = len(calls["text"])
+        failure, textless_specs = "", []
+        try:
+            _r, _rt, _e, textless_specs = run(no_text, {**both_job, "job_id": "cp_d13"})
+        except bridge.HybridStagingRefused as exc:
+            failure = str(exc)
+        check("a core that claims the picture stage but does not advertise text.gemma4: the job ends at the dispatch by name - nothing on this side encodes text - and nothing is staged or sent",
+              "text stage (text.gemma4)" in failure and "the connected core does not advertise it" in failure and "nothing on this side encodes text" in failure
+              and not textless_specs and len(calls["text"]) == n and not calls["child"], failure[:240])
+
         # a picture the preparation refuses ends the job here, by name, before the core is handed anything
         failure = ""
         mock = mock_core.MockZethusCore(P.control_endpoint(), P.event_endpoint(), capabilities=claimed, steps=2, step_seconds=0.03)
@@ -724,7 +750,7 @@ def section_dispatch() -> None:
         check("a picture that cannot be prepared is the job's error by the preparation's own sentence, and the core was never handed the job",
               "last frame could not be prepared for the core's picture stage" in failure and not seen, failure)
     finally:
-        (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.hybrid_prestage, bridge._flush_worker_vram, bridge._encode_picture_via_child,
+        (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram, bridge._encode_picture_via_child,
          bridge.first_frame_prestage, bridge.last_frame_prestage) = real
         shutil.rmtree(root, ignore_errors=True)
 
@@ -744,7 +770,7 @@ def section_mutants() -> None:
         routing.picture_encode_stage = lambda caps, minimum=None: (False, "")
         never = decide(both, claimed).mode
         routing.picture_encode_stage = original
-        check("MUTANT: the stage never taken sends every picture to the worker (D's check would go red)", never == "legacy" and decide(both, claimed).mode == "hybrid")
+        check("MUTANT: the stage never taken ends every pictured job at the route (D's check would go red)", never == "legacy" and decide(both, claimed).mode == "hybrid")
         wanted = bridge.core_pictures_wanted
         bridge.core_pictures_wanted = lambda job, family, core_capabilities=None: True
         try:

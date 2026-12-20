@@ -1,22 +1,24 @@
-"""Z-128 probe: H3 first/last frame conditioning on the IPC v1.2 hybrid handoff.
+"""Z-128 probe: H3 first/last frame conditioning on the IPC handoff, on the CPU (no torch model, no GPU).
 
-Proves, on the CPU with injected encoders (no torch model, no GPU):
+Since 2026-12-20 nothing on this side makes a job's keyframe latents: the worker's conditioning encode is gone and the core's picture stage (IPC 1.6,
+``pictures.h3``) encodes the job's pictures itself from raw pixels. What this probe holds:
 
   A. the wire - ``first_frame_latent`` / ``end_frame_latent`` (GenerateSpec tags
      30/31) round-trip, and a v1.1 peer's frame still decodes without them
   B. the geometry - a conditioning latent is (1, 24, 1, latent_h, latent_w):
-     one latent frame at the target's 16-snapped grid, encoded with the same
-     video VAE the post-stage decodes with
+     one latent frame at the target's 16-snapped grid, the grid the core's
+     picture stage encodes at and its decode reads
   C. the noise-aug contract - the reference blends a keyframe latent with its
      own randn draw at VISUAL_COND_TIMESTEP = 0.999
-     (``rows.mul(timestep).add_(noise, alpha=1.0 - timestep)``), so the staged
-     pair (latent + cond_noise) lets the core build condition rows with no RNG
-  D. the pre-stage flow - both anchors stage in presentation order (first,
-     then end), their draws lead the tape ahead of the video noise, the
-     presentation the encoder sees names them in the same order, the manifest
-     records anchor + timestep, and the handoff spec carries both refs
-  E. the refusals - a conditioning latent off the target grid is refused; a
-     draw that returns the wrong number of condition noises is refused
+     (``rows.mul(timestep).add_(noise, alpha=1.0 - timestep)``)
+  D. the pre-stage flow - both anchors go as pixel files in presentation order
+     (first, then end), nothing is encoded or drawn here, no latent or noise
+     file is staged, the ids carry one placeholder per picture, the manifest
+     names the core's picture stage, and the handoff spec carries the two
+     pictures and no conditioning ref
+  E. the refusals - the pre-stage takes no conditioning hook (a latent cannot
+     reach it from here), and a picture job at a size the core's stage does not
+     take is refused by name with nothing staged
 
 Run:  python tools/ops/probe_conditioning.py
 """
@@ -37,10 +39,6 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 os.environ.pop("ZETHUS_FORCE_ROUTE", None)
-# this probe pins the encode path (the encoder sees the condition frames); the Z-185
-# prompt-hash text cache would serve a second run of the same fixed prompt from the
-# cache and skip the encode entirely - opt this probe out (ZETHUS_TEXT_CACHE=off)
-os.environ["ZETHUS_TEXT_CACHE"] = "off"
 
 try:
     sys.stdout.reconfigure(errors="backslashreplace")
@@ -117,123 +115,117 @@ def section_geometry_and_blend() -> None:
           abs(packing.MINIMAX_H3_KEYFRAME_NOISE_AUG - h3_hybrid.VISUAL_COND_TIMESTEP) < 1e-12)
 
 
-def section_prestage_flow() -> None:
-    from app.engine import h3_hybrid
+def _picture() -> str:
+    """A small PNG as plain base64: a job's first or last picture."""
+    import base64
+    import io
 
-    order: list[str] = []
+    from PIL import Image
 
-    def fake_encode(job, note=None, items=()):
-        order.append(f"encode:{','.join(str(item['type']) for item in items)}")
-        return {"context": np.ones((1, 6, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": job.get("prompt"), "family": "h3_fl2va"}
+    out = io.BytesIO()
+    Image.new("RGB", (64, 48), (10, 200, 30)).save(out, format="PNG")
+    return base64.b64encode(out.getvalue()).decode()
 
+
+def _core_with_every_h3_stage() -> dict:
+    """A connected core that claims text.qwen3vl, pictures.h3 and decode.h3 at the route table's minimum."""
+    from app.engine import engine_bridge
+
+    return {engine_bridge.CORE_H3_TEXT_CAPABILITY: "e2e_verified", engine_bridge.CORE_H3_PICTURES_CAPABILITY: "e2e_verified",
+            engine_bridge.CORE_H3_DECODE_CAPABILITY: "e2e_verified"}
+
+
+def _stub_ids():
+    """Tokenisers that need no checkpoint (two ids for the prompt, one placeholder per picture before them); returns what to restore."""
+    from app.engine import qwen_tokens
+
+    saved = qwen_tokens.prompt_token_ids, qwen_tokens.prompt_token_ids_with_pictures
+    qwen_tokens.prompt_token_ids = lambda encoder, prompt: [7, 8]
+    qwen_tokens.prompt_token_ids_with_pictures = lambda encoder, prompt, pictures: [qwen_tokens.IMAGE_PAD] * pictures + [7, 8]
+    return saved
+
+
+def _draw_into(order: list):
     def fake_draw(seed, geometry, condition_shapes=None):
         order.append(f"draw:{len(condition_shapes or ())}")
-        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                         geometry["latent_w"]), dtype="<f4"),
+        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"]), dtype="<f4"),
                 "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": [np.full(shape, 0.25, dtype="<f4")
-                                     for shape in (condition_shapes or ())]}
+                "condition_noises": [np.full(shape, 0.25, dtype="<f4") for shape in (condition_shapes or ())]}
+    return fake_draw
 
+
+def _flush_into(order: list):
     def fake_flush(note=None):
         order.append("flush")
         return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
+    return fake_flush
 
-    conditions = [
-        {"anchor": "first", "latent": np.full(COND_SHAPE, 0.5, dtype="<f4"),
-         "shape": COND_SHAPE, "timestep": h3_hybrid.VISUAL_COND_TIMESTEP,
-         "presentation": np.zeros((1, 30, 52, 3), dtype="<f4")},
-        {"anchor": "end", "latent": np.full(COND_SHAPE, -0.5, dtype="<f4"),
-         "shape": COND_SHAPE, "timestep": h3_hybrid.VISUAL_COND_TIMESTEP,
-         "presentation": np.zeros((1, 30, 52, 3), dtype="<f4")},
-    ]
+
+def section_prestage_flow() -> None:
+    from app.engine import h3_hybrid, qwen_tokens
+    from app.engine.ipc.native_client import ZethusCoreClient
+
+    order: list[str] = []
+    saved_ids, tape_word = _stub_ids(), os.environ.pop("ZETHUS_H3_CORE_TAPE", None)
+    picture = _picture()
     job = {"job_id": "h3_cond_1", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
            "prompt": "a paper boat crossing a puddle", "resolution": "832x480",
-           "frames": FRAMES, "steps": 8, "seed": 1234}
-    staged = h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode, draw=fake_draw,
-                                   flush=fake_flush, conditions=conditions, staging_root=ROOT)
-    check("the encoder sees both condition frames in presentation order",
-          order == ["encode:image,image", "draw:2", "flush"], str(order))
-    first = staging.read_safetensors(staged["first_frame_latent_path"])
-    end = staging.read_safetensors(staged["end_frame_latent_path"])
-    check("both anchors stage a latent + noise pair on the conditioning grid",
-          set(first) == {"latent", "cond_noise"} and set(end) == {"latent", "cond_noise"}
-          and first["latent"].shape == COND_SHAPE and end["latent"].shape == COND_SHAPE
-          and float(first["latent"].mean()) == 0.5 and float(end["latent"].mean()) == -0.5)
-    manifest = json.loads(Path(staged["staging"]["dir"], "manifest.json").read_text(encoding="utf-8"))
-    check("the manifest records anchor + timestep for both frames",
-          manifest["first_frame_latent"]["anchor"] == "first"
-          and manifest["end_frame_latent"]["anchor"] == "end"
-          and all(abs(entry["timestep"] - 0.999) < 1e-12
-                  for entry in (manifest["first_frame_latent"], manifest["end_frame_latent"])),
-          json.dumps({k: manifest[k] for k in ("first_frame_latent", "end_frame_latent")})[:140])
-    # the draws led the tape: the two condition noises were drawn before the video noise
-    noises = h3_hybrid.draw_initial_noise(
-        1234, staged["geometry"], [COND_SHAPE, COND_SHAPE])
-    reference = h3_hybrid.draw_initial_noise(1234, staged["geometry"])
-    check("both condition draws lead the tape (the video noise shifts)",
-          len(noises["condition_noises"]) == 2
-          and not np.array_equal(noises["video_noise"], reference["video_noise"]))
-    from app.engine.ipc.native_client import ZethusCoreClient
-    spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient),
-                                           {**job, **staged})
-    check("the handoff spec carries the staged first/end refs",
-          spec.get("first_frame_latent", {}).get("path")
-          == staged["first_frame_latent_path"]
-          and spec.get("end_frame_latent", {}).get("path") == staged["end_frame_latent_path"],
-          json.dumps({k: spec.get(k) for k in ("first_frame_latent", "end_frame_latent")},
-                     default=str)[:160])
-    shutil.rmtree(staged["staging"]["dir"], ignore_errors=True)
+           "frames": FRAMES, "steps": 8, "seed": 1234,
+           "image_b64": picture, "image_end_b64": picture}
+    try:
+        staged = h3_hybrid.h3_prestage(job, emit=lambda e: None, draw=_draw_into(order), flush=_flush_into(order),
+                                       staging_root=ROOT, encoder_file="enc.safetensors", core_capabilities=_core_with_every_h3_stage())
+        check("nothing is encoded or drawn for a pictured job: the core makes the keyframe latents from the pictures itself",
+              order == ["flush"], str(order))
+        check("no conditioning latent is staged: the job carries the two pictures as pixel files and no latent or noise file",
+              not any(key in staged for key in ("first_frame_latent_path", "end_frame_latent_path", "initial_video_noise_path", "initial_audio_noise_path"))
+              and Path(staged["first_picture_rgb_path"]).name == "first_picture.rgb" and Path(staged["last_picture_rgb_path"]).name == "last_picture.rgb",
+              str(sorted(staged)))
+        check("the ids carry one placeholder per picture (the core repeats each for its picture's rows)",
+              staged["text_token_ids"].count(qwen_tokens.IMAGE_PAD) == 2, str(staged["text_token_ids"]))
+        manifest = json.loads(Path(staged["staging"]["dir"], "manifest.json").read_text(encoding="utf-8"))
+        check("the manifest names the core's picture stage and both anchors in presentation order, and no conditioning latent",
+              manifest.get("picture_stage") == "core" and [entry["anchor"] for entry in manifest["pictures"]] == ["first", "end"]
+              and "first_frame_latent" not in manifest and "end_frame_latent" not in manifest,
+              json.dumps({key: manifest.get(key) for key in ("picture_stage", "pictures")})[:160])
+        # the reference's own draw: the two condition noises are drawn before the video noise (the core's picture stage draws a pictured job's tape this way)
+        noises = h3_hybrid.draw_initial_noise(1234, staged["geometry"], [COND_SHAPE, COND_SHAPE])
+        reference = h3_hybrid.draw_initial_noise(1234, staged["geometry"])
+        check("both condition draws lead the tape (the video noise shifts)",
+              len(noises["condition_noises"]) == 2
+              and not np.array_equal(noises["video_noise"], reference["video_noise"]))
+        spec = ZethusCoreClient._generate_spec(ZethusCoreClient.__new__(ZethusCoreClient), {**job, **staged})
+        check("the handoff spec carries the two pictures as pixels and no conditioning ref",
+              spec.get("first_picture_rgb", {}).get("path") == staged["first_picture_rgb_path"]
+              and spec.get("last_picture_rgb", {}).get("path") == staged["last_picture_rgb_path"]
+              and "first_frame_latent" not in spec and "end_frame_latent" not in spec,
+              json.dumps({key: spec.get(key) for key in ("first_picture_rgb", "last_picture_rgb", "first_frame_latent", "end_frame_latent")})[:200])
+    finally:
+        qwen_tokens.prompt_token_ids, qwen_tokens.prompt_token_ids_with_pictures = saved_ids
+        if tape_word is not None:
+            os.environ["ZETHUS_H3_CORE_TAPE"] = tape_word
+        shutil.rmtree(staging.stage_dir(ROOT, "h3_cond_1"), ignore_errors=True)
 
 
 def section_refusals() -> None:
+    import inspect
+
     from app.engine import h3_hybrid
 
-    def fake_encode(job, note=None, items=()):
-        return {"context": np.ones((1, 6, 8), dtype="<u2"),
-                "token_tags": np.ones((1, 6), dtype="<i8"),
-                "prompt": "p", "family": "h3_fl2va"}
-
-    def fake_flush(note=None):
-        return {"pipelines_released": 0, "gc_collected": True, "cache_emptied": False}
-
-    def fake_draw(seed, geometry, condition_shapes=None):
-        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"],
-                                         geometry["latent_w"]), dtype="<f4"),
-                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
-                "condition_noises": [np.zeros(shape, dtype="<f4")
-                                     for shape in (condition_shapes or ())]}
-
+    parameters = inspect.signature(h3_hybrid.h3_prestage).parameters
+    check("the pre-stage takes no conditioning hook: a latent can no longer reach it from this side",
+          not ({"conditions", "encode"} & set(parameters)), str(sorted(parameters)))
     job = {"job_id": "h3_cond_2", "model_id": "MiniMax-H3-FL2VA_int8_convrot",
-           "prompt": "p", "resolution": "832x480", "frames": FRAMES, "steps": 8, "seed": 1}
-    wrong_grid = [{"anchor": "first", "latent": np.full((1, 24, 1, 30, 40), 0.5, dtype="<f4"),
-                   "shape": (1, 24, 1, 30, 40), "timestep": 0.999,
-                   "presentation": np.zeros((1, 30, 40, 3), dtype="<f4")}]
+           "prompt": "p", "resolution": "840x480", "frames": FRAMES, "steps": 8, "seed": 1,
+           "image_b64": _picture()}
     try:
-        h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode, draw=fake_draw,
-                              flush=fake_flush, conditions=wrong_grid, staging_root=ROOT)
-        check("a conditioning latent off the target grid is refused", False, "no error")
+        h3_hybrid.h3_prestage(job, emit=lambda e: None, draw=_draw_into([]), flush=_flush_into([]),
+                              staging_root=ROOT, encoder_file="enc.safetensors", core_capabilities=_core_with_every_h3_stage())
+        check("a picture job at a size the core's picture stage does not take is refused by name", False, "no error")
     except RuntimeError as exc:
-        check("a conditioning latent off the target grid is refused", True, str(exc)[:90])
-    short_draw = {"video_noise": np.zeros((1, 24, 7, 30, 52), dtype="<f4"),
-                  "audio_noise": np.zeros((1, 32, 2, 42), dtype="<f4"),
-                  "condition_noises": []}      # two conditions requested, none drawn
-    try:
-        h3_hybrid.h3_prestage(job, emit=lambda e: None, encode=fake_encode,
-                              draw=lambda s, g, c=None: dict(short_draw), flush=fake_flush,
-                              conditions=[{"anchor": "first", "latent": np.full(COND_SHAPE, 0.5,
-                                                                                dtype="<f4"),
-                                           "shape": COND_SHAPE, "timestep": 0.999,
-                                           "presentation": np.zeros((1, 30, 52, 3),
-                                                                    dtype="<f4")}],
-                              staging_root=ROOT)
-        check("a draw missing the condition noises still stages (the core re-blends)",
-              True, "noise pair simply carries no cond_noise")
-    except RuntimeError as exc:
-        check("a draw missing the condition noises still stages (the core re-blends)",
-              False, str(exc)[:90])
-    shutil.rmtree(staging.stage_dir(ROOT, "h3_cond_2"), ignore_errors=True)
+        check("a picture job at a size the core's picture stage does not take is refused by name",
+              "multiple of 16" in str(exc) and "840x480" in str(exc), str(exc)[:120])
+    check("...and nothing was staged for it", not staging.stage_dir(ROOT, "h3_cond_2").exists())
 
 
 def main() -> int:

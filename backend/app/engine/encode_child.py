@@ -503,66 +503,6 @@ def _mb(value) -> str:
     return "n/a" if value is None else f"{float(value):.1f} MB"
 
 
-def _run_h3_conditioning_child(request: dict, note) -> dict:
-    from . import h3_hybrid
-    conditions = h3_hybrid.encode_conditioning_latents(
-        request.get("job") or {},
-        height=int(request["height"]),
-        width=int(request["width"]),
-        note=note,
-        family=request.get("family") or h3_hybrid.H3_FAMILY,
-    )
-    staged: dict = {"items": []}
-    for idx, entry in enumerate(conditions):
-        latent_key = f"cond_{idx}_latent"
-        pres_key = f"cond_{idx}_presentation"
-        staged[latent_key] = entry["latent"]
-        staged[pres_key] = entry["presentation"]
-        staged["items"].append({
-            "anchor": entry["anchor"],
-            "shape": list(entry["shape"]),
-            "timestep": entry["timestep"],
-            "latent_key": latent_key,
-            "presentation_key": pres_key,
-        })
-    return staged
-
-
-def _run_h3_prompt_child(request: dict, note) -> dict:
-    import numpy as np
-    import torch
-    from . import h3_hybrid
-
-    items = []
-    for item in request.get("items") or ():
-        frames_path = item.get("frames_path")
-        if frames_path:
-            frames = np.load(frames_path, allow_pickle=False)
-            items.append({"type": item.get("type", "image"), "frames": frames})
-        else:
-            items.append(item)
-    out = h3_hybrid.encode_prompt_standalone(request.get("prompt") or "", items=items, note=note,
-                                             family=request.get("family") or h3_hybrid.H3_FAMILY)
-    context = out["context"]
-    tags = out["token_tags"]
-    if hasattr(context, "detach"):
-        context = context.detach().to("cpu")
-        context_arr = context.view(torch.uint16).numpy() if context.dtype == torch.bfloat16 else context.float().numpy()
-    else:
-        context_arr = np.asarray(context)
-    if hasattr(tags, "detach"):
-        tags_arr = tags.detach().to("cpu").long().numpy()
-    else:
-        tags_arr = np.asarray(tags)
-    return {
-        "context": context_arr,
-        "token_tags": tags_arr,
-        "prompt": out.get("prompt"),
-        "family": out.get("family"),
-        "encoder_load_ms": out.get("encoder_load_ms"),
-        "timings": {"encoder_load_ms": out.get("encoder_load_ms")},
-    }
-
 def apply_request_profile(request: dict) -> int | None:
     """Give the child the memory profile the user chose in Settings, if they chose one.
 
@@ -590,32 +530,23 @@ def child_main(argv: list[str]) -> int:
     apply_request_profile(request)
     from . import engine_bridge
 
-    kind = request.get("kind") or "text"
+    kind = request.get("kind")
     if kind == "first_frame":
         sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE, what=FIRST_FRAME_WHAT, source=FIRST_FRAME_SOURCE)
     elif kind == "last_frame":
         sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE, what=LAST_FRAME_WHAT, source=LAST_FRAME_SOURCE)
-    elif kind in ("text", "h3_conditioning", "h3_prompt"):
-        sampler = _SpillSampler(breach_path=result_path.parent / BREACH_FILE)
     else:
-        print(f"the child has no encode of kind {kind!r} (text, first_frame, last_frame, h3_conditioning, h3_prompt)", file=sys.stderr)
+        # the text encodes (the Gemma 4 one and the two H3 ones) went with the worker's encoders: the core runs every text stage itself
+        print(f"the child has no encode of kind {kind!r} (first_frame, last_frame)", file=sys.stderr)
         return 2
     sampler.start()
     started = time.perf_counter()
     note = lambda message: print(message, flush=True)
-    kind = request.get("kind") or "text_encode"
     try:
-        if kind == "h3_conditioning":
-            staged = _run_h3_conditioning_child(request, note)
-        elif kind == "h3_prompt":
-            staged = _run_h3_prompt_child(request, note)
-        elif kind == "first_frame":
+        if kind == "first_frame":
             staged = engine_bridge._encode_first_frame_only(request, lambda message: print(message, flush=True))
-        elif kind == "last_frame":
-            staged = engine_bridge._encode_last_frame_only(request, lambda message: print(message, flush=True))
         else:
-            staged = engine_bridge._encode_text_only(
-                request["family"], request.get("prompt") or "", request.get("negative") or "", note)
+            staged = engine_bridge._encode_last_frame_only(request, lambda message: print(message, flush=True))
     finally:
         sampler.stop()
         if sampler.samples == 0:

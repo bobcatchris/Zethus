@@ -1,15 +1,19 @@
 """Verification probe for M1-060: Camera Move on Native H3 Families.
 
 Acceptance Criteria:
-  1. Routing Parity: H3 families accept camera motion without worker fallback.
-  2. Text Encoding Bridge: camera_motion_prompt decorates prompt prior to text encoding.
-  3. Spec Compliance: spec.camera_motion is static when text hidden states are staged.
+  1. Routing Parity: H3 families accept camera motion without worker fallback (the route is not legacy).
+  2. The pre-stage: the move's words are folded into the prompt it tokenises (engine_bridge.fold_camera_move, the
+     one place that does it; the worker's encoder that folded them itself is gone, handoff 2026-12-20), and the
+     staged job clears the move and keeps its record - every core validator refuses a move but static.
+  3. Spec Compliance: spec.camera_motion is static when text hidden states are staged, and absent for a job the
+     pre-stage folded (the ids carry the words; the core is told of no move).
   4. Negative mutants: catches failure if route refuses, prompt undecorated, or spec invalid.
 
 Usage:
   python tools/ops/probe_h3_camera_motion.py
 """
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -56,7 +60,7 @@ def main():
         for move in ("static", "pan_left", "zoom_in", "orbit_right"):
             inputs = routing.job_inputs({"model_id": fam, "camera_motion": move})
             decision = routing.route_for(fam, fam, hardware=HW, core_capabilities=caps, inputs=inputs)
-            check(decision.mode == "hybrid", f"{fam} with '{move}': mode is {decision.mode} (not legacy)")
+            check(decision.mode != "legacy", f"{fam} with '{move}': mode is {decision.mode} (not legacy)")
             check("not defined by this route" not in decision.reason, f"{fam} with '{move}': no camera move refusal")
 
     # For any route entry declaring h3_staged or h3_direct:
@@ -66,36 +70,46 @@ def main():
             refused = routing._refused_input(entry, {"camera_motion": move})
             check(refused is None, f"{kind} accepts move '{move}' without refusal")
 
-    print("\n# 3. text encoding bridge & prompt decoration")
-    recorded_prompts = []
+    print("\n# 3. the pre-stage folds the move into the prompt it tokenises")
+    import numpy as np
 
-    class DummyCache:
-        key = "h3_fl2va"
-        handle = {"pipeline": None}
-        def ensure(self, key, note=None):
-            class DummyPipeline:
-                device = "cpu"
-                dtype = None
-                class text_encoder:
-                    @staticmethod
-                    def encode(p, items, device, dtype):
-                        recorded_prompts.append(p)
-                        import torch
-                        return torch.zeros((1, 5, 16)), torch.zeros((1, 5))
-            return {"pipeline": DummyPipeline()}
+    from app.engine import qwen_tokens
 
-    dummy = DummyCache()
-    engine_bridge.PipelineCache._instances.add(dummy)
+    recorded_prompts: list[str] = []
+
+    def fake_draw(seed, geometry, condition_shapes=None):
+        return {"video_noise": np.zeros((1, 24, geometry["latent_t"], geometry["latent_h"], geometry["latent_w"]), dtype="<f4"),
+                "audio_noise": np.zeros((1, 32, 2, geometry["audio_t"]), dtype="<f4"),
+                "condition_noises": [np.zeros(shape, dtype="<f4") for shape in (condition_shapes or ())]}
+
+    saved = qwen_tokens.prompt_token_ids, qwen_tokens.prompt_token_ids_with_pictures
+    qwen_tokens.prompt_token_ids = lambda encoder, text: (recorded_prompts.append(text) or [len(text)])
+    qwen_tokens.prompt_token_ids_with_pictures = lambda encoder, text, pictures: (recorded_prompts.append(text) or [qwen_tokens.IMAGE_PAD] * pictures)
+    tape_word = os.environ.pop("ZETHUS_H3_CORE_TAPE", None)        # this host's core may draw the tape; the draw here is only a stand-in
+    stages = {engine_bridge.CORE_H3_TEXT_CAPABILITY: "e2e_verified", engine_bridge.CORE_H3_PICTURES_CAPABILITY: "e2e_verified",
+              engine_bridge.CORE_H3_DECODE_CAPABILITY: "e2e_verified"}
     try:
-        job = {"job_id": "test_cam", "model_id": "h3_fl2va", "prompt": prompt, "camera_motion": "pan_left"}
-        states = h3_hybrid._encode_prompt_worker(job, note=None)
-        expected_folded = engine_bridge.camera_motion_prompt(prompt, "pan_left")
-        check(states["prompt"] == expected_folded,
-              f"_encode_prompt_worker prompt is '{states['prompt']}' (expected '{expected_folded}')")
-        check(recorded_prompts == [expected_folded],
-              "text_encoder.encode was called with the folded camera motion prompt")
+        for move in ("pan_left", "static", None):
+            recorded_prompts.clear()
+            job = {"job_id": "test_cam", "model_id": "MiniMax-H3-FL2VA_int8_convrot", "prompt": prompt, "camera_motion": move,
+                   "resolution": "832x480", "frames": 22, "steps": 8, "seed": 1}
+            expected_folded = engine_bridge.camera_motion_prompt(prompt, move)
+            staged = h3_hybrid.h3_prestage(job, emit=lambda e: None, draw=fake_draw, flush=lambda note=None: {"policy": "injected"},
+                                           staging_root=ROOT, encoder_file="enc.safetensors", core_capabilities=stages)
+            check(recorded_prompts == [expected_folded],
+                  f"move {move!r}: the pre-stage tokenises the prompt as the engine encodes it ('{recorded_prompts[0] if recorded_prompts else ''}')")
+            spec = native_client.ZethusCoreClient._generate_spec(None, {**job, **staged})
+            if move == "pan_left":
+                check(staged.get("camera_motion") == "" and (staged.get("_camera_record") or {}).get("move") == "pan_left"
+                      and staged["_camera_record"]["prompt_encoded"] == expected_folded and staged["_camera_record"]["prompt_typed"] == prompt,
+                      "the staged job clears the move and keeps its record (the receipt's camera_move)")
+            check(spec.get("camera_motion") in (None, "static"),
+                  f"move {move!r}: the spec built from the staged job carries no move for the core to refuse ({spec.get('camera_motion')!r})")
     finally:
-        engine_bridge.PipelineCache._instances.discard(dummy)
+        qwen_tokens.prompt_token_ids, qwen_tokens.prompt_token_ids_with_pictures = saved
+        if tape_word is not None:
+            os.environ["ZETHUS_H3_CORE_TAPE"] = tape_word
+        shutil.rmtree(ROOT / "Temp" / "ipc_staging" / "test_cam", ignore_errors=True)
 
     print("\n# 4. native client spec compliance")
     # Case A: staged hybrid text -> core spec must carry camera_motion="static"

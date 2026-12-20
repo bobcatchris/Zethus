@@ -2,25 +2,27 @@
 
 Two modes, the same code path:
 
-  default   CPU only (no GPU, no lease): a core on the host backend. The Qwen3-VL prompt encode and the VRAM flush are
-            named stand-ins (random bf16 states of a plausible shape, nothing resident); a host core cannot finish a 50 block
+  default   CPU only (no GPU, no lease): a core on the host backend. Nothing of the job runs here to stand in for: the pre-stage
+            stages a job's inputs only (the prompt's token ids, the pictures as pixels, the CPU noise tape) and the core runs
+            every model stage, so the one stand-in is the VRAM flush (nothing is released); a host core cannot finish a 50 block
             job, so the admitted job is watched for a few seconds and cancelled. This is the door check: does the core admit
             the job the gateway really builds, and does its reader take the files the product's own staging writer makes?
-  --real    on the card, under the lease the caller holds (h3_session.ps1): the HIP core, the product's own text pre-stage
-            (the standalone Qwen3-VL encode), the core's run, and, with --poststage, the VAE decode and mux. Nothing is a
-            stand-in. ZETHUS_KEEP_H3_STAGING keeps the two latents so they can be compared with the legacy anchor afterwards.
+  --real    on the card, under the lease the caller holds (h3_session.ps1): the HIP core runs every stage - the text encode, the
+            pictures and the decode (decode_outputs, IPC 1.5) - and dispatch_generate muxes the two files it writes. ZETHUS_KEEP_H3_STAGING
+            keeps the two latents so they can be compared with the legacy anchor afterwards.
 
 What it runs, all of it the repo's own code: the job as backend/app/main.py makes it (GenerateRequest's defaults and the key
 mapping of the generate handler); engine_bridge.dispatch_generate (the route decision against the live core's capabilities,
 h3_hybrid.h3_prestage with the real staging writer and the real CPU noise tape drawn with the job's seed, the repo's own
-ZethusCoreClient._generate_spec, the core's door); and h3_hybrid.h3_poststage. The core takes the claims the repository commits
+ZethusCoreClient._generate_spec, the core's door, and h3_hybrid.h3_poststage_core's mux when the job asked the core to decode).
+The core takes the claims the repository commits
 (native/qualification), so a job's qualification stamp is what the tree carries for the family (h3_fl2va: e2e_verified; h3_fasth3_omni:
 build_verified until its latent envelope is ratified and a claim is committed). A rehearsal copy of the route table, under Temp and never
 committed, asks for that same state, so the route is granted without promoting anything; --rehearsal-claim is the older way (a claim of
 e2e_verified under Temp), kept for a run that needs the stamp.
 
-It also states, from the pre-stage's own return value, whether dispatch_generate will run the VAE post-stage, because that is
-decided by staged["hybrid_components"] and not by the route table.
+It also states, from the pre-stage's own return value, whether the job asked the core to decode the clip (staged["decode_outputs"]),
+which is what decides whether dispatch_generate muxes; nothing on this side decodes.
 
 --family picks the model: h3_fl2va (the default: the Z-143 anchor, 22 frames) or h3_fasth3_omni (Z-148: the frozen h3-fasth3-omni-short
 workload, 175 frames, compared with the legacy VSA anchor). The rehearsal claim and route copy name the family; the job is the one the
@@ -63,10 +65,10 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--family", default="h3_fl2va", choices=sorted(FAMILIES), help="the H3 family whose model id the job names")
 ap.add_argument("--anchor", default="", metavar="PT",
                 help="the legacy latents the run is compared with (a torch dump {video, audio}); default: the family's own anchor")
-ap.add_argument("--real", action="store_true", help="the card: the HIP core, the real text encode (the caller holds the GPU lease)")
+ap.add_argument("--real", action="store_true", help="the card: the HIP core runs every stage, the pre-stage tokenises with the real tokenizer (the caller holds the GPU lease)")
 ap.add_argument("--poststage", action="store_true",
-                help="after the job, run h3_hybrid.h3_poststage on its result, unless dispatch_generate already did (it does when the "
-                     "pre-stage names a VAE component; the output says which)")
+                help="accepted for older command lines (h3_session.ps1 -Poststage) and changes nothing: the decode is the core's own (IPC 1.5) and "
+                     "dispatch_generate always muxes the two files it writes; the output says whether it did")
 ap.add_argument("--core", default="", help="the core executable (default: the host build, or the HIP build with --real)")
 ap.add_argument("--keyframes", default="none", choices=("none", "first", "last", "both"))
 ap.add_argument("--watch", type=float, default=12.0, help="CPU mode: seconds to let the admitted job run before the cancel")
@@ -78,7 +80,6 @@ ap.add_argument("--frames", type=int, default=0, help="pixel frames; 0 = the fam
 ap.add_argument("--resolution", default="832x480")
 ap.add_argument("--steps", type=int, default=8)
 ap.add_argument("--seed", type=int, default=1234)
-ap.add_argument("--text-tokens", type=int, default=256, help="CPU mode: the stand-in encoder's token count")
 ap.add_argument("--cancel-after-steps", type=int, default=0,
                 help="--real: cancel when this many denoise steps have finished (0 = run to the end); the latency is measured from "
                      "the moment the cancel is requested to the terminal event")
@@ -98,8 +99,8 @@ ap.add_argument("--rehearsal-claim", action="store_true",
                      "e2e_verified whatever native/qualification holds. By default the core takes the repository's own claims and the "
                      "rehearsal route table asks for the state they give the family")
 ap.add_argument("--reuse-text", default="", metavar="DIR",
-                help="stage the text states an earlier run left in DIR (text_hidden_states.safetensors and text_token_tags.safetensors) instead "
-                     "of encoding the prompt again: the four-minute Qwen step is not what a sampler comparison measures")
+                help="refused by name: the worker's text states are gone (the core encodes the prompt from the ids the pre-stage tokenises), "
+                     "so there is nothing in DIR to stage")
 ap.add_argument("--activation", default="", choices=("", "bf16", "f32"),
                 help="the core's precision switch (ZETHUS_H3_ACTIVATION, a diagnostic): f32 is the exact-arithmetic reference and needs --attention sdpa")
 ap.add_argument("--save-latents-as", default="", metavar="NAME",
@@ -107,6 +108,9 @@ ap.add_argument("--save-latents-as", default="", metavar="NAME",
 ap.add_argument("--also-compare", action="append", default=[], metavar="NAME",
                 help="also compare the output latents with Temp/golden/NAME_{video,audio}_latent.safetensors (saved by --save-latents-as)")
 args = ap.parse_args()
+if args.reuse_text:
+    raise SystemExit(f"--reuse-text {args.reuse_text}: the worker's text states are gone - the core encodes the prompt from the ids the pre-stage "
+                     "tokenises, and nothing on this side writes text_hidden_states.safetensors to reuse")
 
 FAMILY = args.family
 MODEL, _family_frames, _family_anchor, STEP_NOTE = FAMILIES[FAMILY]
@@ -251,36 +255,14 @@ try:
                              subprocess.Popen([sys.executable, str(sampler), str(pid), str(sample_dir / f"{who}_samples.jsonl"), "2400"],
                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)))
 
-    from app.engine import engine_bridge, h3_hybrid  # noqa: E402
+    from app.engine import engine_bridge  # noqa: E402
     from app.engine.ipc import routing  # noqa: E402
     from app.main import GenerateRequest  # noqa: E402
 
     routing.reset_core_caps_cache()
 
-    poststage_calls: list[str] = []
     if not args.real:
-        # ---- the stand-ins of the CPU mode ---------------------------------------------------------------------------
-        import torch  # noqa: E402
-
-        def fake_encode(job, note, items):
-            generator = torch.Generator().manual_seed(7)
-            context = torch.randn((1, args.text_tokens, 5120), generator=generator).to(torch.bfloat16)
-            tags = torch.ones((1, args.text_tokens), dtype=torch.long)
-            return {"context": context, "token_tags": tags, "prompt": job.get("prompt"), "family": FAMILY}
-
-        def fake_conditions(job, *, height, width, note=None):
-            import numpy as np
-            out = []
-            wanted = {"none": (), "first": ("first",), "last": ("end",), "both": ("first", "end")}[args.keyframes]
-            rng = np.random.default_rng(11)
-            for anchor in wanted:
-                latent = rng.standard_normal((1, 24, 1, (height + 15) // 16, (width + 15) // 16)).astype("<f4")
-                out.append({"anchor": anchor, "latent": latent, "shape": tuple(latent.shape), "timestep": 0.999,
-                            "presentation": np.zeros((1,), dtype="<f4")})
-            return out
-
-        h3_hybrid._encode_prompt_worker = fake_encode
-        h3_hybrid.encode_conditioning_latents = fake_conditions
+        # ---- the stand-in of the CPU mode: the VRAM flush only (nothing of the job runs here: the pre-stage stages inputs, the core runs every stage) ----
         real_flush = engine_bridge._flush_worker_vram
 
         def stand_in_flush(*args, **kwargs):
@@ -292,28 +274,6 @@ try:
                     "gc_collected": False, "cache_emptied": False, "stand_in": True}
 
         engine_bridge._flush_worker_vram = stand_in_flush
-        real_poststage = h3_hybrid.h3_poststage
-
-        def recording_poststage(job, result, **kwargs):
-            poststage_calls.append(job.get("job_id"))
-            return {**result, "video_url": "/outputs/videos/not_made.mp4", "stand_in": True}
-
-        h3_hybrid.h3_poststage = recording_poststage
-
-    if args.reuse_text:
-        reused = Path(args.reuse_text)
-
-        def reused_encode(job, note, items):
-            # what the earlier run's Qwen3-VL left, as the encode contract has it (a context tensor and the per-token tags)
-            from safetensors import safe_open
-            with safe_open(str(reused / "text_hidden_states.safetensors"), framework="pt") as handle:
-                context = handle.get_tensor("hidden_states")
-            with safe_open(str(reused / "text_token_tags.safetensors"), framework="pt") as handle:
-                tags = handle.get_tensor("token_tags")
-            print(f"--- text states reused from {reused}: context {tuple(context.shape)} {context.dtype}, tags {tuple(tags.shape)}")
-            return {"context": context, "token_tags": tags, "prompt": job.get("prompt"), "family": FAMILY}
-
-        h3_hybrid._encode_prompt_worker = reused_encode
 
     prestage_seen: dict = {}
     real_prestage = engine_bridge.hybrid_prestage
@@ -415,14 +375,16 @@ try:
     print("--- what the gateway saw (events, in order):")
     print("\n".join(trace[:90]))
 
-    print("--- the pre-stage's return value:")
-    for key in ("text_hidden_states_path", "text_token_tags_path", "initial_video_noise_path", "initial_audio_noise_path",
-                "first_frame_latent_path", "end_frame_latent_path", "attention_mode", "hybrid_components", "geometry"):
+    print("--- the pre-stage's return value (inputs only: the ids, the pictures, the tape):")
+    ids = prestage_seen.get("text_token_ids")
+    for key in ("first_picture_rgb_path", "last_picture_rgb_path", "image_ref_latent_paths", "initial_video_noise_path", "initial_audio_noise_path",
+                "attention_mode", "hybrid_components", "decode_outputs", "geometry"):
         print(f"  {key}: {prestage_seen.get(key)}")
-    components = prestage_seen.get("hybrid_components", ["text_encoder"])
-    will_run_poststage = any(component in ("video_vae", "audio_vae") for component in components)
-    print(f"--- dispatch_generate runs the VAE post-stage for this return value: {will_run_poststage} "
-          f"(it reads staged['hybrid_components'] = {components}; the route table's own list is not consulted)")
+    print(f"  text_token_ids: {None if ids is None else len(ids)} ids, the first five {list(ids[:5]) if ids else None}")
+    components = prestage_seen.get("hybrid_components", [])
+    core_decodes = bool(prestage_seen.get("decode_outputs"))
+    print(f"--- the job asked the core to decode the clip: {core_decodes} (staged['decode_outputs']; dispatch_generate then muxes the two files the "
+          f"core writes, and nothing on this side decodes); components kept here: staged['hybrid_components'] = {components}")
     staged_name = (prestage_seen.get("staging") or {}).get("dir")       # no name, no staging: Path("") is the working directory, and its files are not staged files
     if staged_name and Path(staged_name).is_dir():
         print("  staged files:", sorted(p.name for p in Path(staged_name).iterdir()))
@@ -464,24 +426,16 @@ try:
         steps_s = timing.get("step_times_s") or []
         if steps_s:
             print(f"STEP TIMES: {steps_s}  (last {steps_s[-1]:.3f} s; {STEP_NOTE})")
-        # --real installs no recorder, so whether the dispatch ran the post-stage is read from what it leaves: the pre-stage named a
-        # VAE component (will_run_poststage) and the result carries the decoded file. Running it again would find the latents popped.
-        ran_in_dispatch = bool(poststage_calls) or (will_run_poststage and bool(result.get("output_file") or result.get("video_url")))
+        # the decode is the core's own (decode_outputs) and dispatch_generate muxes the two files it writes (h3_poststage_core); whether it did is
+        # read from what it leaves: the result carries the decoded file. Nothing here can run it instead: the worker's VAE post-stage is gone.
+        ran_in_dispatch = core_decodes and bool(result.get("output_file") or result.get("video_url"))
         if ran_in_dispatch:
-            print("POSTSTAGE (ran inside dispatch_generate):",
+            print("POSTSTAGE (the core decoded; dispatch_generate muxed):",
                   json.dumps({k: result.get(k) for k in post_keys if result.get(k) is not None}, default=str))
             verdict["poststage"] = {k: result.get(k) for k in post_keys}
         elif args.poststage:
-            # dispatch_generate did not run it (see above); the script does, with the same function and arguments the dispatch would
-            merged = {**job, **prestage_seen}
-            try:
-                post = h3_hybrid.h3_poststage(merged, dict(result), emit=emit)
-                print("POSTSTAGE:", json.dumps({k: post.get(k) for k in ("video_url", "output_file", "file_size_bytes", "frames",
-                                                                          "duration_s", "vae_decode_ms", "audio_vae_ms", "mux_ms",
-                                                                          "staging_retained", "staging_cleaned")}, default=str))
-                verdict["poststage"] = post
-            except Exception as exc:  # noqa: BLE001
-                print(f"POSTSTAGE FAILED: {type(exc).__name__}: {exc}")
+            print(f"POSTSTAGE: not run - the job {'asked' if core_decodes else 'did not ask'} the core to decode and dispatch_generate returned "
+                  f"{'no decoded file' if core_decodes else 'latents alone'}; nothing on this side decodes (the worker's VAE post-stage is gone)")
         if args.cancel_after_steps == 0:
             # Z-306: 697f1426 removed the assignment this block reads. It binds here again, from the name read at 425, so
             # that "no staging name" stays "no staging" (None) and never becomes Path(""), the working directory
@@ -544,7 +498,7 @@ try:
             "request": {"family": FAMILY, "model": MODEL, "frames": args.frames, "resolution": args.resolution, "steps": args.steps, "seed": args.seed,
                         "attention": args.attention or "auto", "keyframes": args.keyframes,
                         "cancel_after_steps": args.cancel_after_steps, "activation": args.activation or "bf16",
-                        "poststage_requested": args.poststage, "reused_text": args.reuse_text or None},
+                        "decode_by_core": core_decodes, "poststage_flag": args.poststage},
             "core": {"version": core_version, **{k: ready_event.get(k) for k in ("engine_kind", "protocol", "version", "commit", "backend",
                                                                                    "gemm_implementation")}},
             # where the job's qualification stamp (result.qualification) comes from: the claims the tree commits, or a claim written
