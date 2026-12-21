@@ -4793,3 +4793,31 @@ ZT_TEST(ipc_engine, dit2d_result_names_its_engine_and_family) {
   ZT_CHECK(text.find(R"("engine":"zethus-core")") != std::string::npos);
   ZT_CHECK(text.find(R"("family":"krea2_turbo")") != std::string::npos);
 }
+
+// The still route's rule for a start picture and references, kept apart from any change to the work it causes
+// (core::dit2d::start_and_conditioning, the rule the dit2d job follows): an explicit start picture is the start; without one the
+// first reference stands in for it, so the job is an img2img from that reference by the denoising strength; and every reference
+// conditions, the first included. So a job with references and no start picture has its first reference on both sides, and a job
+// with both starts from its start picture and is conditioned by every reference.
+ZT_TEST(ipc_engine, dit2d_starts_from_the_explicit_start_or_the_first_reference_and_conditions_on_every_reference) {
+  using core::dit2d::start_and_conditioning;
+  const core::dit2d::StartAndConditioning neither = start_and_conditioning(false, 0);
+  ZT_CHECK(!neither.starts);
+  ZT_CHECK(!neither.start_is_a_reference);
+  ZT_CHECK_EQ(neither.conditioning, std::size_t{0});
+
+  const core::dit2d::StartAndConditioning explicit_only = start_and_conditioning(true, 0);
+  ZT_CHECK(explicit_only.starts);
+  ZT_CHECK(!explicit_only.start_is_a_reference);
+  ZT_CHECK_EQ(explicit_only.conditioning, std::size_t{0});
+
+  const core::dit2d::StartAndConditioning reference_only = start_and_conditioning(false, 2);
+  ZT_CHECK(reference_only.starts);
+  ZT_CHECK(reference_only.start_is_a_reference);  // an img2img from the first reference, by the denoising strength
+  ZT_CHECK_EQ(reference_only.conditioning, std::size_t{2});  // and the first reference conditions as well
+
+  const core::dit2d::StartAndConditioning both = start_and_conditioning(true, 2);
+  ZT_CHECK(both.starts);
+  ZT_CHECK(!both.start_is_a_reference);  // the start picture, not the first reference
+  ZT_CHECK_EQ(both.conditioning, std::size_t{2});
+}

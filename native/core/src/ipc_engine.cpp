@@ -4791,7 +4791,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   {
     std::optional<PayloadRef> start_ref;
     if (spec.image_start) start_ref = spec.image_start;
-    else if (!spec.image_refs.empty()) start_ref = spec.image_refs.front();
+    else if (core::dit2d::start_and_conditioning(false, spec.image_refs.size()).start_is_a_reference) start_ref = spec.image_refs.front();
     if (start_ref && spec.first_frame_pixels) start_ref = spec.first_frame_pixels;
     if (start_ref && !load_picture_planes(*start_ref, pjob.start_rgb, true)) return;
   }

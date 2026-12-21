@@ -935,3 +935,60 @@ ZT_TEST(dit2d_pipeline, a_cached_job_whose_decoder_does_not_fit_beside_the_model
     ZT_REQUIRE(next_png == first_png);
   }
 }
+
+// A start picture with a partial denoise is another job: the ladder starts part way down from the start picture's latent, and the
+// picture that comes out is another picture. That is what a Krea job with references and no start picture is - the first reference
+// stands in for the start picture (core::dit2d::start_and_conditioning) - and why the first reference's second decode, as a
+// conditioning picture, is not folded away inside a speed change.
+ZT_TEST(dit2d_pipeline, a_start_picture_with_a_partial_denoise_makes_another_picture) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  const auto render = [&](const char* name, bool with_start, double denoise) {
+    const std::filesystem::path out_file = zt::scratch_dir() / name;
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    core::dit2d::PipelineJob job;
+    job.family = "krea_noct";
+    job.width = 32;
+    job.height = 32;
+    job.steps = 2;
+    job.seed = 42;
+    job.text_tokens = 3;
+    job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.01F);
+    job.block_count = 1;
+    job.denoise = static_cast<float>(denoise);
+    if (with_start) {  // a ramp: every plane a different gradient
+      job.start_rgb.assign(static_cast<std::size_t>(3) * 32 * 32, 0.0F);
+      for (std::uint32_t c = 0; c < 3; ++c) {
+        for (std::uint32_t y = 0; y < 32; ++y) {
+          for (std::uint32_t x = 0; x < 32; ++x) {
+            job.start_rgb[static_cast<std::size_t>(c) * 32 * 32 + y * 32 + x] = static_cast<float>(c == 0 ? x : c == 1 ? y : 31 - x) / 31.0F;
+          }
+        }
+      }
+    }
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+    ZT_REQUIRE_OK(res);
+    std::ifstream in(out_file, std::ios::binary);
+    ZT_REQUIRE(in.good());
+    return std::vector<char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::vector<char> plain = render("dit2d_start_none.png", false, 1.0);
+  const std::vector<char> full = render("dit2d_start_full.png", true, 1.0);
+  const std::vector<char> partial = render("dit2d_start_partial.png", true, 0.5);
+  ZT_REQUIRE(!plain.empty());
+  ZT_CHECK(full == plain);  // a full denoise from a start picture is the plain job: the noise is all there is at the top of the ladder
+  if (partial == plain || partial == full) {
+    zt::record_failure(__FILE__, __LINE__, "a start picture with a half denoise gave the plain job's picture");
+  }
+}

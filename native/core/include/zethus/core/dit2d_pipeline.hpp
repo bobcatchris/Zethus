@@ -37,6 +37,22 @@ struct PipelineFiles {
   std::filesystem::path checkpoint_root;  // where the family's transformer and the adapters live
 };
 
+// Which picture a still job starts from and which condition it: the still route's rule, the one the IPC engine's job follows. The
+// start is the explicit start picture when there is one; without one the first reference stands in for it, and the job is then an
+// img2img from that reference by the denoising strength. Every reference conditions, the first included - so a job with references
+// and no start picture has its first reference on both sides of the rule, decoded at the job's sides as the start and again at its
+// own as a conditioning picture. (That second decode is not folded away here: a partial denoise starts from what the first one
+// made, and the two are kept apart on purpose.)
+struct StartAndConditioning {
+  bool starts{false};                // the job starts from a picture
+  bool start_is_a_reference{false};  // the first reference stands in for an absent start picture
+  std::size_t conditioning{0};       // how many conditioning pictures: every reference
+};
+
+constexpr StartAndConditioning start_and_conditioning(bool has_start_picture, std::size_t references) noexcept {
+  return {has_start_picture || references != 0, !has_start_picture && references != 0, references};
+}
+
 struct PipelineJob {
   std::string family;
   std::uint32_t width = 0;
