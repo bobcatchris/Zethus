@@ -1318,6 +1318,12 @@ def check_cheap_cpu_probes():
         # given) and on the Windows AMD row, the dispatch over a mock core (pixels, never a staged latent; a picture job on a core
         # without the stage ends by name), tripwires on the worker's picture encoder, and source pins. CPU only, no checkpoint.
         "probe_ltx_picture_stage.py --no-receipt",
+        # handoff 2026-12-20, Section 2: the Python memory manager (mmgp) is off every job path. No module under backend/app imports it
+        # in any form; under an import blocker that refuses mmgp, engine, shared and models and logs every attempt, the gateway package,
+        # the worker, the bridge and the ipc package import, a job runs through the real dispatch to the mock core, and the real
+        # worker runs its standalone jobs and its teardown - each with an empty attempt log. The blocker and the source check are
+        # proven against a planted module. CPU only, no card.
+        "probe_mmgp_free.py",
     )
     failed = False
     for probe in probes:

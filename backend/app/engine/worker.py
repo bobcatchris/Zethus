@@ -1,12 +1,13 @@
-"""Zethus Core Engine: the isolated PyTorch/ROCm worker process.
+"""Zethus engine worker: the process around the native core.
 
-Runs in its own OS process, holding the GPU exclusively: the FastAPI gateway in
-``app.main`` never imports torch (it stays responsive at 60 fps no matter what
-the silicon does) and talks to this worker through two multiprocessing queues:
+Runs in its own OS process. The FastAPI gateway in ``app.main`` never imports torch
+(it stays responsive at 60 fps no matter what the silicon does) and talks to this worker
+through two multiprocessing queues:
 
-* command queue (in):  ``{"cmd": "generate"|"cancel"|"benchmark"|"shutdown", ...}``
-* event queue (out):   job lifecycle events, PRD 6.2 ``step_progress`` packets,
-                       latent preview frames, VRAM telemetry, benchmark results.
+* command queue (in):  jobs and control (``generate``, ``cancel``, ``settings``, ``unload``,
+                       ``prewarm``, ``ping``, ``benchmark``, ``shutdown``, ...)
+* event queue (out):   job lifecycle events, the ``step_progress`` packets the core emits,
+                       VRAM telemetry, benchmark results.
 
 Hardware rules enforced here (PRD 5.2 / 5.3, AGENTS.md Rule 1):
 
@@ -15,19 +16,17 @@ Hardware rules enforced here (PRD 5.2 / 5.3, AGENTS.md Rule 1):
   alive at any time. A stale lock (owning PID gone) is reclaimed.
 * **Orphan watchdog** — before acquiring, any surviving worker process from a
   previous backend run is terminated by PID.
-* **Sub-250 ms cancellation** — ``cancel`` raises a flag that is polled inside
-  ``rocm_pacing.flush()`` at launch-chunk granularity (7-20 ms); the loop
-  unwinds, scratchpad VRAM is released with ``empty_cache()`` and the worker
-  process stays alive for the next job.
+* **Cancellation** — ``cancel`` raises a flag the dispatch hands to the core (and to the
+  worker's standalone doors); the job ends cancelled, scratchpad VRAM is released with
+  ``empty_cache()`` and the worker process stays alive for the next job.
 * **VRAM guard** — a monitor thread samples dedicated + shared GPU memory; a
-  dedicated allocation above the 20.8 GB cap or any shared-memory spill
+  dedicated allocation above the card's cap or any shared-memory spill
   (strictly 0.0 MB allowed) auto-cancels the job as a failed test.
 
-The real DiT/VAE model factories arrive in a later milestone (per the roadmap).
-Until they land, ``generate`` runs the *synthetic paced pipeline*: real dense
-BF16 GEMM traffic shaped like a DiT forward (so pacing, telemetry, cancel and
-the VRAM guard are exercised on the actual silicon), and ``benchmark`` is the
-Milestone-1 acceptance GEMM: dense BF16 throughput that must reach >= 103
+Every model stage runs in zethus-core: the worker tokenises, stages a job's raw inputs (token ids,
+picture pixels, the noise tape), hands the job over the ipc package and muxes what comes back. It runs no
+diffusion step itself (the Python generator, its loaders and its cache are deleted, handoff 2026-12-20).
+``benchmark`` is the Milestone-1 acceptance GEMM: dense BF16 throughput that must reach >= 103
 TFLOP/s with 0.0 MB shared memory.
 """
 from __future__ import annotations

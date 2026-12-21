@@ -36,7 +36,6 @@ from . import amd_fdinfo, shared_accounting
 # 3 row chunks of ~5,019 rows runs 7.05 s/it end to end, against 7.24 s/it at 5 chunks (12 ms).
 PACE = os.environ.get("ZETHUS_PACE", os.environ.get("WGP_H3_PACE", "1")) != "0"
 PACE_GEMM_RATE = 92e12      # FLOP/s that turns a product's size into the milliseconds its chunks are sized by (what rocBLAS reaches on these shapes)
-PACE_ATTN_RATE = 76e12      # FLOP/s of the HIP flash kernel (app/kernels/hip_flash.py) at the H3 shape
 PACE_MS = {name: float(os.environ.get(f"ZETHUS_PACE_{name.upper()}_MS", os.environ.get(f"WGP_H3_PACE_{name.upper()}_MS", default)))
            for name, default in (("qkv", "7"), ("out", "14"), ("fc1", "20"), ("fc2", "14"), ("attn", "17"))}
 HOLD_MARGIN_BYTES = config.VRAM_HOLD_MARGIN_MB << 20
@@ -94,42 +93,6 @@ def paced_matmul(x, w, kind, out=None):
     return out
 
 
-def attention_heads_per_launch(seq_q, seq_k, heads):
-    """Heads of one flash-attention launch: a multiple of the kernel's 4-head group that takes ~PACE_MS['attn'] ms (all heads when that is
-    not fewer)."""
-    if not PACE or heads % 4:
-        return heads
-    ms_per_head = 4.0 * seq_q * seq_k * 128 / PACE_ATTN_RATE * 1e3   # QK^T and PV: 2 x 2*seq_q*seq_k*128 FLOP per head
-    step = max(4, 4 * round(PACE_MS["attn"] / ms_per_head / 4))
-    return heads if step >= heads else step
-
-
-def flash_attention(q, k, v, fallback):
-    """softmax(q k^T / sqrt(d)) v over (1, tokens, heads, 128) bf16, written over q: the native WMMA kernel in paced head launches,
-    `fallback(q, k, v)` (the caller's reference attention, returning the output tensor) when the kernel declines."""
-    from ..kernels import hip_flash
-    heads = q.shape[2]
-    step = attention_heads_per_launch(q.shape[1], k.shape[1], heads)
-    if step >= heads:
-        if hip_flash.attention(q, k, v, q):
-            _note("flash", "attention runs on the from-scratch HIP/WMMA flash kernel.")
-            flush()
-            return q
-        return fallback(q, k, v)
-    # launches of `step` heads, each written over its own heads of q (the kernel reads a CTA's query rows before storing them; heads are disjoint)
-    for first in range(0, heads, step):
-        last = min(heads, first + step)
-        if not hip_flash.attention(q[:, :, first:last], k[:, :, first:last], v[:, :, first:last], q[:, :, first:last]):
-            if first == 0:
-                return fallback(q, k, v)      # declined before anything was written
-            q[:, :, first:].copy_(fallback(q[:, :, first:], k[:, :, first:], v[:, :, first:]))   # a later launch declined: dense for the rest
-            return q
-        flush()
-    _note("flash", f"attention runs on the from-scratch HIP/WMMA flash kernel, {step} heads per launch.")
-    return q
-
-
-# --------------------------------------------------------------- VRAM residency (hold_blocks)
 def offload_manager(transformer):
     """(MMGP offload object, model id) that streams the blocks of the transformer, (None, None) when it is not offloaded by one."""
     for module in transformer.blocks[0].modules():

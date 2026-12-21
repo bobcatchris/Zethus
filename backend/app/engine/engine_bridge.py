@@ -68,7 +68,7 @@ _ROCM_ENV_DEFAULTS = {
     "MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
     "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
-    "WGP_HIP_FLASH": "1",             # the RDNA3 WMMA flash kernel (app/kernels/hip_flash.py); "0" on a host whose GPUs are not gfx11 (rocm_environment_defaults)
+    "WGP_HIP_FLASH": "1",             # the Python engine's RDNA3 WMMA flash kernel (deleted); "0" on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "WGP_ROWNORM_KERNELS": "1",       # fused q/k RMSNorm + fp32-affine LayerNorm Triton kernels
     "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
     "WGP_WAN_LIGHT_VAE": "1",         # decode-only LightVAE swap for the Wan 2.1 VAE
@@ -127,7 +127,8 @@ def gfx_override_applies(targets: list[int] | None = None) -> bool:
 
 
 def rocm_flash_supported(arch_name: str) -> bool:
-    """Whether the from-scratch WMMA flash-attention kernel (``app/kernels/hip_flash.py``) can run on a GPU of this architecture.
+    """Whether the from-scratch WMMA flash-attention kernel could run on a GPU of this architecture (the kernel was the Python
+    engine's and is deleted; the function stays for the platform-attention label the worker publishes).
 
     It is written with gfx11's matrix instructions (RDNA3 and RDNA3.5, gfx1100 to gfx1151); a gfx12 card (RX 9070 XT, gfx1201) has other ones and
     every other family none of them. ``gcnArchName`` reads like ``gfx1100`` or ``gfx1201:sramecc+:xnack-``. Owner msg-010: a card the kernel does

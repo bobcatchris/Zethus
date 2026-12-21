@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Make native/tests/data/nvfp4_golden.json: NVFP4 layers cut from a real ComfyUI-format file, and what the repository's own Python
-reference (backend/app/quant/nvfp4_qtypes.py, _dequantize_nvfp4_weight_torch, the portable CPU path, layout "tensorcore") decodes them to.
+reference (native/tools/nvfp4_reference.py, dequantize_nvfp4_weight, the portable CPU path, layout "tensorcore") decodes them to.
 
 The C++ decode (native/core/src/nvfp4.cpp) is held to these bytes by native/tests/core/nvfp4_test.cpp. Nothing here needs a card.
 
@@ -23,11 +23,11 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "backend"))
 
 import torch  # noqa: E402
 
-from app.quant import nvfp4_qtypes as reference  # noqa: E402
+sys.path.insert(0, HERE)
+import nvfp4_reference as reference  # noqa: E402
 
 TILE = 512  # bytes of one swizzle tile: 128 rows x 4 groups of 16 values
 
@@ -53,7 +53,7 @@ def decode_reference(weight, scale_flat, rows, cols, alpha):
     """weight [rows, cols/2] uint8, scale_flat the swizzled bytes, alpha float32 -> bf16 bits [rows, cols] (uint16)."""
     w = torch.from_numpy(np.ascontiguousarray(weight))
     sc = torch.from_numpy(np.ascontiguousarray(scale_flat)).view(torch.float8_e4m3fn).reshape(rows, cols // 16)
-    out = reference._dequantize_nvfp4_weight_torch(
+    out = reference.dequantize_nvfp4_weight(
         w, sc, torch.tensor(1.0), torch.tensor(alpha, dtype=torch.float32), torch.bfloat16, torch.device("cpu"), 16, "tensorcore")
     return out.view(torch.int16).numpy().astype(np.uint16)
 
@@ -120,7 +120,7 @@ def main():
     out = {
         "format": "nvfp4_comfy_quant_v1",
         "source": os.path.basename(args.checkpoint),
-        "reference": "backend/app/quant/nvfp4_qtypes.py:_dequantize_nvfp4_weight_torch (layout tensorcore, bf16 out), torch " + torch.__version__,
+        "reference": "native/tools/nvfp4_reference.py:dequantize_nvfp4_weight (layout tensorcore, bf16 out), torch " + torch.__version__,
         "rules": "first value of a byte in the high nibble; sign is bit 3 of the code; block scale in 128 x 4 swizzled tiles; value = lut[code] * e4m3(block scale) * tensor_scale",
         "cases": cases,
     }
