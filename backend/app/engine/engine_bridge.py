@@ -1376,9 +1376,12 @@ def _outpaint_placement(
     outpaint_margins=None,
     expand_outward: bool = False,
 ):
-    """Compute spatial outpainting margins, expanded canvas size, and inner box."""
+    """Compute spatial outpainting margins, expanded canvas size, and inner box.
+
+    Torch-free: the helper chain is ``outpaint_math`` (the reference's ``shared.utils.utils`` functions, verbatim; that module
+    imports torchvision at its top and the native dispatch is this function's only caller)."""
     import math
-    from shared.utils.utils import get_outpainting_frame_location, resolve_outpainting_dims
+    from .outpaint_math import get_outpainting_frame_location, resolve_outpainting_dims
     if outpaint_enabled is False:
         return None
     if guide_mode not in H3_OUTPAINT_GUIDE_MODES or not guide_frames:

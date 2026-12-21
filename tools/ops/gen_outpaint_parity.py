@@ -12,10 +12,10 @@ resolve_outpainting_dims, _quantize_outpainting_axis, get_outpainting_frame_loca
 _round_half_up_grid, and _outpaint_placement. Python's banker's round() (round-half-to-even) and
 int() truncation-toward-zero are the parity-critical details; the golden pins them.
 
-CPU-only: imports engine_bridge but loads no GPU weights and starts no server.
+CPU-only: imports engine_bridge and loads no torch (the helper chain is app.engine.outpaint_math), no GPU weights, no server.
 The golden is committed; refresh by hand when the case matrix changes.
 
-Run:  backend/.venv/Scripts/python.exe tools/ops/gen_outpaint_parity.py
+Run:  python tools/ops/gen_outpaint_parity.py
 """
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
-sys.path.insert(0, str(ROOT / "backend" / "engine"))
 
 OUT = ROOT / "native" / "tests" / "data" / "outpaint_parity.json"
 
