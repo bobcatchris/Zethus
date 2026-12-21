@@ -81,12 +81,14 @@ const show = (value) => JSON.stringify(value);
 // =============================================================================================================
 const identity = (health) => m.engineIdentity(m.resolveEngineKind(health));
 
-// the live gateway today: it declares the Python worker and reports no core
+// the gateway's wire word for "no core connected" is still python_worker (its default); nothing renders without a core since the
+// Python engine left (2026-12-20), so the pill says what is true of that state: no core.
 const pythonGateway = { engine_kind: "python_worker", worker_pid: 4212, torch: "2.9.0+rocm6.4" };
 let id = identity(pythonGateway);
 check(
-  "a gateway declaring the Python worker reads 'Python Worker', declared",
-  id.kind === "python" && id.label === "Python Worker" && id.declared === true && id.field === "engine_kind",
+  "a gateway up with no core connected reads 'No Core', declared, and its detail says nothing can run",
+  id.kind === "python" && id.label === "No Core" && id.declared === true && id.field === "engine_kind" &&
+    /no native core connected/i.test(id.detail) && !/Python/i.test(id.label + id.detail),
   show(id)
 );
 
@@ -256,7 +258,7 @@ check(
     m.engineIdentity({ kind: "hybrid", declared: true, field: "engine_kind" }).label,
     m.engineIdentity({ kind: "python", declared: true, field: "engine_kind" }).label,
     m.engineIdentity({ kind: "unknown", declared: false, field: null }).label,
-  ]) === JSON.stringify(["Native Core", "Hybrid Core", "Python Worker", "Engine Unknown"])
+  ]) === JSON.stringify(["Native Core", "Hybrid Core", "No Core", "Engine Unknown"])
 );
 check(
   "the identity before the first health answer makes no claim",
@@ -527,6 +529,29 @@ check(
   "the legacy detail says the Python worker rendered it",
   m.provenanceDetail({ executionMode: "legacy" }).includes("Python worker rendered this shot"),
   m.provenanceDetail({ executionMode: "legacy" })
+);
+// A receipt under the hybrid word whose every recorded component is the core's (or not used) is an all-core shot: the video lanes
+// still label them hybrid. Only a receipt that names a component on the compatibility path says the two engines shared it.
+const allCoreHybrid = {
+  executionMode: "hybrid",
+  componentRoutes: { text_encoder: "native", transformer: "native", video_vae: "native", audio_vae: "not_used" },
+  kernelIds: ["hip.gemm", "hip.conv"],
+};
+const allCoreDetail = m.provenanceDetail(allCoreHybrid);
+check(
+  "an all-core shot under the hybrid word is not said to be shared with a Python worker",
+  !/shared this shot|Python worker/i.test(allCoreDetail) && /Every recorded component ran on the native core/.test(allCoreDetail) &&
+    allCoreDetail.includes("3 components native, 0 on the Python compatibility path."),
+  allCoreDetail
+);
+check(
+  "a receipt that names a compatibility component still says the two engines shared it (an older shot)",
+  /shared this shot/.test(m.provenanceDetail({ executionMode: "hybrid", componentRoutes: { text_encoder: "python_compatibility", transformer: "native" } }))
+);
+check(
+  "the pill's hybrid detail names no Python worker",
+  !/Python worker/.test(m.engineIdentity({ kind: "hybrid", declared: true, field: "engine_kind" }).detail),
+  m.engineIdentity({ kind: "hybrid", declared: true, field: "engine_kind" }).detail
 );
 check(
   "the native detail says every component ran on the core",

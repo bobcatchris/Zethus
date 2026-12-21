@@ -13,17 +13,23 @@
 //   1. a declared engine, when the gateway names one - `engine_kind`, `execution_mode`, `engine` or `runtime`
 //      (at the top level or under `worker`), holding "hybrid", "native" / "zethus-core" or "python" / "legacy";
 //   2. a native core the gateway reports **connected** (`native_core.connected`, else `native_routes.core_connected`):
-//      alongside a gateway that declares the Python worker that is the hybrid case - both engines are behind the
-//      same gateway and the route manifest decides per job which one runs - and alongside a gateway that
+//      alongside a gateway that declares the Python worker that is the hybrid case - the gateway's default word
+//      (`python_worker`) beside a core means the core is there under the hybrid word - and alongside a gateway that
 //      declares nothing it is the honest reading of a connection the gateway published;
-//   3. otherwise an inference from the Python worker's own fields (`worker_pid`, `torch`);
+//   3. otherwise an inference from the worker process's own fields (`worker_pid`, `torch`);
 //   4. otherwise "unknown", which is what an unreachable or older gateway deserves rather than a guess.
+//
+// One engine renders since the Python engine left (2026-12-20): the core. The wire words did not change
+// (`python_worker` is still the gateway's default, and `hybrid` still labels rows and video receipts), so the
+// kinds below keep their names; only what the pill says of them changed. `python` is "no core is connected",
+// and the pill reads "No Core": the worker process that reports a pid and a torch build tokenises, stages and
+// reads the card, it renders nothing.
 //
 // Two honesty rules this file keeps. A declared native engine is **not** honoured when the gateway also reports
 // the core disconnected: the pill falls back to what the worker's own fields say, because "Native Core" over a
 // core nobody can reach is exactly the false claim the pill exists to prevent. And a connection is not a claim
-// that *this* job ran natively - the hybrid label says both engines are present, never that a given shot was
-// split, which only the shot's own receipt (`lib/engineProvenance.ts`) can say.
+// that *this* job ran natively - which stages a shot ran where only the shot's own receipt
+// (`lib/engineProvenance.ts`) can say.
 
 export type EngineKind = "python" | "native" | "hybrid" | "unknown";
 
@@ -131,7 +137,7 @@ function readCore(health: Record<string, unknown>): CoreState {
   return { connected, kind, field, families, conflict };
 }
 
-/** The Python worker's own evidence, when the gateway published no engine word. */
+/** The worker process's own evidence (a pid, a torch build), when the gateway published no engine word. */
 function inferWorkerField(health: Record<string, unknown>): string | null {
   if (typeof health.worker_pid === "number") return "worker_pid";
   if (typeof health.torch === "string" && health.torch.length > 0) return "torch";
@@ -165,8 +171,9 @@ export function resolveEngineKind(health: Record<string, unknown> | null | undef
     if (declared?.kind === "native") {
       return { kind: "native", declared: true, field: declared.field, ...facts };
     }
-    // The Python worker declared (or nothing declared) with a core beside it: both engines are behind this
-    // gateway. The connection is the decisive fact, so it is the field the identity names.
+    // The gateway's default word (its name for a gateway with no core of its own), or nothing declared, with a
+    // core beside it: the core is behind this gateway under the hybrid word. The connection is the decisive
+    // fact, so it is the field the identity names.
     return {
       kind: "hybrid",
       declared: true,
@@ -191,7 +198,8 @@ export function resolveEngineKind(health: Record<string, unknown> | null | undef
     return { kind: declared.kind, declared: true, field: declared.field, ...facts };
   }
 
-  // 5. the Python worker's own fields (it reports a pid and a torch build; a native core reports neither)
+  // 5. the worker process's own fields (it reports a pid and a torch build; a native core reports neither): a
+  //    gateway that got this far has no core connected, which is what `python` means here
   const inferred = inferWorkerField(health);
   if (inferred !== null) return { kind: "python", declared: false, field: inferred, ...facts };
 
@@ -199,16 +207,16 @@ export function resolveEngineKind(health: Record<string, unknown> | null | undef
 }
 
 const LABELS: Record<EngineKind, string> = {
-  python: "Python Worker",
+  python: "No Core",
   native: "Native Core",
   hybrid: "Hybrid Core",
   unknown: "Engine Unknown",
 };
 
 const DECLARED_DETAIL: Record<EngineKind, string> = {
-  python: "The gateway reports the Python inference worker.",
+  python: "The gateway is up with no native core connected: no model can run until a core answers.",
   native: "The gateway reports the native zethus-core process.",
-  hybrid: "The gateway reports both engines: a native core connected alongside the Python worker.",
+  hybrid: "The gateway reports a native core under the hybrid word (a historical label; every stage runs on the core).",
   unknown: "The gateway answered but named no engine.",
 };
 

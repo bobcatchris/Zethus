@@ -437,7 +437,7 @@ export function attentionRefusalNote(family: string | null | undefined, mode: st
   // An arrow, not the bare function: `map` would hand the label helper an index as its second argument, which
   // is now the family (Z-389).
   const names = declared.map((mode) => attentionChipLabel(mode)).join(", ");
-  return `${attentionChipLabel(mode)} is not a mode ${family} declares: its manifest offers ${names} only, so the core cannot run it there. The legacy loader runs the family's own path whatever is chosen here.`;
+  return `${attentionChipLabel(mode)} is not a mode ${family} declares: its manifest offers ${names} only, so the core cannot run it there.`;
 }
 
 /**
@@ -449,15 +449,12 @@ export function attentionRefusalNote(family: string | null | undefined, mode: st
  * FL2VA model takes Veda, the 8-step FastH3 Omni takes its own VSA student. A note that named only Veda would
  * be wrong for half the H3 checkpoints, so it names both.
  *
- * The note names the route because the two routes resolve `auto` differently and the old sentence promised a
- * fallback neither one implements. The legacy worker sets the key from the loaded wiring (`engine_bridge._load_h3`,
- * 30bd7dc): `vsa` for FastH3 Omni, `veda` for FL2VA when its predictor bundle is present, `flash` otherwise - at
- * every clip length, with no tile-budget test. The native core's `auto` is dense Flash at every length until a
- * visual-quality gate approves the sparse path (`VedaOptions::auto_min_budget_tiles` is infinity by default,
- * d15edd7, so `SparseAttention::advise` declines every job) - except on a family whose manifest declares no
- * dense mode at all, where `auto_for_family` resolves to that family's sparse mode and a core without the module
- * refuses the job by name (a0aa46a, `h3_fasth3_omni`). A note reading "Flash on a short clip" would be false on
- * both routes: the legacy one never falls back, and the native one never stops.
+ * The core's `auto` is dense Flash at every length until a visual-quality gate approves the sparse path
+ * (`VedaOptions::auto_min_budget_tiles` is infinity by default, d15edd7, so `SparseAttention::advise` declines every
+ * job) - except on a family whose manifest declares no dense mode at all, where `auto_for_family` resolves to that
+ * family's sparse mode and a core without the module refuses the job by name (a0aa46a, `h3_fasth3_omni`). A note
+ * reading "Flash on a short clip" would be false: the core never stops. (A legacy worker that loaded a sparse
+ * wiring and never fell back left with the Python engine on 2026-12-20; no note describes it any more.)
  */
 export function attentionResolutionNote(settings: EngineSettings, family?: string | null): string | null {
   if (settings.hardware === null) return null;
@@ -465,32 +462,34 @@ export function attentionResolutionNote(settings: EngineSettings, family?: strin
   const pick = chosenAttention(settings);
   if (pick !== "auto") {
     const chosen = attentionChipLabel(pick);
-    // An explicit chip used to read "on every family", which is false: `_load_h3` overwrites the key from the
-    // loaded wiring, so FastH3 Omni runs VSA whatever is picked and the other H3 families run the dense wiring
-    // unless the pick is Veda. Name that instead of repeating the setting back.
+    // An explicit chip used to read "on every family", which is false: the family's own wiring decides, so
+    // FastH3 Omni runs VSA whatever is picked and the other H3 families run the dense wiring unless the pick is
+    // Veda. Name that instead of repeating the setting back.
     const forced = family ? ATTENTION_CHOICE_FORCED[family] : undefined;
     if (forced) {
       return `${chosen} is a request: ${family} loads its own sparse wiring and runs ${attentionChipLabel(forced)} whatever is chosen here. The shot's receipt says which ran.`;
     }
     if (family && H3_SPARSE_ONLY_BY_VEDA.includes(family)) {
       return pick === "veda"
-        ? `${chosen} loads the Veda wiring on ${family}; the legacy loader takes the sparse path only for Veda. The shot's receipt says which ran.`
-        : `${chosen} is a request: the legacy loader takes the sparse wiring only for Veda, so ${family} runs Flash (Dense) there. The shot's receipt says which ran.`;
+        ? `${chosen} loads the Veda wiring on ${family}. The shot's receipt says which ran.`
+        : `${chosen} is a request: ${family} takes the sparse wiring only for Veda, so it runs Flash (Dense) here. The shot's receipt says which ran.`;
     }
     return `${chosen} is what the engine is asked for; each family's loader can override it, and the shot's receipt names what ran.`;
   }
   if (family) {
     const sparse = resolveAttention("auto", family, platform);
     const label = attentionChipLabel(sparse);
-    // The two H3 families have a sparse path, and which route runs decides whether `auto` takes it: the legacy
-    // worker loads the sparse wiring and never falls back, the native core runs dense Flash at every length
-    // until the quality gate - unless the manifest declares no dense mode, in which case both routes land on the
-    // same sparse path and the note says so instead of promising a dense run that cannot happen.
+    // The two H3 families have a sparse path. Whether `auto` takes it is two rules, and the note names both
+    // (Z-634 / Z-825): the gateway resolves sparse only from 100 frames up and with the family's sparse gate
+    // engaged (the shipped registry is empty, so in the product it lands dense at any length), and the core
+    // itself runs dense Flash at every length until a visual-quality gate approves the sparse path - unless the
+    // manifest declares no dense mode, in which case auto is the family's sparse mode. No route to a Python
+    // worker exists (it left 2026-12-20), and no note describes one.
     if (NATIVE_AUTO_SPARSE[family] === sparse) {
-      return `Auto resolves to ${label} on ${family} on both routes: the legacy worker loads its sparse wiring, and the native core declares no dense mode for this family, so auto is ${label} there too.`;
+      return `Auto resolves to ${label} on ${family}: the family declares no dense mode, so auto is its sparse mode.`;
     }
     return sparse === "veda" || sparse === "vsa"
-      ? `Auto resolves to ${label} on ${family} on the legacy route (sparse execution requires ≥ 100 frames and passed sparse gates; with unengaged gates, the gateway falls back to Flash (Dense)); the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
+      ? `Auto resolves to ${label} on ${family} only from 100 frames up and with the sparse gate engaged (with unengaged gates, the gateway falls back to Flash (Dense)); the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.`
       : `Auto resolves to ${label} on ${family}.`;
   }
   // No checkpoint, so there is no resolution for *this* selection to report: the table is what Auto does per

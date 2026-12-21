@@ -186,16 +186,30 @@ check(
     /VSA on FastH3 Omni/.test(lib.attentionResolutionNote(settings))
 );
 check(
-  "the note names the family on screen, and says which route takes the sparse path",
+  "the note names the family on screen, the frame threshold and the gate state, and the core's own rule (no legacy route since 2026-12-20)",
   lib.attentionResolutionNote(settings, "h3_fl2va") ===
-    "Auto resolves to Veda (Sparse) on h3_fl2va on the legacy route (sparse execution requires ≥ 100 frames and passed sparse gates; with unengaged gates, the gateway falls back to Flash (Dense)); the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
+    "Auto resolves to Veda (Sparse) on h3_fl2va only from 100 frames up and with the sparse gate engaged (with unengaged gates, the gateway falls back to Flash (Dense)); the native core runs Flash (Dense) at every length until a visual-quality gate approves the sparse path.",
   String(lib.attentionResolutionNote(settings, "h3_fl2va"))
 );
 check(
-  "and the other H3 path on screen resolves to VSA",
+  "and the other H3 path on screen resolves to VSA (the family declares no dense mode; no legacy route is described)",
   lib.attentionResolutionNote(settings, "h3_fasth3_omni") ===
-    "Auto resolves to VSA (Sparse) on h3_fasth3_omni on both routes: the legacy worker loads its sparse wiring, and the native core declares no dense mode for this family, so auto is VSA (Sparse) there too.",
+    "Auto resolves to VSA (Sparse) on h3_fasth3_omni: the family declares no dense mode, so auto is its sparse mode.",
   String(lib.attentionResolutionNote(settings, "h3_fasth3_omni"))
+);
+check(
+  "no attention note names a legacy route, a legacy loader or a legacy worker (the Python engine left on 2026-12-20)",
+  ["h3_fl2va", "h3_fasth3_omni", "wan22", "ltx25_distilled"].every(
+    (fam) => !/legacy|Python worker/i.test(String(lib.attentionResolutionNote(settings, fam)))
+  ) &&
+    !/legacy loader/i.test(String(lib.attentionRefusalNote("ltx25_distilled", "vsa"))) &&
+    !/legacy loader/i.test(String(lib.attentionResolutionNote({ ...settings, attention: "vsa" }, "h3_fl2va"))) &&
+    !/legacy loader/i.test(String(lib.attentionResolutionNote({ ...settings, attention: "veda" }, "h3_fl2va"))),
+  [
+    String(lib.attentionResolutionNote(settings, "h3_fl2va")),
+    String(lib.attentionResolutionNote({ ...settings, attention: "vsa" }, "h3_fl2va")),
+    String(lib.attentionRefusalNote("ltx25_distilled", "vsa")),
+  ].join(" || ")
 );
 // a0aa46a / `auto_for_family` (native/core/src/ipc_engine.cpp:101): a manifest that declares no dense mode never
 // gets a dense `auto`, and h3_fasth3_omni.json declares only ["vsa"]. The note promised Flash (Dense) there.

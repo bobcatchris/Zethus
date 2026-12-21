@@ -262,12 +262,16 @@ export function provenanceDetail(provenance: ShotProvenance | null | undefined):
   const label = provenanceLabel(provenance);
   if (label === null) return "The gateway did not report how this shot ran.";
   const parts: string[] = [];
-  if (provenance?.executionMode === "native") parts.push("Every component ran on the native core.");
-  else if (provenance?.executionMode === "legacy") parts.push("The Python worker rendered this shot.");
-  else parts.push("The native core and the Python worker shared this shot.");
-
   const native = nativeComponentCount(provenance);
   const compat = compatibilityComponentCount(provenance);
+  if (provenance?.executionMode === "native") parts.push("Every component ran on the native core.");
+  else if (provenance?.executionMode === "legacy") parts.push("The Python worker rendered this shot.");
+  else if (native > 0 && compat === 0) {
+    // A receipt under the hybrid word whose every recorded component is the core's is an all-core shot: the video lanes
+    // still label them hybrid. Only a receipt that names a component on the compatibility path says the two engines
+    // shared it (an older shot), and a receipt with no component routes keeps the word's own claim.
+    parts.push("Every recorded component ran on the native core (the hybrid word is the route's historical label).");
+  } else parts.push("The native core and the Python worker shared this shot.");
   if (native + compat > 0) {
     parts.push(
       `${native} component${native === 1 ? "" : "s"} native, ${compat} on the Python compatibility path.`

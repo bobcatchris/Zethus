@@ -15,6 +15,7 @@ import {
   isCheckpoint,
   isRunnable,
   listModels,
+  ROUTE_BADGE_WORD,
   routeBadgeOf,
   routeTooltipOf,
   useModelStore,
@@ -75,8 +76,10 @@ function rawTitle(model: ModelInfo): string {
 }
 
 /**
- * The route badge's tone (Z-121): cyan for the native core, amber for the hybrid split, quiet for the worker -
- * the same three tones the engine pill and the stage receipt use, so one colour means one engine everywhere.
+ * The route badge's tone (Z-121): cyan for the native core, amber for the hybrid label, quiet for a checkpoint no
+ * core route takes - the same three tones the engine pill and the stage receipt use, so one colour means one
+ * engine everywhere. The word on the badge is `ROUTE_BADGE_WORD`'s (a `legacy` decision draws NONE, not WORKER:
+ * nothing renders it).
  */
 const ROUTE_BADGE_TONE: Record<RouteBadge, string> = {
   NATIVE: "border-telemetry-cyan/45 bg-telemetry-cyan/10 text-telemetry-cyan",
@@ -149,7 +152,7 @@ function ModelRow({
             ROUTE_BADGE_TONE[routeBadge]
           )}
         >
-          {routeBadge}
+          {ROUTE_BADGE_WORD[routeBadge]}
         </span>
       )}
       {!isRunnable(model) ? (

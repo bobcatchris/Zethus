@@ -160,7 +160,9 @@ export function routeOfModel(model: ModelInfo | null | undefined): ModelRoute | 
   return route;
 }
 
-/** The badge for a checkpoint's route: NATIVE, HYBRID, WORKER; null when there is no route to show. */
+/** The badge for a checkpoint's route: NATIVE, HYBRID, WORKER; null when there is no route to show.
+ *  `WORKER` is the key for a `legacy` decision, which the gateway defines as not runnable (nothing renders it): the word drawn on the
+ *  row comes from `ROUTE_BADGE_WORD`, not from the key. */
 export function routeBadgeOf(model: ModelInfo | null | undefined): RouteBadge | null {
   const route = routeOfModel(model);
   if (route === null) return null;
@@ -237,8 +239,15 @@ export function componentSummaryOf(model: ModelInfo | null | undefined): string 
 
 const ROUTE_HEADLINE: Record<RouteBadge, string> = {
   NATIVE: "Native: the core renders this checkpoint",
-  HYBRID: "Hybrid: the core with part of the pipeline on the Python compatibility path",
-  WORKER: "Worker: the Python inference worker renders this checkpoint",
+  HYBRID: "Hybrid: the core takes every stage (the label is historical; a stage the core lacks ends the job by name)",
+  WORKER: "No route: nothing renders this checkpoint (no core route takes it, and the Python worker is gone)",
+};
+
+/** The word each route badge draws. At most six characters, the width `ROUTE_BADGE_PX` is sized for. */
+export const ROUTE_BADGE_WORD: Record<RouteBadge, string> = {
+  NATIVE: "NATIVE",
+  HYBRID: "HYBRID",
+  WORKER: "NONE",
 };
 
 /**

@@ -124,11 +124,24 @@ check(
   m.routeBadgeOf(model({ route: { mode: "native" } })) === "NATIVE"
 );
 
-const labels = ["NATIVE", "HYBRID", "WORKER"];
+// The drawn words. A `legacy` decision is a checkpoint nothing renders (the Python worker is gone, 2026-12-20), so its badge
+// no longer says WORKER: the enum key stays (data-route, the tone), the word on the row is drawn from one table.
+const labels = ["NATIVE", "HYBRID", "WORKER"].map((key) => m.ROUTE_BADGE_WORD[key]);
 check(
-  "every badge is six characters, so one fixed width fits all three",
-  labels.every((label) => label.length === 6),
+  "the drawn badge words are NATIVE / HYBRID / NONE (nothing renders a checkpoint no core route takes)",
+  JSON.stringify(labels) === JSON.stringify(["NATIVE", "HYBRID", "NONE"]),
+  show(labels)
+);
+check(
+  "every drawn badge fits the one fixed width (six characters of 9 px mono)",
+  labels.every((label) => label.length <= 6),
   show(labels.map((label) => label.length))
+);
+const selectorSrc = fs.readFileSync(path.join(frontend, "src", "components", "models", "ModelSelector.tsx"), "utf8");
+check(
+  "the row draws its word from that table, not the enum key",
+  selectorSrc.includes("{ROUTE_BADGE_WORD[routeBadge]}") && selectorSrc.includes('data-route={routeBadge}'),
+  "ModelSelector.tsx"
 );
 
 // =============================================================================================================
@@ -148,14 +161,14 @@ check(
 tip = m.routeTooltipOf(model({ route: { mode: "legacy", reason: "no manifest route for this family", forced: true } }));
 check(
   "a forced route says an override decided it, not the manifest",
-  tip.includes("Worker: the Python inference worker") &&
+  tip.includes("No route: nothing renders this checkpoint") && !/Python inference worker/.test(tip) &&
     tip.includes("Forced by an environment override"),
   show(tip)
 );
 tip = m.routeTooltipOf(model({ route: { mode: "hybrid", reason: "text encoder stays on the compatibility path" } }));
 check(
-  "the hybrid tooltip says which half is where",
-  tip.includes("Hybrid: the core with part of the pipeline on the Python compatibility path"),
+  "the hybrid tooltip says the core takes every stage under a historical label",
+  tip.includes("Hybrid: the core takes every stage") && !/Python compatibility path/.test(tip),
   show(tip)
 );
 check(
