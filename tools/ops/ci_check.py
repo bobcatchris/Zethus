@@ -84,7 +84,8 @@ SCANNED_SUFFIXES = (".py", ".ts", ".tsx", ".html", ".css", ".json")
 KERNEL_BUILD_SUFFIXES = (".ps1", ".cpp", ".hpp", ".h", ".hip")
 BINARY_NAME_SUFFIXES = (".pyd", ".dll")
 
-# Excluded paths from brand purity checks (vendored mmgp, benchmarks, references, git)
+# Excluded paths from brand purity checks (benchmarks, references, git; `memory` was the old Python memory manager's home under
+# backend/app, gone since Z-186 - no tracked path carries the name any more)
 EXCLUDED_PARTS = {
     ".git", "node_modules", "dist", ".vite", "__pycache__",
     "kokon_ref", "kokon_bench", ".github", "results", "memory"
