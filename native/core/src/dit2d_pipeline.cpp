@@ -129,6 +129,9 @@ struct CachedModel {
   std::optional<Qwen21DiT> qwen_dit;
   std::uint32_t resident_blocks{0};
   std::uint64_t resident_weight_bytes{0};
+  // What the last denoise left on the card beside the model (and beside the decoder, when one was preallocated): the transient
+  // buffers a later run brings back, which a preallocation beside a released model has to leave room for.
+  std::uint64_t denoise_transient_bytes{0};
   bool all_resident{false};
 
   void reset() {
@@ -140,6 +143,7 @@ struct CachedModel {
     plugin.reset();
     resident_blocks = 0;
     resident_weight_bytes = 0;
+    denoise_transient_bytes = 0;
     all_resident = false;
     valid = false;
     key.clear();
@@ -170,6 +174,12 @@ std::string exact(double value) {
   static_assert(sizeof bits == sizeof value, "a double is 64 bits here");
   std::memcpy(&bits, &value, sizeof bits);
   return strf("%016llx", static_cast<unsigned long long>(bits));
+}
+
+// What the context's device has free, 0 when it does not say.
+std::uint64_t free_on(host::Context& ctx) {
+  if (Result<host::DeviceInfo> info = ctx.info(); info) return info.value().free_memory_bytes;
+  return 0;
 }
 
 CachedModel& cached_model() {
@@ -1081,19 +1091,42 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     Result<SafetensorsFile> opened = SafetensorsFile::open(files_.vae);
     if (!opened) return std::move(opened).take_error();
     vae_file.emplace(std::move(opened).value());
+    // The decoder's plan does not fit beside the cached model before the denoise (said when the decoder is created, or when its
+    // buffers are allocated). The preallocation is given up, not the job: after the denoise, with the DiT's transient buffers let go,
+    // the decoder is made the way of a run that preallocated nothing, and that path lets the cache go if it still does not fit.
+    // (It was the job that ended here.)
+    const auto refuse_prealloc = [&]() {
+      host::trace_mark("vae_prealloc_refused");
+      vae.reset();
+      vae_file.reset();
+      StageLog::merge(vae_decode_route, stage_log.end("vae_decoder", "vae_decode"));
+    };
+    const bool cache_to_keep = cached_model().valid;
     Result<QwenVaeDecoder> prepared = QwenVaeDecoder::create(*decode_ctx, vae_file.value(), gh, gw, /*defer_device=*/true);
-    if (!prepared) return std::move(prepared).take_error();
-    vae.emplace(std::move(prepared).value());
-    // Allocate the decoder's device buffers now, while the free VRAM is still unfragmented by the
-    // denoise stage's scratch: requested after the denoise frees 4.5 GB in scattered buffers, the
-    // 1.5 GB scratch arena was placed in shared system memory (observed 1,538 MB, decode 5.9 s
-    // instead of 2.4 s) even with the DXGI budget 8 GB under its ceiling.
-    host::trace_mark("vae_prepared");
-    if (Result<void> initialized = vae->initialize_device(); !initialized) {
-      return std::move(initialized).take_error();
+    if (!prepared && prepared.error().code == Errc::OutOfMemory && cache_to_keep) {
+      refuse_prealloc();
+    } else {
+      if (!prepared) return std::move(prepared).take_error();
+      vae.emplace(std::move(prepared).value());
+      // Allocate the decoder's device buffers now, while the free VRAM is still unfragmented by the
+      // denoise stage's scratch: requested after the denoise frees 4.5 GB in scattered buffers, the
+      // 1.5 GB scratch arena was placed in shared system memory (observed 1,538 MB, decode 5.9 s
+      // instead of 2.4 s) even with the DXGI budget 8 GB under its ceiling.
+      host::trace_mark("vae_prepared");
+      if (Result<void> initialized = vae->initialize_device(); !initialized) {
+        if (initialized.error().code != Errc::OutOfMemory || !cache_to_keep) {
+          return std::move(initialized).take_error();
+        }
+        refuse_prealloc();
+      } else if (cache_hit && cached_model().denoise_transient_bytes > 0 && free_on(*decode_ctx) < cached_model().denoise_transient_bytes) {
+        // A model served from the cache is here in its released state, and the plan was checked against room the denoise is about to
+        // use again: with less free than its last denoise left beside the model, the preallocation is given up as well.
+        refuse_prealloc();
+      } else {
+        host::trace_mark("vae_preinitialized");
+        StageLog::merge(vae_decode_route, stage_log.end("vae_decoder", "vae_decode"));
+      }
     }
-    host::trace_mark("vae_preinitialized");
-    StageLog::merge(vae_decode_route, stage_log.end("vae_decoder", "vae_decode"));
   }
   stage_log.begin();
   emit_phase("denoise");
@@ -1123,6 +1156,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
   }
   host::trace_mark("denoise_done");
+  const std::uint64_t live_at_denoise_end = cache_enabled ? cached_model().live_bytes() : 0;
   std::uint64_t tail_prefetches = 0, tail_reloads = 0;  // the job's own, read while the model is still here
   if (krea && model.krea_dit) {
     tail_prefetches = model.krea_dit->tail_prefetch_count() - tail_prefetches_before;
@@ -1149,6 +1183,11 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     // the resident block bank without spilling into shared memory. The next run re-uploads them.
     if (krea && model.krea_dit) model.krea_dit->release_transient();
     if (!krea && model.qwen_dit) model.qwen_dit->release_transient();
+    // what the release gave back is what the next run brings back (a model just built held part of it before its first denoise, so
+    // the growth during the denoise alone would understate it)
+    if (live_at_denoise_end > cached_model().live_bytes()) {
+      cached_model().denoise_transient_bytes = live_at_denoise_end - cached_model().live_bytes();
+    }
   }
   // Stage unload again for a non-caching run: its denoise context goes before the decoder allocates.
   // A caching run's local context has been empty since the text stage and the model lives in its

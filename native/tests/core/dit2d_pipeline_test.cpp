@@ -869,3 +869,69 @@ ZT_TEST(dit2d_pipeline, the_model_cache_key_takes_the_adapters_exactly_and_the_f
   }
   ZT_CHECK(!run(false, 0.0));                   // and no adapter at all is another key
 }
+
+// A cached job builds the decoder's device buffers before its denoise, beside the cached model, so they are placed while the card
+// is unfragmented. When the device has no room for them there the job is not lost: the preallocation is given up, and after the
+// denoise the decoder is made the way of a job that preallocated nothing, which lets the cache go if it still does not fit. (It was
+// an out of memory that ended the job: on a device that holds the plain job, a cached one failed from the model's size plus a
+// little to the model and the decoder together.) The device is sized from a measured plain job, and the cache slot is emptied first:
+// it is one for the process, and a model cached on a larger device would be served as it is.
+ZT_TEST(dit2d_pipeline, a_cached_job_whose_decoder_does_not_fit_beside_the_model_still_decodes) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+  job.cache_model = false;
+  const Result<core::dit2d::PipelineOutcome> plain = pipe.run(job);
+  ZT_REQUIRE_OK(plain);
+  // a device that holds the plain job and a little more
+  const std::string size = std::to_string((plain->peak_memory_bytes >> 20) + 8);
+  const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_cached_decoder_no_room.png";
+  std::error_code ec;
+  std::filesystem::remove(out_file, ec);
+  job.output_file = out_file;
+  {
+    const ProcessVariable small("ZETHUS_MOCK_MEMORY_MB", size.c_str());
+    ZT_REQUIRE_OK(pipe.run(job));  // empties the slot, and shows the plain job fits this device
+    job.cache_model = true;
+    const Result<core::dit2d::PipelineOutcome> tight = pipe.run(job);
+    if (!tight) {
+      zt::record_failure(__FILE__, __LINE__, strf("a cached job whose decoder did not fit beside the model before the denoise was lost: %s",
+                                                  zt::error_text(tight).c_str()));
+    }
+    ZT_REQUIRE(std::filesystem::exists(out_file));
+    ZT_REQUIRE(tight && !tight->model_cache_hit);  // the cold job on the tight device
+    // The decoder fit beside the model once the denoise's transient buffers were let go, so the model stayed cached. The next job
+    // is served from it: released, it leaves the plan more room than it will have once the denoise brings those buffers back, and
+    // a preallocation taken on that room is given up for the denoise's sake.
+    std::ifstream first(out_file, std::ios::binary);
+    const std::vector<char> first_png((std::istreambuf_iterator<char>(first)), std::istreambuf_iterator<char>());
+    const Result<core::dit2d::PipelineOutcome> next = pipe.run(job);
+    if (!next) {
+      zt::record_failure(__FILE__, __LINE__, strf("the job served from the cache ran out of room beside the preallocated decoder: %s",
+                                                  zt::error_text(next).c_str()));
+    }
+    if (next && !next->model_cache_hit) {
+      zt::record_failure(__FILE__, __LINE__, "the model that fit beside the decoder after the denoise was not kept");
+    }
+    std::ifstream again(out_file, std::ios::binary);
+    const std::vector<char> next_png((std::istreambuf_iterator<char>(again)), std::istreambuf_iterator<char>());
+    ZT_REQUIRE(next_png == first_png);
+  }
+}
