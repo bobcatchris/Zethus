@@ -13,7 +13,10 @@
 //   * a layer reloaded through the device decode (ABI 1.6 DEQUANT_INT8) is the layer the host decode makes, bit for bit; the choice between the
 //     two (BlockOptions::weight_decode, ZETHUS_WEIGHT_DECODE) falls back to the host only where it may; and a device reload names the layer
 //     whose rows are damaged or misshapen and recovers afterwards;
-//   * every refusal: malformed inputs, tables of the wrong sequence or type, a layer or a vector of the wrong shape.
+//   * every refusal: malformed inputs, tables of the wrong sequence or type, a layer or a vector of the wrong shape;
+//   * the four norm vectors packed into one allocation per weight set and uploaded as one range (BlockOptions::vector_upload): the layout,
+//     the packing, the views, one upload per set, the same output bit for bit, every vector checked before any is written, and what a
+//     refused upload, a cancelled load and a refused allocation leave behind.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -492,6 +495,466 @@ ZT_TEST(h3_block, a_refused_drain_after_a_resident_upload_is_not_ignored) {
   Result<BlockResult> resident = run_born();
   ZT_REQUIRE_OK(resident);
   ZT_CHECK(resident.value().x == expected);
+}
+
+// ------------------------------------------------------------------ the norm vectors, packed (BlockOptions::vector_upload)
+//
+// A weight set's four norm vectors go up as four buffers and four uploads (every block's default), or as one allocation whose four views the
+// run reads and whose whole range one upload writes. What is checked here, on the mock (a copy is a memcpy and a submission is counted):
+//   * the layout: Krea 2's widths are 50,176 payload bytes with no padding at all, every vector starts at a multiple of the alignment and
+//     after the last one's end, and the widest widths a block can be given do not wrap;
+//   * the packing: each vector's bytes where the layout puts them, and nothing but zero in the padding;
+//   * the views: four views of one allocation at the layout's offsets, each holding its own vector after the upload (the mock fills fresh
+//     memory with 0xCD, so a byte nobody wrote is visible), and a transfer through a view staying inside it;
+//   * one upload per weight set, by the block's own count and by the plugin's submissions beside a separate block's; and the one staging
+//     buffer reused, however many reloads follow;
+//   * a packed block is the separate block bit for bit over reloads and resident sets, float32 and bfloat16;
+//   * every vector is checked before any is written, packed or not;
+//   * an upload the device refuses half way, a resident load cancelled, and an allocation the device has no room for: each leaves the
+//     block on a whole set and gives back what it had allocated.
+
+BlockOptions vector_options(BlockOptions::VectorUpload mode) {
+  BlockOptions options;
+  options.vector_upload = mode;
+  return options;
+}
+
+// Krea 2's hidden and head widths (two 6,144-element and two 128-element vectors) on the smallest layers such a shape allows: the
+// vectors are what this shape is for.
+BlockDims krea_vector_dims() {
+  BlockDims d;
+  d.hidden = 6144;
+  d.heads = 1;
+  d.head_dim = 128;
+  d.ffn = 8;
+  d.time_dim = 8;
+  d.rope_pairs = 1;
+  d.norm_eps = 1e-5F;
+  return d;
+}
+
+std::vector<float> read_vector(host::Context& ctx, const host::Buffer& buffer) {
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::vector<std::byte> bytes(static_cast<std::size_t>(buffer.size_bytes()));
+  ZT_REQUIRE_OK(ctx.download(buffer, 0, bytes));
+  std::vector<float> out(bytes.size() / sizeof(float));
+  std::memcpy(out.data(), bytes.data(), bytes.size());
+  return out;
+}
+
+// The four vectors the block holds, read back through the buffers the run reads.
+std::array<std::vector<float>, kVectorSlotCount> read_vectors(host::Context& ctx, const H3Block& block) {
+  std::array<std::vector<float>, kVectorSlotCount> out;
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) out[i] = read_vector(ctx, block.vector_buffer(static_cast<VectorSlot>(i)));
+  return out;
+}
+
+// Whether the block holds exactly `weights`' four vectors, bit for bit.
+bool holds_vectors(const std::array<std::vector<float>, kVectorSlotCount>& held, const SyntheticWeights& weights) {
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const std::vector<float>& want = weights.vec(static_cast<VectorSlot>(i));
+    if (held[i].size() != want.size()) return false;
+    if (std::memcmp(held[i].data(), want.data(), want.size() * sizeof(float)) != 0) return false;
+  }
+  return true;
+}
+
+using VectorUpload = BlockOptions::VectorUpload;
+
+// A block of `act` on the sequence `s` through the dense attention, with its rope tables made: a call is the block's output for whatever
+// weights it holds.
+struct BlockRun {
+  RopeTables rope;
+  BlockInputs in;
+  BlockRun(host::Context& ctx, const BlockDims& d, DType act, const Sequence& s) : rope(make_rope(ctx, d, act, s)) {
+    in.tokens = s.tokens;
+    in.x = s.x;
+    in.time_embedding = s.temb;
+    in.segments = s.segments;
+    in.rope = &rope;
+    in.attention = Attention::Dense;
+  }
+  std::vector<float> operator()(H3Block& block) const {
+    Result<BlockResult> r = block.run(in, false);
+    ZT_REQUIRE_OK(r);
+    return r.value().x;
+  }
+  static RopeTables make_rope(host::Context& ctx, const BlockDims& d, DType act, const Sequence& s) {
+    Result<RopeTables> made = RopeTables::create(ctx, d, act, s.tokens, s.cos, s.sin);
+    ZT_REQUIRE_OK(made);
+    return std::move(made).value();
+  }
+};
+
+ZT_TEST(h3_block, the_packed_layout_is_kreas_50176_payload_bytes_and_aligns_every_vector) {
+  // Krea 2: Norm1 and Norm2 of the hidden width, QNorm and KNorm of the head width, float32
+  const VectorLayout krea = packed_vector_layout(krea_vector_dims());
+  ZT_CHECK_EQ(krea.bytes[0], std::uint64_t{6144 * 4});
+  ZT_CHECK_EQ(krea.bytes[2], std::uint64_t{128 * 4});
+  ZT_CHECK_EQ(krea.payload_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(krea.offset[0], std::uint64_t{0});
+  ZT_CHECK_EQ(krea.offset[1], std::uint64_t{24576});
+  ZT_CHECK_EQ(krea.offset[2], std::uint64_t{49152});
+  ZT_CHECK_EQ(krea.offset[3], std::uint64_t{49664});
+  ZT_CHECK_EQ(krea.range_bytes, std::uint64_t{50176});  // every end is already a multiple of the alignment: no padding at Krea 2's widths
+  for (const std::uint64_t at : krea.offset) ZT_CHECK_EQ(at % kVectorAlign, std::uint64_t{0});
+
+  // the small block (128, 128, 64 and 64 bytes): each vector after the last one's end at the next multiple of the alignment, and the range
+  // as long as the last rounded end
+  const VectorLayout small = packed_vector_layout(small_dims());
+  ZT_CHECK_EQ(small.payload_bytes, std::uint64_t{384});
+  ZT_CHECK_EQ(small.offset[0], std::uint64_t{0});
+  ZT_CHECK_EQ(small.offset[1], std::uint64_t{256});
+  ZT_CHECK_EQ(small.offset[2], std::uint64_t{512});
+  ZT_CHECK_EQ(small.offset[3], std::uint64_t{768});
+  ZT_CHECK_EQ(small.range_bytes, std::uint64_t{1024});
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    ZT_CHECK_EQ(small.offset[i] % kVectorAlign, std::uint64_t{0});
+    if (i > 0) {
+      ZT_CHECK(small.offset[i] >= small.offset[i - 1] + small.bytes[i - 1]);  // no two views share a byte
+      ZT_CHECK(small.offset[i] - (small.offset[i - 1] + small.bytes[i - 1]) < kVectorAlign);
+    }
+  }
+
+  // the widest widths a block can be given are placed in 64 bits: none of them wraps onto another (a 4,294,967,295-element vector
+  // is 17,179,869,180 bytes, not a multiple of 256, so each one after the first starts 4 bytes further still)
+  BlockDims widest = small_dims();
+  widest.hidden = 0xFFFFFFFFu;
+  widest.head_dim = 0xFFFFFFFFu;
+  const VectorLayout wide = packed_vector_layout(widest);
+  const std::uint64_t one = std::uint64_t{0xFFFFFFFFu} * 4;
+  const std::uint64_t slot = ((one + kVectorAlign - 1) / kVectorAlign) * kVectorAlign;
+  ZT_CHECK_EQ(slot - one, std::uint64_t{4});
+  ZT_CHECK_EQ(wide.bytes[0], one);
+  ZT_CHECK_EQ(wide.payload_bytes, 4 * one);
+  ZT_CHECK_EQ(wide.offset[0], std::uint64_t{0});
+  ZT_CHECK_EQ(wide.offset[1], slot);
+  ZT_CHECK_EQ(wide.offset[2], 2 * slot);
+  ZT_CHECK_EQ(wide.offset[3], 3 * slot);
+  ZT_CHECK_EQ(wide.range_bytes, 4 * slot);
+  ZT_CHECK(wide.range_bytes > (std::uint64_t{1} << 32));  // past 32 bits, whole
+  ZT_CHECK_EQ(wide.range_bytes - wide.payload_bytes, 3 * (slot - one) + (slot - one));
+}
+
+ZT_TEST(h3_block, the_pack_writes_each_vector_where_the_layout_puts_it_and_nothing_but_zero_in_the_padding) {
+  const BlockDims d = small_dims();
+  const VectorLayout layout = packed_vector_layout(d);
+  SyntheticWeights weights(d, 51);
+  std::array<std::span<const float>, kVectorSlotCount> values{};
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) values[i] = weights.vec(static_cast<VectorSlot>(i));
+  std::vector<std::byte> out(static_cast<std::size_t>(layout.range_bytes), std::byte{0xCD});
+  ZT_REQUIRE_OK(pack_vectors(layout, values, out));
+  std::vector<bool> written(out.size(), false);
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const std::vector<float>& v = weights.vec(static_cast<VectorSlot>(i));
+    ZT_CHECK(std::memcmp(out.data() + layout.offset[i], v.data(), v.size() * sizeof(float)) == 0);  // the source's floats, as bytes
+    std::fill(written.begin() + static_cast<std::ptrdiff_t>(layout.offset[i]),
+              written.begin() + static_cast<std::ptrdiff_t>(layout.offset[i] + layout.bytes[i]), true);
+  }
+  std::size_t padding = 0;
+  for (std::size_t k = 0; k < out.size(); ++k) {
+    if (written[k]) continue;
+    ++padding;
+    ZT_CHECK(out[k] == std::byte{0});
+  }
+  ZT_CHECK_EQ(padding, static_cast<std::size_t>(layout.range_bytes - layout.payload_bytes));
+
+  // a vector of another width, or a buffer too short: refused, and then nothing is written
+  std::array<std::span<const float>, kVectorSlotCount> wrong = values;
+  const std::vector<float> longer(d.hidden + 1, 1.0F);
+  wrong[0] = longer;
+  std::vector<std::byte> untouched(static_cast<std::size_t>(layout.range_bytes), std::byte{0xCD});
+  ZT_CHECK_ERR(pack_vectors(layout, wrong, untouched), Errc::InvalidArgument);
+  ZT_CHECK_ERR(pack_vectors(layout, values, std::span<std::byte>(untouched).first(untouched.size() - 1)), Errc::InvalidArgument);
+  ZT_CHECK(std::all_of(untouched.begin(), untouched.end(), [](std::byte b) { return b == std::byte{0xCD}; }));
+}
+
+ZT_TEST(h3_block, a_packed_block_holds_its_four_vectors_as_views_of_one_allocation_and_uploads_them_once) {
+  const BlockDims d = small_dims();
+  SyntheticWeights a(d, 61), b(d, 62);
+  const VectorLayout layout = packed_vector_layout(d);
+  host::Context ctx = mock_context();
+  Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(VectorUpload::Packed));
+  ZT_REQUIRE_OK(block);
+
+  // four views of one allocation, where the layout puts them, each as long as its vector; and each holds its own vector, the source's
+  // values bit for bit (fresh mock memory is 0xCD: a byte nobody wrote would show)
+  const host::Buffer& first = block.value().vector_buffer(VectorSlot::Norm1);
+  ZT_CHECK(first.is_view());
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const auto slot = static_cast<VectorSlot>(i);
+    const host::Buffer& view = block.value().vector_buffer(slot);
+    ZT_CHECK(view.is_view());
+    ZT_CHECK_EQ(view.raw(), first.raw());
+    ZT_CHECK_EQ(view.base_offset(), layout.offset[i]);
+    ZT_CHECK_EQ(view.size_bytes(), layout.bytes[i]);
+    ZT_CHECK(read_vector(ctx, view) == a.vec(slot));
+  }
+  // a transfer through a view stays inside it: the bytes after it are its neighbour's
+  {
+    std::vector<std::byte> too_many(static_cast<std::size_t>(layout.bytes[3] + 1));
+    ZT_CHECK_ERR(ctx.download(block.value().vector_buffer(VectorSlot::KNorm), 0, too_many), Errc::InvalidArgument);
+  }
+
+  // one upload for the four, by the block's own count
+  ZT_CHECK_EQ(block.value().vector_stats().uploads, std::uint64_t{1});
+  {
+    // and by the plugin's submissions, beside a separate block given the same reload: the layers move alike, and the vectors are one
+    // submission against four
+    host::Context other = mock_context();
+    Result<H3Block> separate = H3Block::create(other, d, DType::F32, a);  // the default
+    ZT_REQUIRE_OK(separate);
+    ZT_CHECK(!separate.value().vector_buffer(VectorSlot::Norm1).is_view());
+    ZT_CHECK_EQ(separate.value().vector_stats().uploads, std::uint64_t{4});
+    Result<host::CopyStats> packed_before = ctx.copy_stats(), separate_before = other.copy_stats();
+    ZT_REQUIRE_OK(packed_before);
+    ZT_REQUIRE_OK(separate_before);
+    ZT_REQUIRE_OK(block.value().reload(b));
+    ZT_REQUIRE_OK(separate.value().reload(b));
+    Result<host::CopyStats> packed_after = ctx.copy_stats(), separate_after = other.copy_stats();
+    ZT_REQUIRE_OK(packed_after);
+    ZT_REQUIRE_OK(separate_after);
+    const host::CopyStats packed = host::copy_stats_delta(packed_before.value(), packed_after.value());
+    const host::CopyStats apart = host::copy_stats_delta(separate_before.value(), separate_after.value());
+    ZT_CHECK_EQ(apart.submits - packed.submits, std::uint64_t{3});
+    // the range carries its padding: at these widths 640 bytes more cross than the vectors hold (none at Krea 2's, below)
+    ZT_CHECK_EQ(packed.submit_bytes - apart.submit_bytes, std::uint64_t{1024 - 384});
+    ZT_CHECK_EQ(block.value().vector_stats().uploads, std::uint64_t{2});
+    ZT_CHECK_EQ(separate.value().vector_stats().uploads, std::uint64_t{8});
+    ZT_CHECK_EQ(separate.value().vector_stats().staging_allocations, std::uint64_t{8});  // an encode buffer per vector
+    ZT_CHECK_EQ(separate.value().vector_stats().pack_buffer_bytes, std::uint64_t{0});
+  }
+  ZT_CHECK(holds_vectors(read_vectors(ctx, block.value()), b));
+
+  // the one staging buffer, made once: however many reloads follow, nothing more is staged on a new buffer
+  const H3Block::VectorStats stats = block.value().vector_stats();
+  ZT_CHECK_EQ(stats.staging_allocations, std::uint64_t{1});
+  ZT_CHECK_EQ(stats.pack_buffer_bytes, layout.range_bytes);
+  ZT_CHECK_EQ(stats.payload_bytes, std::uint64_t{2 * 384});
+  ZT_CHECK_EQ(stats.pad_bytes, std::uint64_t{2 * 640});
+  for (int r = 0; r < 5; ++r) ZT_REQUIRE_OK(block.value().reload(r % 2 == 0 ? a : b));
+  const H3Block::VectorStats again = block.value().vector_stats();
+  ZT_CHECK_EQ(again.uploads, std::uint64_t{7});
+  ZT_CHECK_EQ(again.staging_allocations, std::uint64_t{1});
+  ZT_CHECK_EQ(again.pack_buffer_bytes, layout.range_bytes);
+  ZT_CHECK_EQ(again.payload_bytes, std::uint64_t{7 * 384});
+  ZT_CHECK(holds_vectors(read_vectors(ctx, block.value()), a));  // the last of the five was a's
+}
+
+// A block made from each of a, b and c answers with out_a, out_b, out_c; a block made from a, reloaded with b then c, answers the same;
+// and the three as resident sets (set 0 the born one, sets 1 and 2 loaded through the same refills) answer the same. Packed or not.
+ZT_TEST(h3_block, a_packed_block_is_the_separate_block_bit_for_bit_over_reloads_and_resident_sets) {
+  const BlockDims d = small_dims();
+  SyntheticWeights a(d, 71), b(d, 72), c(d, 73);
+  const Sequence s = make_sequence(d, 10, 2, three_segments(), 151);
+  const auto source_for = [&](std::uint32_t j) {
+    return std::unique_ptr<BlockWeightSource>(new SyntheticWeights(d, j == 1 ? 72 : 73));
+  };
+  for (const DType act : {DType::F32, DType::BF16}) {
+    std::vector<std::vector<float>> separate;
+    for (const VectorUpload mode : {VectorUpload::Separate, VectorUpload::Packed}) {
+      host::Context ctx = mock_context();
+      Result<H3Block> block = H3Block::create(ctx, d, act, a, vector_options(mode));
+      ZT_REQUIRE_OK(block);
+      BlockRun run(ctx, d, act, s);
+      std::vector<std::vector<float>> outs;
+      outs.push_back(run(block.value()));
+      ZT_REQUIRE_OK(block.value().reload(b));
+      outs.push_back(run(block.value()));
+      ZT_REQUIRE_OK(block.value().reload(c));
+      outs.push_back(run(block.value()));
+      ZT_REQUIRE_OK(block.value().make_resident(3, source_for, {}));
+      for (std::uint32_t j = 0; j < 3; ++j) {
+        ZT_REQUIRE_OK(block.value().use_resident(j));
+        outs.push_back(run(block.value()));
+      }
+      ZT_REQUIRE_EQ(outs.size(), std::size_t{6});
+      if (mode == VectorUpload::Separate) {
+        separate = outs;
+        ZT_CHECK(separate[0] != separate[1]);
+        ZT_CHECK(separate[1] != separate[2]);
+      } else {
+        ZT_REQUIRE_EQ(separate.size(), outs.size());
+        for (std::size_t k = 0; k < outs.size(); ++k) ZT_CHECK(outs[k] == separate[k]);  // born, reloaded twice, three resident sets
+        ZT_CHECK_EQ(block.value().vector_stats().uploads, std::uint64_t{1 + 2 + 2});     // the block's, two reloads, sets 1 and 2
+      }
+    }
+  }
+}
+
+// The last vector one short: refused by the vector's name, and not one of the four was written, packed or not; a reload from good weights
+// writes all four.
+ZT_TEST(h3_block, every_vector_is_checked_before_any_is_written) {
+  const BlockDims d = small_dims();
+  SyntheticWeights a(d, 81), b(d, 82);
+  for (const VectorUpload mode : {VectorUpload::Separate, VectorUpload::Packed}) {
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(mode));
+    ZT_REQUIRE_OK(block);
+    const std::uint64_t uploads = block.value().vector_stats().uploads;
+    EditedWeights short_norm(b, LinearSlot::Qkv, nullptr, VectorSlot::KNorm, [](std::vector<float>& v) { v.pop_back(); });
+    ZT_CHECK_ERR_MSG(block.value().reload(short_norm), Errc::InvalidArgument, "attn.k_norm.weight");
+    ZT_CHECK_EQ(block.value().vector_stats().uploads, uploads);
+    ZT_CHECK(holds_vectors(read_vectors(ctx, block.value()), a));
+
+    // whole again: the four are written, as one upload or as four
+    ZT_REQUIRE_OK(block.value().reload(b));
+    ZT_CHECK(holds_vectors(read_vectors(ctx, block.value()), b));
+    ZT_CHECK_EQ(block.value().vector_stats().uploads, uploads + (mode == VectorUpload::Packed ? 1 : 4));
+  }
+}
+
+// The mock refuses the k-th upload after ZETHUS_MOCK_UPLOAD_FAIL_AT is set, once, after writing half its bytes: a copy the driver took in
+// pieces and refused the second. In a reload the layers go first and the vectors' range last (where that is, a good reload says), so half
+// the range holds the new block's Norm1 and Norm2 and the rest the old: not a set to run. The error comes back naming the vectors, and a
+// reload from good weights makes the block whole.
+ZT_TEST(h3_block, an_upload_the_device_refuses_half_way_is_reported_and_a_good_reload_makes_the_block_whole) {
+  const BlockDims d = small_dims();
+  SyntheticWeights a(d, 91), b(d, 92);
+  host::Context ctx = mock_context();
+  Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(VectorUpload::Packed));
+  ZT_REQUIRE_OK(block);
+  std::uint64_t uploads_per_reload = 0;
+  {
+    Result<host::CopyStats> before = ctx.copy_stats();
+    ZT_REQUIRE_OK(before);
+    ZT_REQUIRE_OK(block.value().reload(a));
+    Result<host::CopyStats> after = ctx.copy_stats();
+    ZT_REQUIRE_OK(after);
+    uploads_per_reload = host::copy_stats_delta(before.value(), after.value()).submits;
+    ZT_CHECK(uploads_per_reload > 1);  // the layers, and the range
+  }
+  const std::uint64_t uploads = block.value().vector_stats().uploads;  // a refused upload is not one of the block's
+  {
+    ScopedProcessVariable arm("ZETHUS_MOCK_UPLOAD_FAIL_AT", std::to_string(uploads_per_reload).c_str());
+    ZT_CHECK_ERR_MSG(block.value().reload(b), Errc::Device, "the four vectors");
+  }
+  ZT_CHECK_EQ(block.value().vector_stats().uploads, uploads);
+  const auto held = read_vectors(ctx, block.value());
+  ZT_CHECK(held[1] == b.vec(VectorSlot::Norm2));  // inside the first half of the range
+  ZT_CHECK(held[3] == a.vec(VectorSlot::KNorm));  // outside it
+  ZT_REQUIRE_OK(block.value().reload(b));
+  ZT_CHECK(holds_vectors(read_vectors(ctx, block.value()), b));
+  ZT_CHECK_EQ(block.value().vector_stats().uploads, uploads + 1);
+}
+
+// make_resident asks the caller's cancel before each set after the first. The sets loaded before the refusal are given back with the rest
+// of the table (each set's four buffers, or its one range), the born set comes back, and the block answers as it did.
+ZT_TEST(h3_block, a_resident_load_cancelled_gives_back_every_set_it_loaded_packed_or_not) {
+  const BlockDims d = small_dims();
+  SyntheticWeights a(d, 101);
+  const Sequence s = make_sequence(d, 10, 2, three_segments(), 161);
+  const auto source_for = [&](std::uint32_t j) {
+    return std::unique_ptr<BlockWeightSource>(new SyntheticWeights(d, 500 + j));
+  };
+  for (const VectorUpload mode : {VectorUpload::Separate, VectorUpload::Packed}) {
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(mode));
+    ZT_REQUIRE_OK(block);
+    BlockRun run(ctx, d, DType::F32, s);
+    const std::vector<float> expected = run(block.value());
+    ZT_REQUIRE_OK(block.value().reload(a));  // whatever a reload keeps (its rotation scratch), it keeps from here on
+    const std::uint64_t live = ctx.allocation_stats().live_bytes;
+
+    int asks = 0;
+    Status made = block.value().make_resident(5, source_for, [&] { return ++asks > 2; });  // sets 1 and 2 load; the third ask refuses
+    ZT_CHECK_ERR(made, Errc::Cancelled);
+    ZT_CHECK_EQ(asks, 3);
+    ZT_CHECK(!block.value().resident_ready());
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, live);
+    ZT_CHECK(run(block.value()) == expected);
+
+    // and it is whole: the same load, not interrupted
+    ZT_REQUIRE_OK(block.value().make_resident(3, source_for, {}));
+    ZT_REQUIRE_OK(block.value().use_resident(0));
+    ZT_CHECK(run(block.value()) == expected);
+    ZT_REQUIRE_OK(block.value().use_resident(2));
+    ZT_CHECK(run(block.value()) != expected);
+    ZT_REQUIRE_OK(block.value().use_resident(0));
+    ZT_CHECK(run(block.value()) == expected);
+  }
+}
+
+// A device with room for the born block and for the next resident set's layers, but not for its vectors' range: the plugin's refusal
+// comes back (OutOfMemory) with the set and the vectors named, the half-loaded set is given back, the born set is whole, and the same
+// block loads on a device with room.
+ZT_TEST(h3_block, a_packed_range_the_device_has_no_room_for_is_refused_by_name_and_leaves_the_born_set_whole) {
+  const BlockDims d = small_dims();
+  SyntheticWeights a(d, 111), b(d, 112);
+  const VectorLayout layout = packed_vector_layout(d);
+  const Sequence s = make_sequence(d, 10, 2, three_segments(), 171);
+  const auto source_for = [&](std::uint32_t j) {
+    return std::unique_ptr<BlockWeightSource>(new SyntheticWeights(d, 500 + j));
+  };
+
+  // what the block holds once it has run, and what one more resident set takes: measured on a device with room
+  std::uint64_t held = 0, per_set = 0;
+  {
+    host::Context roomy = mock_context();
+    Result<H3Block> block = H3Block::create(roomy, d, DType::F32, a, vector_options(VectorUpload::Packed));
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(b));
+    BlockRun run(roomy, d, DType::F32, s);
+    ZT_REQUIRE_OK(block.value().run(run.in, false));
+    held = roomy.allocation_stats().live_bytes;
+    ZT_REQUIRE_OK(block.value().make_resident(2, source_for, {}));
+    per_set = roomy.allocation_stats().live_bytes - held;
+    ZT_CHECK(per_set > layout.range_bytes);
+  }
+  {
+    const ScopedProcessVariable capacity("ZETHUS_MOCK_MEMORY_BYTES",
+                                         std::to_string(held + (per_set - layout.range_bytes) + layout.range_bytes / 2).c_str());
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(VectorUpload::Packed));
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().reload(b));
+    BlockRun run(ctx, d, DType::F32, s);
+    const std::vector<float> expected = run(block.value());
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, held);
+    Status made = block.value().make_resident(2, source_for, {});
+    ZT_CHECK_ERR(made, Errc::OutOfMemory);
+    if (!made.ok()) {
+      ZT_CHECK(made.error().message.find("resident set 1") != std::string::npos);
+      ZT_CHECK(made.error().message.find("vectors") != std::string::npos);
+    }
+    ZT_CHECK(!block.value().resident_ready());
+    ZT_CHECK_EQ(ctx.allocation_stats().live_bytes, held);  // the set whose range was refused is gone whole
+    ZT_CHECK(run(block.value()) == expected);
+  }
+  {
+    host::Context ctx = mock_context();
+    Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(VectorUpload::Packed));
+    ZT_REQUIRE_OK(block);
+    ZT_REQUIRE_OK(block.value().make_resident(3, source_for, {}));
+    ZT_CHECK(block.value().resident_ready());
+    ZT_REQUIRE_OK(block.value().use_resident(1));
+    ZT_CHECK_EQ(block.value().vector_stats().uploads, std::uint64_t{1 + 2});  // the block's, sets 1 and 2
+    ZT_REQUIRE_OK(block.value().use_resident(0));
+  }
+}
+
+// The shape this is for: a block of Krea 2's hidden and head widths uploads exactly 50,176 bytes for its four vectors, once per weight
+// set, with no padding.
+ZT_TEST(h3_block, a_block_of_kreas_widths_uploads_exactly_50176_bytes_for_its_vectors_once) {
+  const BlockDims d = krea_vector_dims();
+  SyntheticWeights a(d, 121), b(d, 122);
+  host::Context ctx = mock_context();
+  Result<H3Block> block = H3Block::create(ctx, d, DType::F32, a, vector_options(VectorUpload::Packed));
+  ZT_REQUIRE_OK(block);
+  H3Block::VectorStats stats = block.value().vector_stats();
+  ZT_CHECK_EQ(stats.uploads, std::uint64_t{1});
+  ZT_CHECK_EQ(stats.payload_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(stats.pad_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(stats.pack_buffer_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(block.value().vector_buffer(VectorSlot::Norm1).size_bytes(), std::uint64_t{24576});
+  ZT_CHECK_EQ(block.value().vector_buffer(VectorSlot::KNorm).size_bytes(), std::uint64_t{512});
+  ZT_REQUIRE_OK(block.value().reload(b));
+  stats = block.value().vector_stats();
+  ZT_CHECK_EQ(stats.uploads, std::uint64_t{2});
+  ZT_CHECK_EQ(stats.payload_bytes, std::uint64_t{2 * 50176});
+  ZT_CHECK_EQ(stats.pad_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(stats.staging_allocations, std::uint64_t{1});
+  ZT_CHECK(holds_vectors(read_vectors(ctx, block.value()), b));
 }
 
 ZT_TEST(h3_block, runs_again_over_other_lengths_and_layouts) {

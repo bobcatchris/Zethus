@@ -108,6 +108,39 @@ const char* vector_slot_name(VectorSlot slot) noexcept {
   return index < kVectorNames.size() ? kVectorNames[index] : "?";
 }
 
+VectorLayout packed_vector_layout(const BlockDims& dims) noexcept {
+  VectorLayout layout;
+  std::uint64_t at = 0;
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const std::uint64_t bytes = static_cast<std::uint64_t>(vector_width(static_cast<VectorSlot>(i), dims)) * kAuxBytes;
+    layout.offset[i] = at;
+    layout.bytes[i] = bytes;
+    layout.payload_bytes += bytes;
+    at = round_up(at + bytes, kVectorAlign);
+  }
+  layout.range_bytes = at;
+  return layout;
+}
+
+Status pack_vectors(const VectorLayout& layout, const std::array<std::span<const float>, kVectorSlotCount>& values, std::span<std::byte> out) {
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    if (static_cast<std::uint64_t>(values[i].size()) * kAuxBytes != layout.bytes[i]) {
+      return make_error(Errc::InvalidArgument, strf("vector '%s' has %llu values, the layout has %llu", vector_slot_name(static_cast<VectorSlot>(i)),
+                                                    static_cast<unsigned long long>(values[i].size()),
+                                                    static_cast<unsigned long long>(layout.bytes[i] / kAuxBytes)));
+    }
+  }
+  if (out.size() < layout.range_bytes) {
+    return make_error(Errc::InvalidArgument, strf("the four vectors' range is %llu bytes and the buffer holds %llu",
+                                                  static_cast<unsigned long long>(layout.range_bytes), static_cast<unsigned long long>(out.size())));
+  }
+  std::fill_n(out.begin(), static_cast<std::ptrdiff_t>(layout.range_bytes), std::byte{0});  // the padding: a vector's bytes are all written below
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    std::memcpy(out.data() + layout.offset[i], values[i].data(), static_cast<std::size_t>(layout.bytes[i]));
+  }
+  return {};
+}
+
 // ------------------------------------------------------------------------------------------ weight sources
 
 Result<ltx25::EncodedLinear> BlockWeightSource::linear_encoded(LinearSlot slot, DType storage) {
@@ -263,14 +296,34 @@ Result<RopeTables> RopeTables::create(host::Context& context, const BlockDims& d
 
 // ======================================================================================================= Impl
 
+// The four norm vectors of one weight set: what the run reads, by VectorSlot. Separate (BlockOptions::vector_upload), every block's default:
+// four allocations. Packed: one allocation (the arena) the four are views of, and `range`, a view of the whole of it, which is what an upload
+// writes. A weight set is one VectorSet - the working set, the standby set, each resident set - and the active and the standby vectors are
+// never views of one allocation: a plugin tracks an asynchronous upload's ownership by buffer (the shared kit refuses a copy into a buffer
+// that work queued after its mark still reads, and a run reading the active views would be that work).
+struct VectorSet {
+  std::vector<host::Buffer> slot;     // by VectorSlot, float32
+  std::optional<host::Arena> arena;   // packed: the one allocation
+  std::optional<host::Buffer> range;  // packed: the whole allocation, for the uploads alone
+};
+
+using Vectors = std::array<std::vector<float>, kVectorSlotCount>;
+
 struct H3Block::Impl : StageOps {
   Impl(host::Context& context, const BlockDims& block_dims, DType activation, BlockOptions block_options)
       : StageOps(context, activation, std::move(block_options), block_dims.heads, block_dims.head_dim, block_dims.norm_eps, "H3 block"),
-        dims(block_dims) {}
+        dims(block_dims),
+        vector_layout(packed_vector_layout(block_dims)) {}
 
   BlockDims dims;
   std::vector<std::optional<LinearDevice>> linears;  // by LinearSlot; the AdaLN slot is empty in a block made without AdaLN, the gate slot without a gate
-  std::vector<host::Buffer> vectors;                  // by VectorSlot, float32
+  // The four norm vectors of the working weight set (VectorSet), and how they go up: decided at create (BlockOptions::vector_upload). Packed,
+  // the one pack buffer is made here with the block and every upload writes the range from it.
+  VectorSet vectors;
+  VectorLayout vector_layout{};
+  bool packed_vectors{false};
+  std::vector<std::byte> pack_bytes_;
+  H3Block::VectorStats vector_stats_;
   bool adaln{true};
   // H3Block::set_adaln_skipped: reload and prefetch leave the AdaLN layer's buffers as they are, and a run takes its modulation from the caller
   bool adaln_skipped{false};
@@ -304,7 +357,7 @@ struct H3Block::Impl : StageOps {
   std::vector<Segment> segments;
 
   const LinearDevice& layer(LinearSlot s) const { return *linears[index_of(s)]; }
-  const host::Buffer& vec(VectorSlot s) const { return vectors[index_of(s)]; }
+  const host::Buffer& vec(VectorSlot s) const { return vectors.slot[index_of(s)]; }
 
   // ---- operations the plugin ABI has no name for, and the ones with a flag the shared StageOps does not carry
   // dst = rms_norm(src) * norm * (1 + scale) + shift for every Segment, with the AdaLN row's chunks `scale_chunk` and `shift_chunk`.
@@ -356,6 +409,15 @@ struct H3Block::Impl : StageOps {
   bool resident_ready() const noexcept;
   Result<LinearDevice> allocate_like(const LinearDevice& like, const std::string& what);
 
+  // A weight set's vectors with nothing in them yet: four buffers, or (packed) one allocation with the four views and the whole-range view
+  // carved from it. `what` names the set in a refusal.
+  Result<VectorSet> make_vector_set(const std::string& what) const;
+  // The four vectors of `weights`, each read and checked against the block's widths: an error names the vector, and comes before any is written.
+  Result<Vectors> fetch_vectors(BlockWeightSource& weights);
+  // The vectors of `weights` into `set`: four uploads when separate, one of the packed range when packed; on the copy stream after
+  // `after_mark` when `async` (the rule of upload_into_async), synchronously otherwise. Timed into vector_stats_.
+  Status upload_vectors(VectorSet& set, BlockWeightSource& weights, bool async, std::uint64_t after_mark);
+
   // Weight streaming that overlaps the compute (H3Block::prefetch): a second set of the layers' and vectors' buffers, written on the plugin's
   // copy stream while `linears` and `vectors` are read by the run, and swapped in by activate_prefetched.
   // Resident weight sets (TransformerOptions::resident_blocks via H3Block::make_resident): every model block's layers
@@ -364,10 +426,10 @@ struct H3Block::Impl : StageOps {
   // streaming block has: the blocks run one at a time, so fifty scratch sets (some nine gigabytes on the image models)
   // would only push the card's dedicated reading into the spill guard's verdict.
   std::vector<std::vector<std::optional<LinearDevice>>> resident_sets_;  // by block index, then LinearSlot
-  std::vector<std::vector<host::Buffer>> resident_vectors_;              // by block index, then VectorSlot
+  std::vector<VectorSet> resident_vectors_;                                 // by block index
   std::uint32_t resident_set_{kNoResidentSet};                                    // the set currently swapped into `linears`
   std::vector<std::optional<LinearDevice>> standby_linears;  // by LinearSlot, like `linears`; empty until the first prefetch
-  std::vector<host::Buffer> standby_vectors;                  // by VectorSlot
+  VectorSet standby_vectors;                                  // empty until the first prefetch
   bool standby_ready{false};                                  // a prefetch's uploads are queued and the set has not been activated
   // An NVFP4 model (some layer of the block was decoded from NVFP4 codes by the device): its layers that are not W8A8 layers stream ahead too, through
   // the layer's own standby (StageOps::prefetch_nvfp4_layer for the 4-bit layers, prefetch_layer for the 16-bit ones that sit beside them), and the
@@ -1394,25 +1456,7 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
     if (Status s = refill_encoded_layer(*linears[i], what, layer.value(), shape.out, shape.in); !s.ok()) return s;
     ++decoded.host_layers;
   }
-  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
-    const auto slot = static_cast<VectorSlot>(i);
-    const std::string what = strf("vector '%s'", vector_slot_name(slot));
-    Result<std::vector<float>> values = weights.vector(slot);
-    if (!values) {
-      Error e = std::move(values).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
-    if (values.value().size() != vector_width(slot, dims)) {
-      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
-                                                    static_cast<unsigned long long>(values.value().size()), vector_width(slot, dims)));
-    }
-    if (Status s = upload_into(vectors[i], kAux, values.value()); !s.ok()) {
-      Error e = std::move(s).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
-  }
+  if (Status s = upload_vectors(vectors, weights, false, 0); !s.ok()) return s;  // synchronously, into the working set
   if (!adaln_skipped) adaln_stale = false;  // every layer, the AdaLN one included, is this block's
   if (nvfp4_model || any_w4a8()) {
     // the decodes this reload queued read the resident cache's arenas and its scratch: what a prefetch's copies into those wait for (see activation_mark)
@@ -1443,7 +1487,7 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
   if (standby_linears.empty()) {  // the second set, shaped like the first; its contents come from the copies below
     const auto abandon = [this](Error e) {
       standby_linears.clear();
-      standby_vectors.clear();
+      standby_vectors = {};
       return e;
     };
     standby_linears.reserve(kLinearSlotCount);
@@ -1459,16 +1503,10 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
       if (!made) return abandon(std::move(made).take_error());
       standby_linears.push_back(std::move(made).value());
     }
-    standby_vectors.reserve(kVectorSlotCount);
-    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
-      Result<host::Buffer> buffer = ctx->allocate(std::max<std::uint64_t>(vectors[i].size_bytes(), 16));
-      if (!buffer) {
-        Error e = std::move(buffer).take_error();
-        e.message = strf("vector '%s': %s", vector_slot_name(static_cast<VectorSlot>(i)), e.message.c_str());
-        return abandon(std::move(e));
-      }
-      standby_vectors.push_back(std::move(buffer).value());
-    }
+    // its own allocation when packed: never the active set's (VectorSet)
+    Result<VectorSet> made = make_vector_set("the standby set");
+    if (!made) return abandon(std::move(made).take_error());
+    standby_vectors = std::move(made).value();
   }
 
   std::optional<std::uint64_t> run_mark;  // taken after the work queued so far, once, by the first layer kept as codes that needs it
@@ -1534,25 +1572,7 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     }
     if (Status s = refill_int8_layer_async(*standby_linears[i], what, quantized.value(), shape.out, shape.in, after_mark); !s.ok()) return s;
   }
-  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
-    const auto slot = static_cast<VectorSlot>(i);
-    const std::string what = strf("vector '%s'", vector_slot_name(slot));
-    Result<std::vector<float>> values = weights.vector(slot);
-    if (!values) {
-      Error e = std::move(values).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
-    if (values.value().size() != vector_width(slot, dims)) {
-      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
-                                                    static_cast<unsigned long long>(values.value().size()), vector_width(slot, dims)));
-    }
-    if (Status s = upload_into_async(standby_vectors[i], kAux, values.value(), after_mark); !s.ok()) {
-      Error e = std::move(s).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
-  }
+  if (Status s = upload_vectors(standby_vectors, weights, true, after_mark); !s.ok()) return s;  // on the copy stream, into the standby set
   standby_ready = true;
   return {};
 }
@@ -1650,6 +1670,14 @@ bool H3Block::adaln_skipped() const noexcept { return impl_->adaln_skipped; }
 
 H3Block::WeightDecodeCounts H3Block::weight_decode_counts() const noexcept { return impl_->decoded; }
 
+H3Block::VectorStats H3Block::vector_stats() const noexcept { return impl_->vector_stats_; }
+
+const host::Buffer& H3Block::vector_buffer(VectorSlot slot) const {
+  // a block has its four vectors from create on (make_resident and use_resident change which set, never how many), and VectorSlot has no
+  // value outside them
+  return impl_->vectors.slot[index_of(slot)];
+}
+
 bool H3Block::flash_supported(const host::Context& context, std::uint32_t head_dim) {
   zethus_op_desc d = host::make_op_desc();
   d.kind = ZETHUS_OP_FLASH_ATTN;
@@ -1662,6 +1690,112 @@ bool H3Block::flash_supported(const host::Context& context, std::uint32_t head_d
   d.attn_key_rows = 16;
   return context.op_check(d).ok();
 }
+
+Result<Vectors> H3Block::Impl::fetch_vectors(BlockWeightSource& weights) {
+  Vectors values;
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    const auto slot = static_cast<VectorSlot>(i);
+    const std::string what = strf("vector '%s'", vector_slot_name(slot));
+    Result<std::vector<float>> value = weights.vector(slot);
+    if (!value) {
+      Error e = std::move(value).take_error();
+      e.message = what + ": " + e.message;
+      return e;
+    }
+    if (value.value().size() != vector_width(slot, dims)) {
+      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
+                                                    static_cast<unsigned long long>(value.value().size()), vector_width(slot, dims)));
+    }
+    values[i] = std::move(value).value();
+  }
+  return values;
+}
+
+Result<VectorSet> H3Block::Impl::make_vector_set(const std::string& what) const {
+  const auto fail = [&what](Error e) {
+    e.message = what + ", the vectors: " + e.message;
+    return e;
+  };
+  VectorSet set;
+  set.slot.reserve(kVectorSlotCount);
+  if (!packed_vectors) {
+    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(vector_layout.bytes[i], 16));
+      if (!made) return fail(std::move(made).take_error());
+      set.slot.push_back(std::move(made).value());
+    }
+    return set;
+  }
+  Result<host::Arena> arena = host::Arena::create(*ctx, vector_layout.range_bytes);
+  if (!arena) return fail(std::move(arena).take_error());
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+    Result<host::Buffer> view = arena.value().carve(vector_layout.offset[i], vector_layout.bytes[i]);
+    if (!view) return fail(std::move(view).take_error());
+    set.slot.push_back(std::move(view).value());
+  }
+  Result<host::Buffer> range = arena.value().carve(0, arena.value().size_bytes());
+  if (!range) return fail(std::move(range).take_error());
+  set.range.emplace(std::move(range).value());
+  set.arena.emplace(std::move(arena).value());
+  return set;
+}
+
+Status H3Block::Impl::upload_vectors(VectorSet& set, BlockWeightSource& weights, bool async, std::uint64_t after_mark) {
+  using Clock = std::chrono::steady_clock;
+  const auto nanoseconds = [](Clock::time_point from, Clock::time_point to) {
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count());
+  };
+  const auto upload = [&](const host::Buffer& dst, std::span<const std::byte> bytes) {
+    return async ? ctx->upload_async(dst, 0, bytes, after_mark) : ctx->upload(dst, 0, bytes);
+  };
+  // every vector read and checked before the first is written
+  const Clock::time_point begun = Clock::now();
+  Result<Vectors> fetched = fetch_vectors(weights);
+  if (!fetched) return std::move(fetched).take_error();
+  const Vectors& values = fetched.value();
+  const Clock::time_point read = Clock::now();
+  vector_stats_.source_ns += nanoseconds(begun, read);
+  if (!packed_vectors) {
+    // what upload_into does, with a clock either side of the staging
+    Clock::time_point at = read;
+    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
+      const std::vector<std::byte> bytes = encode(kAux, values[i]);
+      const Clock::time_point staged = Clock::now();
+      vector_stats_.pack_ns += nanoseconds(at, staged);
+      Status s = upload(set.slot[i], bytes);
+      at = Clock::now();
+      vector_stats_.upload_ns += nanoseconds(staged, at);
+      if (!s.ok()) {
+        Error e = std::move(s).take_error();
+        e.message = strf("vector '%s': %s", vector_slot_name(static_cast<VectorSlot>(i)), e.message.c_str());
+        return e;
+      }
+      ++vector_stats_.uploads;
+      vector_stats_.payload_bytes += bytes.size();
+      ++vector_stats_.staging_allocations;
+    }
+    return {};
+  }
+  // the one pack buffer, filled from the four sources and sent as the range
+  std::array<std::span<const float>, kVectorSlotCount> views{};
+  for (std::size_t i = 0; i < kVectorSlotCount; ++i) views[i] = values[i];
+  if (Status s = pack_vectors(vector_layout, views, std::span<std::byte>(pack_bytes_)); !s.ok()) return s;  // not after fetch_vectors
+  const Clock::time_point staged = Clock::now();
+  vector_stats_.pack_ns += nanoseconds(read, staged);
+  Status s = upload(*set.range, std::span<const std::byte>(pack_bytes_));
+  const Clock::time_point ended = Clock::now();
+  vector_stats_.upload_ns += nanoseconds(staged, ended);
+  if (!s.ok()) {
+    Error e = std::move(s).take_error();
+    e.message = "the four vectors: " + e.message;
+    return e;
+  }
+  ++vector_stats_.uploads;
+  vector_stats_.payload_bytes += vector_layout.payload_bytes;
+  vector_stats_.pad_bytes += vector_layout.range_bytes - vector_layout.payload_bytes;
+  return {};
+}
+
 
 // The device buffers of a layer shaped like `like`, empty until the refill writes them: the int8 rows and their scales
 // (a W4A8 layer's rows are decoded into the same shape at its birth, so it is int8-shaped here), or the dense weight in
@@ -1730,16 +1864,13 @@ Status H3Block::Impl::make_resident(std::uint32_t blocks,
       }
       fresh[i].emplace(std::move(made).value());
     }
-    std::vector<host::Buffer> fresh_vectors;
-    fresh_vectors.reserve(kVectorSlotCount);
-    for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
-      Result<host::Buffer> made = ctx->allocate(std::max<std::uint64_t>(resident_vectors_[0][i].size_bytes(), 16));
-      if (!made) {
-        give_up();
-        return std::move(made).take_error();
-      }
-      fresh_vectors.push_back(std::move(made).value());
+    // the fresh set's own vectors: four buffers, or its own allocation (never a resident set's)
+    Result<VectorSet> made_vectors = make_vector_set(what_for(j));
+    if (!made_vectors) {
+      give_up();
+      return std::move(made_vectors).take_error();
     }
+    VectorSet fresh_vectors = std::move(made_vectors).value();
     std::swap(linears, fresh);
     std::swap(vectors, fresh_vectors);
     const std::unique_ptr<BlockWeightSource> source = source_for(j);
@@ -1785,7 +1916,7 @@ Status H3Block::Impl::use_resident(std::uint32_t index) {
       return gate != nullptr && gate[0] != 0;
     }();
     if (trace) {
-      std::fprintf(stderr, "[h3set] use %u: linears %zu slots, vectors %zu buffers", index, linears.size(), vectors.size());
+      std::fprintf(stderr, "[h3set] use %u: linears %zu slots, vectors %zu buffers", index, linears.size(), vectors.slot.size());
       std::fputc(10, stderr);
     }
   }
@@ -1813,6 +1944,26 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   impl->adaln = with_adaln;
   impl->gated = with_gate;
   impl->int8_bias_allowed = impl->options.int8_bias;
+
+  // The four norm vectors, separate or one packed range (BlockOptions::vector_upload): the option, else - where a creator opted in to the
+  // diagnostic - the environment variable, else separate, the verified path. Decided once, here: the pack buffer is made with the block.
+  {
+    using Mode = BlockOptions::VectorUpload;
+    Mode mode = impl->options.vector_upload;
+    if (mode == Mode::Auto) {
+      mode = Mode::Separate;
+      if (const char* text = std::getenv("ZETHUS_VECTOR_PACK"); text != nullptr) {
+        const std::string_view named(text);
+        if (named == "packed") mode = Mode::Packed;
+      }
+    }
+    impl->packed_vectors = mode == Mode::Packed;
+    if (impl->packed_vectors) {
+      impl->pack_bytes_.assign(static_cast<std::size_t>(impl->vector_layout.range_bytes), std::byte{0});
+      ++impl->vector_stats_.staging_allocations;
+      impl->vector_stats_.pack_buffer_bytes = impl->vector_layout.range_bytes;
+    }
+  }
 
   // W8A8 or W8A16 for the int8 layers: the option, else the diagnostic environment variable, else W8A8 where the source and the backend allow
   // it (decided once, here, because the two keep different bytes on the device).
@@ -2010,24 +2161,12 @@ Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, D
   }  // the layer's host copy is gone here, before the next one is read
 
   host::trace_mark("h3b_linears_done");
-  // the four norm weights, float32 on the device
-  impl->vectors.reserve(kVectorSlotCount);
-  for (std::size_t i = 0; i < kVectorSlotCount; ++i) {
-    const auto slot = static_cast<VectorSlot>(i);
-    const std::string what = strf("vector '%s'", vector_slot_name(slot));
-    Result<std::vector<float>> values = weights.vector(slot);
-    if (!values) {
-      Error e = std::move(values).take_error();
-      e.message = what + ": " + e.message;
-      return e;
-    }
-    if (values.value().size() != vector_width(slot, dims)) {
-      return make_error(Errc::InvalidArgument, strf("%s has %llu values, expected %u", what.c_str(),
-                                                    static_cast<unsigned long long>(values.value().size()), vector_width(slot, dims)));
-    }
-    Result<host::Buffer> buffer = impl->upload_new(kAux, values.value());
-    if (!buffer) return std::move(buffer).take_error();
-    impl->vectors.push_back(std::move(buffer).value());
+  // the four norm weights, float32 on the device: four buffers and four uploads, or one range and one (BlockOptions::vector_upload)
+  {
+    Result<VectorSet> set = impl->make_vector_set("the block");
+    if (!set) return std::move(set).take_error();
+    if (Status s = impl->upload_vectors(set.value(), weights, false, 0); !s.ok()) return std::move(s).take_error();
+    impl->vectors = std::move(set).value();
   }
 
   // one rotation matrix per ConvRot group in use, in the activation type (its entries are exact in every float type)

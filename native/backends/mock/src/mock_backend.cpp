@@ -24,6 +24,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -73,12 +74,20 @@ std::string mock_architecture() {
   return text.empty() ? std::string("host") : text;
 }
 
-// 4 GiB, unless the process sets ZETHUS_MOCK_MEMORY_MB, which is read as each context is made (so that a test can give the contexts it makes a size of
+// 4 GiB, unless the process sets ZETHUS_MOCK_MEMORY_BYTES or ZETHUS_MOCK_MEMORY_MB, each read as each context is made. The bytes name the size to
+// the byte (what a test needs to refuse one allocation of a known size among smaller ones) and beat the mebibytes; a value that is no positive
+// number of bytes is no size. The mebibytes are read as each context is made (so that a test can give the contexts it makes a size of
 // their own for the length of a scope): the whole-model tests of the families whose blocks hold a gigabyte or more each (MiniMax H3 in float32 keeps the
 // streaming block, the token refiner's block and the resident layers at once, about 4.2 GB) need a larger pretend device, and the host that runs them has
 // the memory to back it; the tests of what a create does when the device is full need a small one. A value that does not parse as a positive number of MiB
 // leaves the default.
 std::uint64_t mock_memory_bytes() {
+  const std::string exact = process_env("ZETHUS_MOCK_MEMORY_BYTES");
+  if (!exact.empty() && exact[0] >= '0' && exact[0] <= '9') {  // a count of bytes: a sign is no count (strtoull would take "-4")
+    char* end = nullptr;
+    const unsigned long long bytes = std::strtoull(exact.c_str(), &end, 10);
+    if (end != exact.c_str() && *end == '\0' && bytes > 0) return static_cast<std::uint64_t>(bytes);
+  }
   const std::string text = process_env("ZETHUS_MOCK_MEMORY_MB");
   if (!text.empty()) {
     char* end = nullptr;
@@ -190,6 +199,32 @@ class MockContext final : public DeviceContext {
     return {};
   }
 
+  // Fault injection for the host tests, in the family of the refused synchronize. ZETHUS_MOCK_UPLOAD_FAIL_AT=k, read at every upload like the
+  // mock's other test switches: the k-th upload (synchronous or not) on every mock context of the process after the value is new fails once,
+  // as a copy the driver took in pieces and refused the second: its first half is written, the rest is not, and the record is the faulting
+  // GEMMs' (a device error). Unset, empty or a value that is not a positive number above zero disarms. h3_block_test (a packed vector range
+  // refused half way) and h3_w8a8_block_test (a standby refill refused) are what it exists for.
+  std::optional<Error> refused_upload(void* device_dst, const void* host_src, std::uint64_t bytes) {
+    const std::string gate = process_env("ZETHUS_MOCK_UPLOAD_FAIL_AT");
+    if (gate.empty()) {
+      upload_fault_arm_.clear();
+      upload_fault_left_ = 0;
+      return std::nullopt;
+    }
+    if (upload_fault_arm_ != gate) {
+      upload_fault_arm_ = gate;
+      upload_fault_left_ = std::atoi(gate.c_str());
+    }
+    if (upload_fault_left_ > 0 && --upload_fault_left_ == 0) {
+      std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes / 2));
+      Error e = make_error(Errc::Device, "injected upload failure: the copy was refused after half its bytes");
+      e.vendor_api = "mock_fault_injection";
+      e.vendor_code = 4244;
+      return e;
+    }
+    return std::nullopt;
+  }
+
   Result<void*> allocate(std::uint64_t bytes) override {
     if (bytes > capacity_ - used_) {
       return make_error(Errc::OutOfMemory, strf("the mock device has %llu bytes free; %llu were requested",
@@ -254,6 +289,7 @@ class MockContext final : public DeviceContext {
   // The mock has one stream and no staging ring: a copy is a memcpy made at once, so a call is a submission, and the ring's fields of CopyStats
   // stay at zero. Counted where the copy is made, as a device backend counts where it hands the copy to the driver.
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override {
+    if (std::optional<Error> refused = refused_upload(device_dst, host_src, bytes)) return std::move(refused).value();
     std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes));
     ++copies_.sync_uploads;
     copies_.sync_upload_bytes += bytes;
@@ -266,6 +302,7 @@ class MockContext final : public DeviceContext {
   // upload_async request (`calls`) that it makes at once, which satisfies every rule of ABI 1.10.
   Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) override {
     (void)after_mark;
+    if (std::optional<Error> refused = refused_upload(device_dst, host_src, bytes)) return std::move(refused).value();
     std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes));
     ++copies_.calls;
     copies_.bytes += bytes;
@@ -315,6 +352,8 @@ class MockContext final : public DeviceContext {
   const bool faults_enabled_;
   std::string sync_fault_arm_;   // ZETHUS_MOCK_SYNC_FAIL_AT as last read (synchronize, above)
   int sync_fault_left_{0};       // synchronizes left until the armed one fails
+  std::string upload_fault_arm_;  // ZETHUS_MOCK_UPLOAD_FAIL_AT as last read (refused_upload, above)
+  int upload_fault_left_{0};      // uploads left until the armed one fails
   CopyStats copies_;             // what this context's copies cost (copy_stats, above)
 };
 

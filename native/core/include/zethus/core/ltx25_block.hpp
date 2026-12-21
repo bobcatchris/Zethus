@@ -189,6 +189,15 @@ struct BlockOptions {
   // on the card, 104 to 128 and 102 to 123 TOPS at FastH3's shapes) and then the backend's first that fits. When it is empty the
   // environment variable ZETHUS_H3_INT8_GEMM names one.
   std::string int8_gemm_implementation;
+  // How an H3 block's four norm vectors (Norm1, Norm2, QNorm, KNorm; float32 whatever the activation type) go up (h3_block.hpp says what each
+  // way is: VectorLayout, H3Block::VectorStats). Separate: four buffers of their own and four uploads, as every block always has. Packed: one
+  // allocation per weight set (the working set, the standby set, each resident set), the four as views of it at aligned offsets, and one upload
+  // of the whole range per reload - one driver submission where there were four. The bytes on the device are the same and no kernel changes.
+  // Separate is the default: the verified path, and no block in the tree is made otherwise. Auto leaves it to the environment variable
+  // ZETHUS_VECTOR_PACK ("packed" opts in; anything else is separate), a diagnostic knob and not a setting, for a creator that wants the
+  // choice made per run - until a device receipt has shown the packed range is the separate buffers bit for bit and one physical copy.
+  enum class VectorUpload : std::uint8_t { Separate, Auto, Packed };
+  VectorUpload vector_upload{VectorUpload::Separate};
   // How an H3 block normalises and rotates its q and k (ABI 1.11). The reference is the chain of the engine's own graph, kept as separate
   // operations: a weighted RMS norm over every head, a product with the exchange matrix, two products with the expanded cos and sin tables and
   // a sum (five passes over q, and five over k, each of them a round trip through memory). HEAD_ROPE does all of it in one pass over each

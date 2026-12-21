@@ -36,6 +36,8 @@
 // Not thread safe. The context must outlive the block and the tables.
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -109,6 +111,26 @@ inline constexpr std::size_t kVectorSlotCount = 4;
 // "mlp.fc2" and "attn.gate_proj"; "norm1.weight", "norm2.weight", "attn.q_norm.weight" and "attn.k_norm.weight".
 const char* linear_slot_name(LinearSlot slot) noexcept;
 const char* vector_slot_name(VectorSlot slot) noexcept;
+
+// The four norm vectors of one weight set in one allocation (BlockOptions::vector_upload Packed), for a block of `dims`: Norm1 and Norm2 are
+// the hidden width and QNorm and KNorm the head width, each float32. Every vector starts at a multiple of kVectorAlign bytes from the range's
+// start and after the last one's end, and the range ends at the next multiple, so the bytes between and after the vectors are padding, which
+// goes up as zero. The arithmetic is 64-bit throughout: the widest widths a block can be given do not wrap. At Krea 2's widths (two
+// 6,144-element and two 128-element vectors) that is 50,176 payload bytes and no padding at all.
+inline constexpr std::uint64_t kVectorAlign = 256;
+struct VectorLayout {
+  std::array<std::uint64_t, kVectorSlotCount> offset{};  // bytes from the range's start, by VectorSlot
+  std::array<std::uint64_t, kVectorSlotCount> bytes{};   // each vector's own
+  std::uint64_t payload_bytes{0};                        // the four together, before any padding
+  std::uint64_t range_bytes{0};                          // the whole range
+};
+VectorLayout packed_vector_layout(const BlockDims& dims) noexcept;
+
+// Writes the four vectors into `out` (at least `layout.range_bytes` long) where the layout puts them: float32, the source's values as they
+// came (the bytes encode() has always made for them), and zero in the padding whatever `out` held. Errc::InvalidArgument, and nothing
+// written, for a vector that is not as wide as the layout's or an `out` too short. Both are exposed so a host test can pin the layout and
+// the packing without a device.
+Status pack_vectors(const VectorLayout& layout, const std::array<std::span<const float>, kVectorSlotCount>& values, std::span<std::byte> out);
 
 // Where a block's weights come from. A source decodes one layer at a time; the block uploads it and drops it before asking for the next.
 class BlockWeightSource {
@@ -375,6 +397,25 @@ class H3Block {
     std::uint64_t fp4_layers{0};
   };
   WeightDecodeCounts weight_decode_counts() const noexcept;
+
+  // What the norm vectors' uploads have cost the host since the block was made, by the block's own clock (steady_clock; counted whatever the
+  // backend, and only timed: nothing waits for them). A job that keeps its blocks reads it before and after and reports the difference.
+  struct VectorStats {
+    std::uint64_t uploads{0};              // upload calls that carried vectors: four per weight set when separate, one when packed
+    std::uint64_t payload_bytes{0};        // the vectors' own bytes in them
+    std::uint64_t pad_bytes{0};            // the zeroed alignment bytes after them (packed only)
+    std::uint64_t source_ns{0};            // reading the four vectors from the source and checking their widths
+    std::uint64_t pack_ns{0};              // writing them staged: into the pack buffer (packed) or into an encode buffer each (separate)
+    std::uint64_t upload_ns{0};            // in the upload calls: the plugin's staging into its own memory, and the enqueue
+    std::uint64_t staging_allocations{0};  // host buffers made to stage them: one for the block's life when packed, one per vector when separate
+    std::uint64_t pack_buffer_bytes{0};    // the pack buffer's size (0 when separate)
+  };
+  VectorStats vector_stats() const noexcept;
+
+  // The buffer the run reads the vector `slot` from (float32): an allocation of its own, or when packed the slot's view of the weight set's
+  // range (is_view, base_offset: host::Buffer). For a diagnostic or a test that reads a vector back. It belongs to the set the block holds
+  // at the time: make_resident and use_resident change which set that is.
+  const host::Buffer& vector_buffer(VectorSlot slot) const;
 
   // Weight streaming that overlaps the compute (ABI 1.10). reload waits for the device and then moves the next block's weights while the
   // device idles; this moves them while the device still computes, into a second set of device buffers:

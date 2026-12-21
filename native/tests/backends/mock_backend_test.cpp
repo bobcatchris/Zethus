@@ -205,6 +205,36 @@ ZT_TEST(mock_backend, the_pretend_device_has_the_size_the_process_names_when_the
   ZT_CHECK_ERR_MSG(refused, Errc::OutOfMemory, "the mock device has 0 bytes free; 1 were requested");
 }
 
+// ZETHUS_MOCK_MEMORY_BYTES names the size to the byte (a test that refuses one allocation of a known size among smaller ones needs that
+// fineness): read as each context is made like the mebibytes, and it beats them. No number of bytes is no size.
+ZT_TEST(mock_backend, the_pretend_device_can_be_sized_to_the_byte) {
+  if (std::getenv("ZETHUS_MOCK_MEMORY_BYTES") != nullptr) ZT_SKIP("ZETHUS_MOCK_MEMORY_BYTES is set in this environment");
+  const std::uint64_t mib = std::uint64_t{1} << 20;
+  const ScopedProcessVariable coarse("ZETHUS_MOCK_MEMORY_MB", "3");
+  {
+    const ScopedProcessVariable bytes("ZETHUS_MOCK_MEMORY_BYTES", "5000");
+    auto ctx = mock_plugin().create_context(0);
+    ZT_REQUIRE_OK(ctx);
+    const auto info = ctx.value().info();
+    ZT_REQUIRE_OK(info);
+    ZT_CHECK_EQ(info.value().total_memory_bytes, std::uint64_t{5000});
+    auto most = ctx.value().allocate(4000);
+    ZT_REQUIRE_OK(most);
+    ZT_CHECK_ERR(ctx.value().allocate(1001), Errc::OutOfMemory);
+    auto rest = ctx.value().allocate(1000);
+    ZT_REQUIRE_OK(rest);
+    ZT_CHECK_ERR(ctx.value().allocate(1), Errc::OutOfMemory);
+  }
+  for (const char* no_size : {"0", "-4", "banana"}) {
+    const ScopedProcessVariable named("ZETHUS_MOCK_MEMORY_BYTES", no_size);
+    auto ctx = mock_plugin().create_context(0);
+    ZT_REQUIRE_OK(ctx);
+    const auto info = ctx.value().info();
+    ZT_REQUIRE_OK(info);
+    ZT_CHECK_EQ(info.value().total_memory_bytes, 3 * mib);  // the mebibytes stand
+  }
+}
+
 ZT_TEST(mock_backend, fresh_buffers_are_not_zeroed) {
   // Device memory has no defined contents; the mock poisons it so a test that assumed zeros fails.
   Fixture f = Fixture::make(mock_plugin(), true);

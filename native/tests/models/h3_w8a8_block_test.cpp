@@ -1046,6 +1046,176 @@ ZT_TEST(h3_w8a8, only_a_block_of_w8a8_layers_streams_ahead) {
   }
 }
 
+// ------------------------------------------------------- the vectors, packed, streamed ahead (BlockOptions::vector_upload)
+//
+// A block that streams ahead has two weight sets. With BlockOptions::vector_upload Packed each set's four vectors are views of that set's
+// own allocation, never of one allocation between the active set and the standby set: a plugin tracks an asynchronous upload's ownership
+// by buffer (the kit refuses a copy into a buffer that work queued after its mark still reads, and a run reading the active views would be
+// that work; and it refuses a run on a buffer whose async copy no fence has covered). Checked here on the mock:
+//   * a chain streamed ahead with packed vectors is the reloaded chain bit for bit, one vector upload per weight set;
+//   * while the standby range's copy is queued and unfenced, the active set runs on untouched (the same output bit for bit);
+//   * a refill of the range the device refuses half way stages nothing: nothing to activate, the active set runs on as it was, and the
+//     next good prefetch is the reloaded block bit for bit.
+
+// A streaming block as make_streaming_block makes it, with its vectors packed.
+Result<H3Block> make_packed_streaming_block(Rig& rig, BlockWeightSource& from) {
+  BlockOptions options;
+  options.int8_linear = Mode::W8A8;
+  options.vector_upload = BlockOptions::VectorUpload::Packed;
+  return H3Block::create(rig.ctx, rig.dims, rig.act, from, options, /*with_adaln=*/false, /*with_gate=*/false);
+}
+
+ZT_TEST(h3_w8a8, a_chain_streamed_ahead_with_packed_vectors_is_the_reloaded_chain_bit_for_bit) {
+  const BlockDims d = w8a8_dims();
+  constexpr std::size_t kBlocks = 4;
+  std::vector<W8A8Weights> sources;
+  for (std::size_t i = 0; i < kBlocks; ++i) sources.emplace_back(d, 160 + i);
+  Rig rig(DType::BF16);
+  const Sequence& s = rig.seq;
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(s.temb_rows) * kModalities, 161);
+  const std::size_t elements = static_cast<std::size_t>(s.tokens) * d.hidden;
+
+  BlockInputs in;  // every run is on the one resident buffer, which no download ends: the work stays queued behind the host
+  in.tokens = s.tokens;
+  in.modulation = modulation;
+  in.segments = s.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+
+  struct Chain {
+    std::vector<float> out;
+    H3Block::VectorStats vectors;
+  };
+  // ahead = false: block i's weights are reloaded after the run of block i - 1. ahead = true: they are queued behind that run, into the set
+  // the block before it read (its mark is `before`), and switched to by the fence.
+  const auto chain = [&](bool ahead) {
+    Result<H3Block> block = make_packed_streaming_block(rig, sources[0]);
+    ZT_REQUIRE_OK(block);
+    ZT_CHECK(!block.value().has_prefetched());
+    host::Buffer hidden = upload_stream(rig.ctx, s.x);
+    in.hidden = &hidden;
+    std::uint64_t before = 0;
+    for (std::size_t i = 0; i < kBlocks; ++i) {
+      if (i > 0) {
+        if (ahead) {
+          ZT_REQUIRE(block.value().has_prefetched());
+          ZT_REQUIRE_OK(block.value().activate_prefetched());
+          ZT_CHECK(!block.value().has_prefetched());
+        } else {
+          ZT_REQUIRE_OK(block.value().reload(sources[i]));
+        }
+      }
+      ZT_REQUIRE_OK(block.value().run(in, false));
+      if (ahead && i + 1 < kBlocks) {
+        Result<std::uint64_t> mark = rig.ctx.mark();
+        ZT_REQUIRE_OK(mark);
+        ZT_REQUIRE_OK(block.value().prefetch(sources[i + 1], before));
+        ZT_CHECK(block.value().has_prefetched());
+        before = mark.value();
+      }
+    }
+    Chain result;
+    result.out = read_stream(rig.ctx, hidden, elements);
+    result.vectors = block.value().vector_stats();
+    in.hidden = nullptr;
+    return result;
+  };
+
+  const Chain serial = chain(false), streamed = chain(true);
+  ZT_CHECK(serial.out == streamed.out);  // the same blocks on the same values: not a bit apart
+  ZT_CHECK(serial.out != s.x);
+  // the four vectors of every weight set the chain used went up in one upload each: the block's own, then one per block after the first
+  ZT_CHECK_EQ(serial.vectors.uploads, std::uint64_t{kBlocks});
+  ZT_CHECK_EQ(streamed.vectors.uploads, std::uint64_t{kBlocks});
+  ZT_CHECK_EQ(streamed.vectors.staging_allocations, std::uint64_t{1});
+  ZT_CHECK_EQ(serial.vectors.payload_bytes, streamed.vectors.payload_bytes);
+
+  // the chain is sensitive to the weights it is given: another set in the middle is another stream
+  std::swap(sources[1], sources[2]);
+  ZT_CHECK(chain(true).out != serial.out);
+}
+
+ZT_TEST(h3_w8a8, a_packed_standby_range_awaiting_its_fence_is_not_the_active_set_and_a_refused_one_stages_nothing) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights w0(d, 170), w1(d, 171);
+  Rig rig(DType::BF16);
+  // every run starts from the sequence's x (no resident stream), bringing the modulation a block without AdaLN takes
+  Result<RopeTables> rope = RopeTables::create(rig.ctx, rig.dims, rig.act, rig.seq.tokens, rig.seq.cos, rig.seq.sin);
+  ZT_REQUIRE_OK(rope);
+  const std::vector<float> modulation = make_modulation(d, static_cast<std::size_t>(rig.seq.temb_rows) * kModalities, 172);
+  BlockInputs in;
+  in.tokens = rig.seq.tokens;
+  in.x = rig.seq.x;
+  in.modulation = modulation;  // the span names the vector: it must outlive every run below
+  in.segments = rig.seq.segments;
+  in.rope = &rope.value();
+  in.attention = Attention::Dense;
+  const auto run = [&](H3Block& block) {
+    Result<BlockResult> r = block.run(in, false);
+    ZT_REQUIRE_OK(r);
+    return r.value().x;
+  };
+
+  // what a block of each source answers, made from it
+  const std::vector<float> out0 = [&] {
+    Result<H3Block> made = make_packed_streaming_block(rig, w0);
+    ZT_REQUIRE_OK(made);
+    return run(made.value());
+  }();
+  const std::vector<float> out1 = [&] {
+    Result<H3Block> made = make_packed_streaming_block(rig, w1);
+    ZT_REQUIRE_OK(made);
+    return run(made.value());
+  }();
+  ZT_CHECK(out0 != out1);
+
+  Result<H3Block> block = make_packed_streaming_block(rig, w0);
+  ZT_REQUIRE_OK(block);
+  const auto answer = [&]() { return run(block.value()); };
+  ZT_CHECK(answer() == out0);
+  Result<std::uint64_t> after_block_0 = rig.ctx.mark();
+  ZT_REQUIRE_OK(after_block_0);
+
+  // a good prefetch, counted: its last upload is the vectors' range
+  std::uint64_t uploads_per_prefetch = 0;
+  {
+    Result<host::CopyStats> before = rig.ctx.copy_stats();
+    ZT_REQUIRE_OK(before);
+    ZT_REQUIRE_OK(block.value().prefetch(w1, after_block_0.value()));
+    Result<host::CopyStats> after = rig.ctx.copy_stats();
+    ZT_REQUIRE_OK(after);
+    uploads_per_prefetch = host::copy_stats_delta(before.value(), after.value()).calls;
+    ZT_CHECK(uploads_per_prefetch > 1);  // the layers, and the range
+    ZT_CHECK(block.value().has_prefetched());
+    // the standby range's copy is queued and no fence has covered it: it is another allocation, and the active set runs on untouched
+    ZT_CHECK(answer() == out0);
+  }
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_CHECK(answer() == out1);
+
+  // the mock refuses the range's upload after half its bytes: the standby layers hold the new rows and half its range the new vectors,
+  // and none of it is read
+  Result<std::uint64_t> after_block_1 = rig.ctx.mark();
+  ZT_REQUIRE_OK(after_block_1);
+  {
+    const EnvVariable arm("ZETHUS_MOCK_UPLOAD_FAIL_AT", std::to_string(uploads_per_prefetch));
+    ZT_CHECK_ERR_MSG(block.value().prefetch(w0, after_block_1.value()), Errc::Device, "the four vectors");
+  }
+  ZT_CHECK(!block.value().has_prefetched());
+  ZT_CHECK_ERR_MSG(block.value().activate_prefetched(), Errc::Internal, "without a prefetched block");
+  ZT_CHECK(answer() == out1);
+
+  // the next good prefetch is what a reload gives, bit for bit
+  Result<std::uint64_t> after_run = rig.ctx.mark();
+  ZT_REQUIRE_OK(after_run);
+  ZT_REQUIRE_OK(block.value().prefetch(w0, after_run.value()));
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_REQUIRE_OK(block.value().activate_prefetched());
+  ZT_CHECK(answer() == out0);
+}
+
 // ----------------------------------------------------------------------------------------------- the transformer streaming ahead
 
 // A FastH3-shaped synthetic model: AdaLN curves (a table, and a float32 AdaLN layer for each block and the final layer), blocks of int8 layers.
