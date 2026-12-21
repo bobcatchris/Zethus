@@ -7,7 +7,6 @@ the memory manager's module global still names a manager. This probe pins the in
   A. `engine_bridge.device_counters` reads each figure from the runtime when it runs: two different fake runtimes give two different answers
      (no default, no stamp), and a figure that cannot be read is ABSENT, never 0.
   B. CUDA absent gives `{"cuda_available": False}` and nothing else about the device.
-  C. `last_offload_obj_is_none` follows the manager's module global both ways.
   D. `EngineWorker._teardown_job` still does what it did (gc, synchronize, empty_cache once and in that order, lock released, `job_released`
      emitted) and the event now carries `device_after_teardown`; a counters failure drops the key and the event is still emitted.
   E. `_flush_worker_vram` reports what it does and adds `device_after_flush`.
@@ -108,11 +107,6 @@ MUTANTS: dict[str, tuple[str, list[tuple[str, str]], str]] = {
         except Exception:
             out["inactive_split_mb"] = 0.0""")],
         "A3"),
-    "manager-assumed-clear": (
-        "backend/app/engine/engine_bridge.py",
-        [('out["last_offload_obj_is_none"] = getattr(manager, "last_offload_obj", None) is None',
-          'out["last_offload_obj_is_none"] = True')],
-        "C1"),
     "counters-off-the-event": (
         "backend/app/engine/worker.py",
         [('**({"device_after_teardown": device} if device else {})', "**({})")],
@@ -362,28 +356,17 @@ def main(modules=None) -> int:
           "inactive_split_mb" not in no_stats and no_stats.get("allocated_mb") == 5.0 and no_stats.get("reserved_mb") == 6.0, str(no_stats))
     check("A4 allocated unreadable: no allocated_mb and no reserved_mb key is invented",
           "allocated_mb" not in no_alloc and "reserved_mb" not in no_alloc, str(no_alloc))
-    with patch.dict(sys.modules, {}):
-        held = sys.modules.pop("mmgp.offload", None)        # the manager's module not loaded at all
-        try:
-            absent = engine_bridge.device_counters(fake_torch(allocated=1 * MB))
-        finally:
-            if held is not None:
-                sys.modules["mmgp.offload"] = held
-    check("A5 the manager's module is not loaded: last_offload_obj_is_none is ABSENT, never invented True",
-          "last_offload_obj_is_none" not in absent, str(absent))
+    # handoff 2026-12-20: no memory manager runs in this process (its package left the tree), and the counters no longer look for one -
+    # not even when a module of that name sits in the table
+    with patch.dict(sys.modules, fake_mmgp(object())):
+        planted = engine_bridge.device_counters(fake_torch(allocated=1 * MB))
+    check("A5 no memory manager's state is reported: last_offload_obj_is_none is never written, not even with a module of that name planted",
+          "last_offload_obj_is_none" not in planted, str(planted))
 
     # B. no CUDA
     with patch.dict(sys.modules, fake_mmgp(None)):
         off = engine_bridge.device_counters(fake_torch(available=False, allocated=1 * MB))
     check("B1 CUDA absent: exactly {'cuda_available': False}", off == {"cuda_available": False}, str(off))
-
-    # C. the manager global, both ways
-    with patch.dict(sys.modules, fake_mmgp(object())):
-        named = engine_bridge.device_counters(fake_torch())
-    with patch.dict(sys.modules, fake_mmgp(None)):
-        cleared = engine_bridge.device_counters(fake_torch())
-    check("C1 a manager still named: last_offload_obj_is_none False", named.get("last_offload_obj_is_none") is False, str(named))
-    check("C2 the global cleared: last_offload_obj_is_none True", cleared.get("last_offload_obj_is_none") is True, str(cleared))
 
     # D. _teardown_job
     calls: list[str] = []

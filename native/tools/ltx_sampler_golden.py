@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden tensors for the LTX 2.5 Distilled sampler, recorded from the engine's own denoising loop.
 
 The native core runs the distilled sampler: the sigma schedule, the conversion of the transformer's velocity into a denoised

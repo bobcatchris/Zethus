@@ -28,14 +28,12 @@ def _note(name, text):
 
 # --------------------------------------------------------------- VRAM telemetry
 def pinned_registered_mb():
-    """MiB of host RAM the memory manager has locked in place for the GPU (rings and pinned blocks), or None before the manager is
-    loaded. Read from its own counter without importing it, so a monitor thread never waits on a model load. The vendored engine
-    keeps the total in ``mmgp.pinned.total_bytes``; the reference stack's ``mmgp.offload.total_pinned_bytes`` is the fallback."""
-    pinned_mod = sys.modules.get("mmgp.pinned")
-    total = getattr(pinned_mod, "total_bytes", None)
-    if total is None:
-        total = getattr(sys.modules.get("mmgp.offload"), "total_pinned_bytes", None)
-    return None if total is None else round(total / (1024 * 1024), 1)
+    """MiB of host RAM a memory manager has locked in place for the GPU (rings and pinned blocks): None, always.
+
+    The Python memory manager was the only thing that locked RAM that way, and it left the tree with the Python engine
+    (handoff 2026-12-20). The field stays on the wire (``vram_pinned_registered_mb``) and on the receipts, absent as it was before
+    a manager loaded; the pinned figure a job holds is the framework allocator's alone (:func:`pinned_allocator_mb`)."""
+    return None
 
 
 def pinned_allocator_mb():

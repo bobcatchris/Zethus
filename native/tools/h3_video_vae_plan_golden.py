@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden numbers for the geometry of the MiniMax H3 video VAE's decode, taken from the engine's own code.
 
 The native decode (native/core/src/h3_video_vae_plan.cpp) has to put the right latent frames into the right windows, tile and stitch the

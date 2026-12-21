@@ -396,8 +396,12 @@ class EngineWorker:
 
         The VRAM cap is the card's own: 2 GB left to the desktop and never above 85 % of what is
         installed, which keeps the guard honest on a 12, 16, 24 or 48 GB card. ``ZETHUS_VRAM_CAP_MB``
-        still pins it. The attention list is what this build can actually run here, so the studio does
-        not offer Veda on a card whose kernels are missing."""
+        still pins it. The attention list names every mode the Studio may pick (``config.ATTENTION_MODES``), the list
+        the settings endpoint serves. What a family may use is its manifest's declared list, which the gateway checks,
+        and each family runs on the attention its own pipeline implements (``attention_resolved`` on the receipt); the
+        core refuses an explicit selection at its settings queue. This list used to be cut down to the modes whose
+        Python attention kernels imported on this host; those kernels are gone, and so is the module that carried
+        their availability."""
         torch = self.torch()
         props = torch.cuda.get_device_properties(0)
         total_mb = round(props.total_memory / (1024 * 1024), 1)
@@ -405,13 +409,7 @@ class EngineWorker:
         cuda = torch.version.cuda
         vendor = "AMD" if hip else ("NVIDIA" if cuda else "other")
         backend = "rocm" if hip else ("cuda" if cuda else "cpu")
-        modes = ["auto", "flash", "sdpa"]
-        try:
-            from shared.attention import ATTENTION_MODE_AVAILABILITY
-            modes = ["auto"] + [m for m in ("veda", "flash", "sage", "sdpa")
-                                if ATTENTION_MODE_AVAILABILITY.get(m, {}).get("supported", m in ("flash", "sdpa"))]
-        except Exception:
-            pass
+        modes = list(config.ATTENTION_MODES)                  # "auto" first, as config orders them
         # "flash" on ROCm resolves to the from-scratch WMMA kernel; elsewhere the portable path is the
         # one that cannot crash (owner msg-010: a non-RDNA3 card falls back to SDPA)
         platform = "flash" if (hip and engine_bridge.rocm_flash_supported(str(getattr(props, "gcnArchName", "")))) else "sdpa"

@@ -81,12 +81,9 @@ set "HSA_OVERRIDE_GFX_VERSION=11.0.0"
 set "MIOPEN_DEBUG_ENABLE_AI_IMMED_MODE_FALLBACK=0"
 set "MIOPEN_FIND_MODE=FAST"
 set "MIOPEN_DEBUG_CONV_DIRECT_NAIVE_CONV_FWD=0"
-set "WGP_SYNC_TRANSFERS=1"
 set "WGP_VAE_NOMIOPEN=0"
 set "WGP_WAN_LIGHT_VAE=1"
 
-REM Engine switches (defaults in app/config.py; see app/engine/rocm_pacing.py for pacing knobs)
-set ZETHUS_HOLD_MARGIN_MB=2048
 REM Default port 31100 (Navi 31): uncommon by design so nothing else squats on it.
 if not defined ZETHUS_PORT set ZETHUS_PORT=31100
 if not defined ZETHUS_HOST set ZETHUS_HOST=0.0.0.0

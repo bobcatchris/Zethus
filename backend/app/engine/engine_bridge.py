@@ -17,7 +17,6 @@ import base64
 import io
 import json
 import os
-import sys
 import time
 from pathlib import Path
 
@@ -67,7 +66,6 @@ _ROCM_ENV_DEFAULTS = {
     # lines in 22 of the 44 W4 stack logs (all three-dimensional, one solver) came with the group name set.
     "MIOPEN_DEBUG_3D_CONV_IMPLICIT_GEMM_HIP_FWD_XDLOPS_AI_HEUR": "0",
     "FLASH_ATTENTION_TRITON_AMD_ENABLE": "TRUE",
-    "WGP_SYNC_TRANSFERS": "1",        # WDDM/ROCm flip race: synchronous staging waves
     "WGP_HIP_FLASH": "1",             # the Python engine's RDNA3 WMMA flash kernel (deleted); "0" on a host whose GPUs are not gfx11 (rocm_environment_defaults)
     "WGP_ROWNORM_KERNELS": "1",       # fused q/k RMSNorm + fp32-affine LayerNorm Triton kernels
     "WGP_ARGON_EPILOGUE": "1",        # bias + GELU fused into the int8 GEMM epilogue
@@ -166,9 +164,6 @@ def set_environment_defaults() -> None:
     for key, value in rocm_environment_defaults().items():
         os.environ.setdefault(key, value)
     os.environ.setdefault("ZETHUS_FP8_TRITON_CACHE", fp8_triton_cache_default())  # REFERENCE_ENGINE: the kernel's own variable name
-    root = str(config.REFERENCE_ENGINE_ROOT)
-    if root not in sys.path:
-        sys.path.insert(0, root)
     _env_done = True
 
 
@@ -1583,8 +1578,7 @@ def device_counters(torch=None) -> dict:
     """Z-444 instrumentation (read-only, no behavior change): what the runtime itself says is held on the device right now.
 
     ``allocated_mb`` is live tensors (a reference still holds them), ``reserved_mb`` is the caching allocator's blocks (what
-    ``empty_cache()`` should have returned), ``inactive_split_mb`` is reserved space pinned by a live neighbour (fragmentation), and
-    ``last_offload_obj_is_none`` says whether the memory manager's module global still names a manager after its ``release()``.
+    ``empty_cache()`` should have returned) and ``inactive_split_mb`` is reserved space pinned by a live neighbour (fragmentation).
     Each key is read when this runs, from the runtime; a key that cannot be read is absent, not zero. Worker-side only (lazy imports)."""
     out: dict = {}
     try:
@@ -1602,10 +1596,6 @@ def device_counters(torch=None) -> dict:
             pass
     except Exception:
         pass
-    import sys                                              # noqa: PLC0415 - stdlib, already loaded
-    manager = sys.modules.get("mmgp.offload")               # read it, never import it: a reading must not load a package,
-    if manager is not None:                                 # and a manager can only be alive if its module is loaded
-        out["last_offload_obj_is_none"] = getattr(manager, "last_offload_obj", None) is None
     return out
 
 

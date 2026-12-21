@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden numbers for the Qwen3-VL vision tower of the MiniMax H3 text encoder, taken from the engine's own modules on the CPU.
 
 native/core/src/h3_vision.cpp turns a picture into what the language model is shown of it: the merged visual tokens and the three deep-stack feature maps. The

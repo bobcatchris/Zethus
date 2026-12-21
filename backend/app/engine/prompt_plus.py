@@ -9,9 +9,15 @@ the per-family instruction sheets (:func:`instructions`), the cut-out paragraph 
 (:func:`gen_params_for`, :data:`MAX_NEW_TOKENS`), :func:`strip_any_thinking` and :func:`duration_sentence` (Z-648; the native route does
 not carry a clip length to the enhancer yet, see ``probe_z648_enhancer_duration.py``).
 
-Pure Python: no torch, no engine.
+Pure Python: no torch, and nothing of the reference engine is imported - its sheets are read from their files with
+:func:`reference_sheet` (they live in modules that load torch and loaded the memory manager).
 """
 from __future__ import annotations
+
+import ast
+
+from .. import config
+
 
 # Z-387: the settled cap (Argon 00:41) - the 768 was the model card's limit, not a budget
 MAX_NEW_TOKENS = 320         # the Qwen Image 2.1 definition's limit for a rewritten prompt
@@ -145,11 +151,50 @@ LTX2_ENHANCED_IMAGE_PROMPT = (
 )
 
 
+def reference_sheet(relative: str, name: str) -> str:
+    """One sheet of the reference engine's prompt text: the module-level string called ``name`` in
+    ``backend/engine/<relative>``, read from the file with ast and never imported.
+
+    A sheet is a string literal, or a name already read joined to one (``GENERATION = COMMON + '...'``). Anything
+    else a module assigns (a compiled pattern, a call) is skipped: no sheet reads it."""
+    path = config.REFERENCE_ENGINE_ROOT / relative
+    values: dict[str, str] = {}
+
+    def text_of(node: ast.AST) -> str:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name):
+            return values[node.id]
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return text_of(node.left) + text_of(node.right)
+        raise ValueError("not plain text")
+
+    for node in ast.parse(path.read_text(encoding="utf-8-sig")).body:
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            targets = [node.target.id]
+        else:
+            continue
+        try:
+            value = text_of(node.value)
+        except (ValueError, KeyError):
+            continue
+        for target in targets:
+            values[target] = value
+    if name not in values:
+        raise LookupError(f"{path}: no plain-text sheet named {name}")
+    return values[name]
+
+
+QWEN_ENHANCER = "models/qwen21/enhancer.py"
+PROMPT_UTILS = "shared/prompt_enhancer/prompt_enhance_utils.py"
+
+
 def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool = False, cutout: bool = False, has_image: bool = False) -> str:
     """What the writer is told: model-specific and kind-specific instructions (Z-160)."""
     if cutout:
-        from models.qwen21.enhancer import COMMON
-        return COMMON + CUTOUT_TARGET
+        return reference_sheet(QWEN_ENHANCER, "COMMON") + CUTOUT_TARGET
 
     fam = (family or "").lower()
 
@@ -169,21 +214,13 @@ def instructions(family: str = "qwen21_turbo", kind: str = "image", is_i2v: bool
     # Qwen 2.1 Image
     if fam.startswith("qwen"):
         if has_image:
-            from shared.prompt_enhancer.prompt_enhance_utils import IT2I_VISUAL_PROMPT
-            return IT2I_VISUAL_PROMPT
-        from models.qwen21.enhancer import GENERATION
-        return GENERATION
+            return reference_sheet(PROMPT_UTILS, "IT2I_VISUAL_PROMPT")
+        return reference_sheet(QWEN_ENHANCER, "GENERATION")
 
     # Wan 2.1 / 2.2 and default video
-    from shared.prompt_enhancer.prompt_enhance_utils import (
-        IT2V_CINEMATIC_PROMPT,
-        IT2I_VISUAL_PROMPT,
-        T2I_VISUAL_PROMPT,
-        T2V_CINEMATIC_PROMPT,
-    )
     if kind == "video" or is_i2v or fam.startswith("wan"):
-        return IT2V_CINEMATIC_PROMPT if (is_i2v or has_image) else T2V_CINEMATIC_PROMPT
-    return IT2I_VISUAL_PROMPT if has_image else T2I_VISUAL_PROMPT
+        return reference_sheet(PROMPT_UTILS, "IT2V_CINEMATIC_PROMPT" if (is_i2v or has_image) else "T2V_CINEMATIC_PROMPT")
+    return reference_sheet(PROMPT_UTILS, "IT2I_VISUAL_PROMPT" if has_image else "T2I_VISUAL_PROMPT")
 
 
 def duration_sentence(seconds) -> str:

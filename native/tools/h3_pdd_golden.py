@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden PDD grids, sampling plans, schedules and fused heads for the native FastH3 port, taken from the engine's own code.
 
 FastH3 Omni is a student distilled onto a fine time grid (32 intervals, scaled to [0, 0.999]); its final layer holds one output head per fine

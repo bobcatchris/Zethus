@@ -1,4 +1,9 @@
-"""Unit probe (CPU only, torch-free): verifies per-model Prompt+ instruction templates (Z-160).
+"""Unit probe (CPU only): verifies per-model Prompt+ instruction templates (Z-160).
+
+The reference sheets are imported here from the vendored engine by module - the oracle - and compared with what
+``prompt_plus.instructions()`` returns, which reads them from their files (ast, never imported). ``shared.prompt_enhancer`` loads
+torch at import, so this probe needs an interpreter that has torch (CPU is enough); tools/ops/probe_mmgp_free.py B5 is the
+run under the blocker that refuses the vendored engine.
 
 Asserts that prompt_plus.instructions() returns the exact expected template across families:
 - h3_fl2va / FastH3: 3-line FL2VA structure (integrated_multimodal_description, overall_soundscape, non_diegetic_music)
@@ -19,8 +24,11 @@ if zethus_path.exists() and str(zethus_path) not in sys.path:
     sys.path.insert(0, str(zethus_path))
 
 from app.engine import prompt_plus
-from models.qwen21.enhancer import COMMON, GENERATION
-from shared.prompt_enhancer.prompt_enhance_utils import (
+
+# the vendored engine's root, for this probe's own reference imports (importing `app` no longer puts it on the path)
+sys.path.insert(0, str(ROOT / "backend" / "engine"))
+from models.qwen21.enhancer import COMMON, GENERATION  # noqa: E402
+from shared.prompt_enhancer.prompt_enhance_utils import (  # noqa: E402
     IT2I_VISUAL_PROMPT,
     IT2V_CINEMATIC_PROMPT,
     T2I_VISUAL_PROMPT,

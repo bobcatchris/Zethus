@@ -4,16 +4,20 @@
 The Python memory manager (``mmgp``: offload, its allocator, safetensors2) served the Python pipelines. Every model stage is the
 native core's now, so nothing on a job path may import it. CPU only: no card, no checkpoint, no core.
 
-  A  source, over backend/app: no module imports the memory manager in any form - ``import mmgp``, ``from mmgp import x``,
-     ``from engine.mmgp import x``, ``from engine import mmgp``, or ``importlib.import_module("mmgp...")`` - at module level
-     or inside a function; and no requirements file lists it. The outpaint helper chain the native media library is ported
-     from (native/tools/media_reference.py, an oracle) is the reference's, text for text.
+  A  source: the vendored package is absent from the tree (``backend/engine/mmgp``); no module under backend/app imports the
+     memory manager in any form - ``import mmgp``, ``from mmgp import x``, ``from engine.mmgp import x``, ``from engine import mmgp``,
+     or ``importlib.import_module("mmgp...")`` - at module level or inside a function; no requirements file lists it; and
+     (Section 2.3) no module under backend/app reaches the vendored engine at all: no import of one of its modules by the tree's
+     top-level names (``shared``, ``models``, ``defaults``, ``postprocessing``, ``engine``), no path put on ``sys.path``, no read of
+     the manager out of ``sys.modules``. Its text sheets are read from their files with ast, never imported. The outpaint helper
+     chain the native media library is ported from (native/tools/media_reference.py, an oracle) is the reference's, text for text.
   B  runtime, under an import blocker (a sitecustomize on the subprocess's path refuses the vendored engine's top-level
      names - mmgp, engine, shared, models - and records every attempt): the gateway package, the worker, the bridge, the H3
      pre-stage and the ipc package import; a job goes through the real gateway request, the real dispatch, the real client
      and the mock core (probe_native_only_generate); the real worker's run_job runs its standalone jobs and its teardown
      (probe_standalone_terminal_events); an LTX job with a guide clip and outpaint options goes through the real dispatch
-     seam as far as staging. Each run must pass and leave the blocker's log empty.
+     seam as far as staging; the Prompt+ reference sheets are read to their templates (probe_prompt_plus_instructions). Each
+     run must pass and leave the blocker's log empty.
   C  the gate catches what it is for: against a planted ``mmgp`` and ``engine.mmgp`` that import fine without the blocker,
      the blocker refuses both and records the attempts; and the source check reads every import form.
 
@@ -34,6 +38,13 @@ BACKEND = ROOT / "backend"
 APP = BACKEND / "app"
 MMGP = re.compile(r"^(mmgp|engine\.mmgp)(\.|$)")
 BY_NAME = re.compile(r"""import_module\(\s*['"](mmgp|engine\.mmgp)[.'"]""")
+# the vendored engine tree's top-level names (backend/engine: models, shared, defaults, postprocessing, and mmgp's own alias "engine")
+ENGINE_TOP = re.compile(r"^(shared|models|defaults|postprocessing|engine)(\.|$)")
+ENGINE_BY_NAME = re.compile(r"""import_module\(\s*['"](shared|models|defaults|postprocessing|engine)[.'"]""")
+MODULE_TABLE = re.compile(r"""sys\.modules\s*(?:\.get\(\s*|\[\s*)['"](mmgp|engine\.mmgp)(?:\.|['"])""")
+SYS_PATH = re.compile(r"\bsys\.path\.(?:insert|append|extend)\([^\n]*")
+# the one path write that is the gateway's own: main.py puts the backend root on the path so `app` imports when it is started as a script
+OWN_PATH = "sys.path.insert(0, _BACKEND_ROOT)"
 BLOCKED = ("mmgp", "engine", "shared", "models")
 SITE = '''"""Installed by probe_mmgp_free.py: refuse the vendored memory manager and the vendored engine, and record every attempt."""
 import os
@@ -84,6 +95,24 @@ def source_hits(text: str) -> list[str]:
     return sorted({m for n in ast.walk(ast.parse(text)) for m in mmgp_imports(n)} | set(BY_NAME.findall(text)))
 
 
+def engine_imports(node: ast.AST) -> list[str]:
+    """The vendored engine's modules one absolute import statement names by the tree's top-level name."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names if ENGINE_TOP.match(alias.name)]
+    if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+        return [node.module] if ENGINE_TOP.match(node.module) else []
+    return []
+
+
+def engine_hits(text: str) -> list[str]:
+    """Every way a module reaches the vendored engine: an import by its top-level name, a path on sys.path, the manager read from the module table."""
+    hits = {m for n in ast.walk(ast.parse(text)) for m in engine_imports(n)}
+    hits |= set(ENGINE_BY_NAME.findall(text)) | set(MODULE_TABLE.findall(text))
+    if any(OWN_PATH not in write for write in SYS_PATH.findall(text)):
+        hits.add("sys.path")
+    return sorted(hits)
+
+
 # -- A. the source ------------------------------------------------------------------------------------------------
 print("== A: the source under backend/app ==")
 offenders = [f"{path.relative_to(ROOT).as_posix()}: {', '.join(hits)}"
@@ -92,6 +121,15 @@ check("A1 no module under backend/app imports the memory manager, in any form, a
       not offenders, "; ".join(offenders))
 listed = [path.relative_to(ROOT).as_posix() for path in sorted(BACKEND.glob("requirements*.txt")) if re.search(r"(?i)mmgp", read(path))]
 check("A2 no requirements file lists it", not listed, ", ".join(listed))
+vendored = BACKEND / "engine" / "mmgp"
+check("A4 the vendored memory manager is absent from the tree (no backend/engine/mmgp package, no mmgp alias package beside it)",
+      not any(vendored.rglob("*.py")) and not any(vendored.rglob("*.pyc"))
+      and not list((BACKEND / "engine").glob("mmgp*")) and not (BACKEND / "mmgp.py").exists(),
+      f"still present: {[str(p.relative_to(ROOT)) for p in vendored.rglob('*')][:6]}")
+reaching = [f"{path.relative_to(ROOT).as_posix()}: {', '.join(hits)}"
+            for path in sorted(APP.rglob("*.py")) for hits in [engine_hits(read(path))] if hits]
+check("A5 no module under backend/app reaches the vendored engine: no import by the tree's top-level names, no path on sys.path, "
+      "no read of the manager out of sys.modules", not reaching, "; ".join(reaching))
 # the gateway has no outpaint code (owner, 2026-12-20: the video models need none); the arithmetic the native media library is
 # ported from is the oracle native/tools/media_reference.py, whose helper chain is a copy of the reference's and must stay so
 CHAIN = ("parse_outpainting_ratio", "_split_outpainting_padding", "resolve_outpainting_dims",
@@ -183,6 +221,22 @@ check("B4 an LTX job with a guide clip and outpaint options goes through the rea
       "and loads no torch: it reaches staging, attaches no adapter, and the bridge defines no outpaint name",
       code == 0 and not attempts and "DISPATCH True [] [] False" in tail,
       f"exit {code}; attempts {attempts}; {tail[-300:]}")
+# the reference sheets through the gateway's own reader, for every family and kind it routes (the template probe compares them with the
+# reference by importing it, which the blocker refuses by design: tools/ops/probe_prompt_plus_instructions.py runs outside the blocker)
+SHEETS = (
+    "from app.engine import prompt_plus as pp\n"
+    "cases = [('qwen21_turbo', 'image', {}), ('qwen21_turbo', 'image', {'cutout': True}), ('qwen21_turbo', 'image', {'has_image': True}),\n"
+    "         ('wan22', 'video', {}), ('wan22', 'video', {'is_i2v': True}), ('ltx25_uncensored', 'video', {}),\n"
+    "         ('ltx25_uncensored', 'video', {'is_i2v': True}), ('h3_fl2va', 'video', {}), ('ph3_image', 'image', {})]\n"
+    "texts = [pp.instructions(family=key[0], kind=key[1], **key[2]) for key in cases]\n"
+    "assert all(isinstance(text, str) and len(text) > 80 for text in texts), [len(t) for t in texts]\n"
+    "assert pp.CUTOUT_TARGET in texts[1] and pp.CUTOUT_TARGET not in texts[0]\n"
+    "assert texts[7] == pp.H3_FL2VA_PROMPT_INFOS and texts[8] == pp.H3_IMAGE_PROMPT_INSTRUCTIONS\n"
+    "print('SHEETS', len(texts))\n"
+)
+code, attempts, tail = run("prompt_plus_sheets", ["-c", SHEETS], BACKEND)
+check("B5 the Prompt+ reference sheets are read for every family and kind with the vendored engine refused (read from the files, never imported)",
+      code == 0 and not attempts and "SHEETS 9" in tail, f"exit {code}; attempts {attempts}; {tail[-300:]}")
 
 # -- C. the gate catches what it is for --------------------------------------------------------------------------
 print("== C: the gate's own proofs ==")
@@ -211,6 +265,16 @@ check("C4 the source check names a module that imports the memory manager when o
       and source_hits("import app.engine.worker\nfrom shared import kernels\n") == [], "a planted import was not read")
 drifted = read(BACKEND / "engine" / "shared" / "utils" / "utils.py").replace(
     "    if source_ratio < target_ratio:", "    if source_ratio <= target_ratio:", 1)
+check("C6 the engine check reads every form and nothing else",
+      engine_hits("import app.engine.worker\nfrom .. import config\nimport os\nfrom app import config\n") == []
+      and engine_hits("from shared.attention import ATTENTION_MODE_AVAILABILITY\nimport models\n") == ["models", "shared.attention"]
+      and engine_hits("import importlib\nimportlib.import_module('models.qwen21.enhancer')\n") == ["models"]
+      and engine_hits("root = str(config.REFERENCE_ENGINE_ROOT)\nsys.path.insert(0, root)\n") == ["sys.path"]
+      and engine_hits('import sys\nmanager = sys.modules.get("mmgp.offload")\n') == ["mmgp"]
+      and engine_hits("if str(BACKEND) not in sys.path:\n    sys.path.insert(0, _BACKEND_ROOT)\n") == []
+      and engine_hits("import sys\nsys.path.append(str(root / 'engine'))\n") == ["sys.path"],
+      str([engine_hits("from shared.attention import X\nimport models\n"), engine_hits("import sys\nsys.path.insert(0, root)\n"),
+           engine_hits('import sys\nsys.modules.get("mmgp.offload")\n')]))
 check("C5 the text parity reads a one-character drift red and names its function",
       drifted.count("if source_ratio <= target_ratio:") == 1
       and [k for k in CHAIN if function_texts(drifted, CHAIN).get(k) != ours.get(k)] == ["resolve_outpainting_dims"],

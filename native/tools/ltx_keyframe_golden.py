@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden video-stream states for LTX 2.5 jobs with a picture held at the first frame and/or guides (keyframes), recorded from the engine's own conditioning items.
 
 The native core holds the clip's first latent frame at a picture (FrameCondition: the engine's VideoConditionByLatentIndex) and gives the clip's last picture as a

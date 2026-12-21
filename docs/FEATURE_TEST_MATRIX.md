@@ -21,6 +21,15 @@ PARTS NOT RE-READ BY A SECOND READER (ZCode-1's list, MAILBOX line 96920, verbat
 > `probe_ltx_dtype` and `probe_vae_padding` (the Python pipelines' tensors, dtype guard and worker encoder), `probe_fasth3_background` (the Python
 > rembg removal). Two rows below are therefore no longer features of a core route: background removal and the background choice for FastH3
 > reference pictures. A reference picture is staged for the core as it is; nothing removes its background.
+>
+> Retired with the memory manager (2026-12-20, the same branch; the vendored package under `backend/engine/mmgp` left with it):
+> `probe_mmgp_profile` (it imported the package to read its profile table) and `probe_z809_python_nan_scale` (the Python loader's
+> half of the Z-809 guard below; the core's refusal is `w4a8_test` on the same data file). `probe_mmgp_free` (CI stage 16) holds the
+> gate in their place: no module under `backend/app` imports the package or reaches the vendored engine, the package is absent, and
+> the prompt sheets still read under an import blocker. `probe_venv_smoke` (the same stage) makes a fresh venv with both names
+> refused and carries the gateway's imports, health, the catalogue and the launcher's interpreter choice through it. The
+> sixteen native golden generators under `native/tools/` that read the reference models run only from a checkout that still
+> carries the package: the goldens they wrote are committed, and the native tests hold to them.
 > GREEN means a named test exists and was green at its last cited run on a NAMED tree; a count is only claimed for the tree it ran on. ON BRANCH rows name the branch that holds the probe today.
 
 # Z-693: Feature inventory and test matrix (2026-11-08, ZCode-2; v6.8 2026-11-09)
@@ -134,7 +143,7 @@ Sources read: `backend/app/engine/ipc/native_routes.json` (4 routes + diagnostic
 | Z-728 route_selected WS relay | **GREEN** (landed `3550332b`) | `probe_z728_route_selected_ws.py` (3 PASS / 0 FAIL, 1/1 mutant red; `route_selected` joins `_TELEMETRY_EVENTS`, the hub fans it to `/ws/live` with the route dict intact) |
 | Z-728 follow-up: H3 baseline checkpoint paths | **GREEN** (landed `6f8387eb`) | `tools/baselines/h3_fasth3_omni_short.json` and `h3_short.json` carry the store's real `minimax_h3/...` and `encoders/Qwen3-VL-32B-Instruct/...` paths; 11/11 components resolve to files of exactly their recorded `file_size` (pinned `native/manifests/h3_*.json` untouched) |
 | Z-482 Desktop-aware Q6_K cache reserve | **GREEN** (landed `f4c16deb`) | `ltx25_q6k_reserve_test` (9/9 PASS + desktop-blind mutant RED at 4,955.9 MiB against the 8,000 MB bar); `BlockOptions::cache_reserve_for_tokens` = 3 GiB floor + 316,566 B/token above 12,896 tokens + `desktop_bytes` (`ZETHUS_DESKTOP_MB` diagnostic; explicit reserve wins) |
-| Z-809 W4A8 NaN E4M3 scale byte guard | **GREEN** (landed `f4c16deb` native, `f474a0a1` Python) | `w4a8_test` (7/7 PASS on `native/tests/data/w4a8_nan_scale.json`; a 0x7F/0xFF scale byte zeroes its group of 16, others decode); `probe_z809_python_nan_scale.py --self-test` (10 PASS / 0 FAIL, 1/1 mutant; the loader refuses the same bytes with the core's sentence before any decode spec is built) |
+| Z-809 W4A8 NaN E4M3 scale byte guard | **GREEN** (landed `f4c16deb` native; the Python half `f474a0a1` retired with the memory manager, 2026-12-20) | `w4a8_test` (7/7 PASS on `native/tests/data/w4a8_nan_scale.json`; a 0x7F/0xFF scale byte zeroes its group of 16, others decode). `probe_z809_python_nan_scale.py` (10 PASS / 0 FAIL on the Python loader) left the tree with the loader it followed |
 
 ### B-NEXT. Studio probes that exist only on a lane branch (tranche 2 and 3; counts from ZCode-2's own runs on named trees)
 

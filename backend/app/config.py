@@ -455,10 +455,6 @@ def vram_guard_limit_mb() -> int:
         return vram_guard_limit_for(VRAM_TOTAL_MB)
     return int(VRAM_DEDICATED_CAP_MB)
 
-
-# Free VRAM the held blocks must leave of what the driver reports free after the
-# sizing pass (desktop safety margin, PRD 5.1 requires >= 2048 MB).
-VRAM_HOLD_MARGIN_MB = int(os.environ.get("ZETHUS_HOLD_MARGIN_MB", "2048"))
 # Shared GPU memory (host-RAM paging) must be strictly 0.0 MB at all times.
 # A Linux AMD host has no WDDM paging to read: its spill is the process's evicted VRAM (amdgpu's `amd-evicted-vram`, the buffers that ask for VRAM and sit
 # in system memory), judged against this same 0.0 with no allowance, no floor and no staging bound (docs/AMD_LINUX_CELL.md section 4). The formula below

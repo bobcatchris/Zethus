@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden VSA tile layouts for the native FastH3 port, taken from the engine's own tiling code.
 
 The native core builds the tile layout of FastH3's VSA attention itself (native/core/src/vsa_layout.cpp): the permutation of the packed

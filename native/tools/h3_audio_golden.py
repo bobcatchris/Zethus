@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Regenerating this golden needs the reference models under backend/engine, and those import the Python memory manager: the package
+# left the tree on 2026-12-20 (handoff Section 2), so this generator runs only from a checkout that still carries it. The golden it
+# wrote is committed, and the native tests hold to it.
 """Golden file for the core's MiniMax H3 audio VAE decoder (native/core/include/zethus/core/h3_audio_vae.hpp).
 
 The golden is what the ENGINE's own audio VAE (backend/engine/models/minimax_h3/audio_vae.py, MiniMaxH3AudioVAE.decode: dec_in_proj, the BigVGAN decoder

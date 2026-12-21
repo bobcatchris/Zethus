@@ -944,7 +944,6 @@ LAUNCHER_PATH_FILES = [
     "backend/run-backend.bat",
     "tools/ops/start_backend.ps1",
     "tools/ops/start_native_core.ps1",
-    "tools/ops/probe_mmgp_profile.py",
     "tools/ops/probe_studio_mount.py",
     "tools/ops/probe_shared_accounting.py",
 ]
@@ -1331,6 +1330,11 @@ def check_cheap_cpu_probes():
         # self test writes its small clips and pictures under Temp.
         "probe_generation_runner.py",
         "native_receipt_judge.py --selftest",
+        # handoff 2026-12-20, Section 2.4: a fresh venv (the system's site-packages visible, nothing downloaded) carries the gateway
+        # with the memory manager refused under both of its names - imports, health, the catalogue, the launcher's interpreter choice.
+        # About ten seconds on this host; its --full mode (the mock-core job and the standalone jobs in the venv) is the fresh-checkout
+        # smoke, since probe_mmgp_free B2/B3 already run those two under the same kind of blocker in this stage.
+        "probe_venv_smoke.py",
     )
     failed = False
     for probe in probes:
