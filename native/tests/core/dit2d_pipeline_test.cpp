@@ -1054,3 +1054,81 @@ ZT_TEST(dit2d_pipeline, a_krea_cfg_job_runs_both_legs_and_a_cancelled_one_leaves
     zt::record_failure(__FILE__, __LINE__, "the job after a cancelled guided one is not the guided one's picture");
   }
 }
+
+// A Krea job with references keeps their order and says what stayed on the card. Two source pictures of different sizes each
+// encode at the target's size (the reference's resize_to_target), so they are two equal spans in the order the job lists them:
+// the other way round is another picture, and one of them alone is another again. The same job twice is the same file. What the
+// job reports is what its steps wrote into the stream: the picture's rows and the references' rows, once a step.
+ZT_TEST(dit2d_pipeline, a_krea_job_with_references_keeps_their_order_and_says_what_stayed_on_the_card) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  // two sources: a 24x16 picture of vertical stripes, a 32x48 one of a diagonal ramp
+  const auto source = [](int which) {
+    const std::uint32_t h = which == 0 ? 16u : 48u, w = which == 0 ? 24u : 32u;
+    core::dit2d::PipelineJob::CondPicture pic;
+    pic.height = h;
+    pic.width = w;
+    pic.planes.assign(static_cast<std::size_t>(3) * h * w, 0.0F);
+    for (std::uint32_t c = 0; c < 3; ++c) {
+      for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+          const float v = which == 0 ? static_cast<float>((x / 4 + c) % 2) : static_cast<float>(c * 31 + y + x) / 127.0F;
+          pic.planes[static_cast<std::size_t>(c) * h * w + static_cast<std::size_t>(y) * w + x] = v;
+        }
+      }
+    }
+    return pic;
+  };
+  struct Render {
+    std::vector<char> png;
+    std::uint64_t projected{0};
+  };
+  const auto render = [&](const char* name, std::initializer_list<int> which) {
+    const std::filesystem::path out_file = zt::scratch_dir() / name;
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    core::dit2d::PipelineJob job;
+    job.family = "krea_noct";
+    job.width = 64;  // a 4x2 latent grid: eight tokens
+    job.height = 32;
+    job.steps = 2;
+    job.seed = 42;
+    job.text_tokens = 3;
+    job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.01F);
+    job.block_count = 1;
+    for (int w : which) job.cond_pictures.push_back(source(w));
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+    ZT_REQUIRE_OK(res);
+    Render out;
+    out.projected = res.value().projected_row_bytes;
+    std::ifstream in(out_file, std::ios::binary);
+    ZT_REQUIRE(in.good());
+    out.png.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return out;
+  };
+  const Render both = render("dit2d_refs_first_second.png", {0, 1});
+  const Render swapped = render("dit2d_refs_second_first.png", {1, 0});
+  const Render one = render("dit2d_refs_first_alone.png", {0});
+  const Render again = render("dit2d_refs_first_second_again.png", {0, 1});
+  ZT_CHECK(!both.png.empty());
+  if (both.png == swapped.png) {
+    zt::record_failure(__FILE__, __LINE__, "two references the other way round gave the same picture");
+  }
+  if (both.png == one.png) {
+    zt::record_failure(__FILE__, __LINE__, "the second reference changed nothing");
+  }
+  ZT_CHECK(again.png == both.png);
+  const std::uint64_t row = std::uint64_t{6144} * 4;  // two steps of eight image rows and eight more for each reference
+  ZT_REQUIRE_EQ(both.projected, std::uint64_t{2} * (8 + 16) * row);
+  ZT_REQUIRE_EQ(one.projected, std::uint64_t{2} * (8 + 8) * row);
+}

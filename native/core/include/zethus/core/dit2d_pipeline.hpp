@@ -118,6 +118,9 @@ struct PipelineOutcome {
   std::uint32_t blocks_streamed = 0;
   std::uint64_t tail_prefetches = 0;
   std::uint64_t tail_reloads = 0;
+  // The bytes of projected image and reference rows the Krea DiT wrote straight into the stream on the card over the job's steps:
+  // each a byte that did not come down to the host and go up again (0 for a job that is not Krea's).
+  std::uint64_t projected_row_bytes = 0;
   double duration_ms = 0.0;
   std::size_t peak_memory_bytes = 0;
   std::string format;

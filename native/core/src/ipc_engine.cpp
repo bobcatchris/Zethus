@@ -4888,6 +4888,10 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   w.key("blocks_streamed").raw(json_number(res.value().blocks_streamed));
   w.key("tail_prefetches").raw(json_number(static_cast<double>(res.value().tail_prefetches)));
   w.key("tail_reloads").raw(json_number(static_cast<double>(res.value().tail_reloads)));
+  // What the job's steps kept on the card: the bytes of projected image and reference rows written straight into the stream. Each
+  // was a byte that did not come down to the host and go up again, so twice as many bytes of copies were not made. 0 for a job
+  // that is not Krea's.
+  w.key("projected_row_bytes").raw(json_number(static_cast<double>(res.value().projected_row_bytes))),
   w.key("model_cache_hit").raw(res.value().model_cache_hit ? "true" : "false");
   w.key("vram_resident_blocks_mb").raw(json_number(static_cast<double>(res.value().resident_weight_bytes) / (1024.0 * 1024.0)));
   w.key("format").value(res.value().format);

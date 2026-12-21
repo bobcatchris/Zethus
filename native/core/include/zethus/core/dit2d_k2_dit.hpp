@@ -64,6 +64,9 @@ class K2DiT {
   // How many times the text fusion has prepared a context since the DiT was made (diagnostic): once per context, so one
   // prepare for a job without CFG and two for one with static CFG, however many steps either runs.
   std::uint64_t text_encode_count() const noexcept;
+  // Bytes of projected image and reference rows the run wrote straight into the stream on the device since the DiT was made: each is
+  // a byte that used to come down to the host, be packed, and go up again (two copies a byte). A job reports the difference.
+  std::uint64_t projected_row_bytes() const noexcept;
   // What its block's norm vectors' uploads have cost the host since the block was made (H3Block::VectorStats): a job reads it before and
   // after and reports the difference.
   h3::H3Block::VectorStats vector_stats() const noexcept;

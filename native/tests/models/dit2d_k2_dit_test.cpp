@@ -689,3 +689,160 @@ ZT_TEST(dit2d_k2_dit, with_cfg_the_prompt_weights_wait_for_both_preparations) {
     ZT_REQUIRE(ctx.allocation_stats().live_bytes <= live_after_first);
   }
 }
+
+// The stream the blocks read is assembled on the card: [text, ordered references, image]. The `first` projection writes the
+// reference latents and the image patches into their own rows of the stream buffer, and nothing of them comes back to the host. What
+// a step copies is read from the mock's own counters. The outputs are held to the figures of the stream as it was packed on the host
+// (the implementation before this one), loosely: another compiler's rounding moves them in the fourth digit or later, and a row in
+// the wrong place moves them by whole percents (each way of misplacing one was tried).
+ZT_TEST(dit2d_k2_dit, the_projected_rows_stay_on_the_card_in_the_order_text_references_image) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+  ZT_REQUIRE_OK(dit);
+  const auto patterned = [](std::size_t n, float scale, int period) {
+    std::vector<float> v(n);
+    for (std::size_t i = 0; i < n; ++i) v[i] = scale * static_cast<float>(static_cast<int>(i % period) - period / 2);
+    return v;
+  };
+  const auto cat = [](std::initializer_list<const std::vector<float>*> parts) {
+    std::size_t n = 0;
+    for (const std::vector<float>* p : parts) n += p->size();
+    std::vector<float> out(n);
+    std::size_t at = 0;
+    for (const std::vector<float>* p : parts) {
+      std::memcpy(out.data() + at, p->data(), p->size() * sizeof(float));
+      at += p->size();
+    }
+    return out;
+  };
+  const std::vector<float> context = patterned(static_cast<std::size_t>(2) * 12 * 2560, 0.02F, 11);
+  const std::vector<float> img = patterned(static_cast<std::size_t>(6) * 64, 0.03F, 7);      // six patches
+  const std::vector<float> small = patterned(static_cast<std::size_t>(2) * 64, -0.05F, 5);   // a 1x2 reference
+  const std::vector<float> tall = patterned(static_cast<std::size_t>(3) * 64, 0.04F, 9);     // a 3x1 reference
+  const std::vector<float> one = patterned(static_cast<std::size_t>(1) * 64, 0.06F, 4);
+  const std::vector<float> wide = patterned(static_cast<std::size_t>(4) * 64, -0.03F, 6);
+  const std::vector<float> three = patterned(static_cast<std::size_t>(3) * 64, 0.02F, 8);
+  struct Case {
+    const char* name;
+    std::uint32_t gh, gw;
+    std::vector<float> cond;
+    std::vector<CondSpan> spans;
+    double t;
+    double mean, rms, abs;  // the host-packed stream's figures
+  };
+  const std::vector<Case> cases{
+      {"a 3x2 picture", 3, 2, {}, {}, 0.8, 0.12116, 0.696587, 0.558067},
+      {"a 2x3 picture", 2, 3, {}, {}, 0.6, 0.377991, 1.32581, 1.07309},
+      {"a 1x2 reference, then a 3x1 one", 3, 2, cat({&small, &tall}), {CondSpan{1, 2}, CondSpan{3, 1}}, 0.8,
+       0.118038, 0.676357, 0.538948},
+      {"the 3x1 reference, then the 1x2 one", 3, 2, cat({&tall, &small}), {CondSpan{3, 1}, CondSpan{1, 2}}, 0.8,
+       0.116944, 0.673686, 0.539449},
+      {"a 2x2 reference, then a 1x1 one", 2, 3, cat({&wide, &one}), {CondSpan{2, 2}, CondSpan{1, 1}}, 0.5, 0.53892, 1.70051, 1.38163},
+      {"three references, 1x1, 3x1 and 1x3", 3, 2, cat({&one, &tall, &three}), {CondSpan{1, 1}, CondSpan{3, 1}, CondSpan{1, 3}},
+       0.7, 0.260755, 0.993305, 0.803402},
+      {"no reference, after them (a shorter stream than the buffer holds)", 3, 2, {}, {}, 0.9,
+       0.0695801, 0.53733, 0.433533},
+      {"a 2x2 reference, after them", 2, 3, cat({&wide}), {CondSpan{2, 2}}, 0.3, 1.05249, 2.96342, 2.42336},
+  };
+  std::vector<std::vector<float>> outs;
+  for (const Case& c : cases) {
+    Result<std::vector<float>> out = dit.value().run(img, context, c.t, c.gh, c.gw, c.cond, c.spans);
+    if (!out) {
+      zt::record_failure(__FILE__, __LINE__, (std::string(c.name) + ": " + out.error().message).c_str());
+      outs.emplace_back();
+      continue;
+    }
+    double sum = 0.0, sq = 0.0, ab = 0.0;
+    for (float v : out.value()) {
+      sum += v;
+      sq += static_cast<double>(v) * v;
+      ab += std::abs(static_cast<double>(v));
+    }
+    const double n = static_cast<double>(out.value().size());
+    const double mean = sum / n, rms = std::sqrt(sq / n), abs = ab / n;
+    if (std::abs(mean - c.mean) > 2e-3 * c.rms || std::abs(rms - c.rms) > 2e-3 * c.rms || std::abs(abs - c.abs) > 2e-3 * c.rms) {
+      zt::record_failure(__FILE__, __LINE__,
+                         (std::string(c.name) + ": mean " + std::to_string(mean) + " (was " + std::to_string(c.mean) + "), rms " +
+                          std::to_string(rms) + " (was " + std::to_string(c.rms) + "), mean absolute " + std::to_string(abs) +
+                          " (was " + std::to_string(c.abs) + ")")
+                             .c_str());
+    }
+    outs.push_back(std::move(out).value());
+  }
+  const auto distance = [&](std::size_t a, std::size_t b) {  // how far a is from b, in b's own size
+    if (outs[a].size() != outs[b].size() || outs[a].empty()) return 0.0;
+    double d = 0.0, s = 0.0;
+    for (std::size_t i = 0; i < outs[a].size(); ++i) {
+      d += (outs[a][i] - outs[b][i]) * (outs[a][i] - outs[b][i]);
+      s += static_cast<double>(outs[b][i]) * outs[b][i];
+    }
+    return std::sqrt(d / s);
+  };
+  // The references keep their order, and each of them counts: the same two the other way round is another stream and so another
+  // velocity, and a picture with a reference is not the one without.
+  ZT_REQUIRE_EQ(outs.size(), cases.size());
+  ZT_CHECK(distance(2, 3) > 0.001);
+  ZT_CHECK(distance(2, 0) > 0.001);
+  ZT_CHECK(distance(4, 1) > 0.001);
+
+  // What a warm step copies, from the mock's own counters: sixteen patches (a 4x4 picture) and, in the second shape, one 2x4
+  // reference. Nothing of the projected rows comes back. A step downloads the same bytes with the reference as without (its rows
+  // used to come down with the picture's), what a step brings down beyond its own output is less than the picture's projected rows
+  // once, and a reference costs its tokens on the way up, not its rows.
+  const std::vector<float> picture = patterned(static_cast<std::size_t>(16) * 64, 0.03F, 7);
+  const std::vector<float> reference = patterned(static_cast<std::size_t>(8) * 64, 0.01F, 5);
+  const std::vector<CondSpan> reference_spans{CondSpan{2, 4}};
+  const std::uint64_t picture_rows = std::uint64_t{16} * 6144 * 4, reference_rows = std::uint64_t{8} * 6144 * 4;
+  const std::uint64_t picture_out = std::uint64_t{16} * 64 * 4;  // the velocity, the one thing a step brings back for the picture
+  struct Copies {
+    std::uint64_t down{0}, up{0};
+  };
+  const auto warm_step = [&](bool with_reference) {
+    const auto step = [&]() {
+      return with_reference ? dit.value().run(picture, context, 0.5, 4, 4, reference, reference_spans)
+                            : dit.value().run(picture, context, 0.5, 4, 4);
+    };
+    ZT_REQUIRE_OK(step());  // warm: the buffers exist, the context and the rope are prepared
+    const host::CopyStats before = ctx.copy_stats().value();
+    ZT_REQUIRE_OK(step());
+    const host::CopyStats after = ctx.copy_stats().value();
+    Copies c;
+    c.down = after.download_bytes - before.download_bytes;
+    c.up = after.sync_upload_bytes - before.sync_upload_bytes + (after.bytes - before.bytes);
+    return c;
+  };
+  const Copies plain = warm_step(false);
+  const Copies with_reference = warm_step(true);
+  const Copies plain_again = warm_step(false);  // over the larger buffer the reference's shape left
+  if (plain_again.down != plain.down || plain_again.up != plain.up) {
+    zt::record_failure(__FILE__, __LINE__, "a step after a reference copies other bytes than the same step before one");
+  }
+  if (with_reference.down != plain.down) {
+    zt::record_failure(__FILE__, __LINE__, ("a step with a reference downloads " + std::to_string(with_reference.down) +
+                                            " bytes and one without " + std::to_string(plain.down) +
+                                            ": the reference's rows still come back")
+                                               .c_str());
+  }
+  if (!(plain.down - picture_out < picture_rows)) {
+    zt::record_failure(__FILE__, __LINE__, ("a step brings down " + std::to_string(plain.down) + " bytes for an output of " +
+                                            std::to_string(picture_out) + ": more than the picture's " +
+                                            std::to_string(picture_rows) + " bytes of projected rows once")
+                                               .c_str());
+  }
+  if (!(with_reference.up - plain.up < reference_rows / 16)) {
+    zt::record_failure(__FILE__, __LINE__, ("a reference costs " + std::to_string(with_reference.up - plain.up) +
+                                            " bytes on the way up, more than its tokens")
+                                               .c_str());
+  }
+  // And it says so: the rows it wrote into the stream, once a step.
+  const std::uint64_t counted_before = dit.value().projected_row_bytes();
+  ZT_REQUIRE_OK(dit.value().run(picture, context, 0.5, 4, 4, reference, reference_spans));
+  ZT_REQUIRE_EQ(dit.value().projected_row_bytes() - counted_before, picture_rows + reference_rows);
+  const std::uint64_t counted_plain = dit.value().projected_row_bytes();
+  ZT_REQUIRE_OK(dit.value().run(picture, context, 0.5, 4, 4));
+  ZT_REQUIRE_EQ(dit.value().projected_row_bytes() - counted_plain, picture_rows);
+}
+

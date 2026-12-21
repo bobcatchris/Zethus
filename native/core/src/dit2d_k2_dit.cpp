@@ -241,9 +241,9 @@ Status device_linear(host::Context& ctx, const Lin& l, const host::BufferRef& x,
   return run_op(ctx, bias, {y, y, {&*l.dev_b, 0}});
 }
 
-// Compatibility boundary for the small host-owned time/image inputs. Tensor math stays on the device.
-// The two buffers are kept between calls: the HIP context has no pool, and a hipFree waits for the
-// queue, so a per-step allocate/free pair stalls the GPU at every boundary.
+// Compatibility boundary for the small host-owned time inputs (the time vector is wanted on the host too, for the
+// modulation rows). Tensor math stays on the device. The two buffers are kept between calls: the HIP context has no pool, and a
+// hipFree waits for the queue, so a per-step allocate/free pair stalls the GPU at every boundary.
 Status matvec_cached(host::Context& ctx, const Lin& l, const float* x, std::uint32_t n, float* y,
                      std::optional<host::Buffer>& dx, std::optional<host::Buffer>& dy) {
   const std::size_t x_count = static_cast<std::size_t>(n) * l.w.cols;
@@ -261,6 +261,20 @@ Status matvec_cached(host::Context& ctx, const Lin& l, const float* x, std::uint
   if (Status s = ctx.upload(*dx, 0, std::as_bytes(std::span<const float>(x, x_count))); !s.ok()) return s;
   if (Status s = device_linear(ctx, l, {&*dx, 0}, n, {&*dy, 0}); !s.ok()) return s;
   return ctx.download(*dy, 0, std::as_writable_bytes(std::span<float>(y, y_count)));
+}
+
+// rows @ W^T (+ b), [n, cols] -> n rows written into `dst` at `offset`: the rows go up, and what the projection makes of them
+// stays where it is read. `staging` is the rows' buffer, kept between calls like matvec_cached's.
+Status project_rows_into(host::Context& ctx, const Lin& l, std::span<const float> rows, std::uint32_t n,
+                         std::optional<host::Buffer>& staging, host::Buffer& dst, std::uint64_t offset) {
+  const std::size_t x_count = static_cast<std::size_t>(n) * l.w.cols;
+  if (!staging || staging->size_bytes() < x_count * sizeof(float)) {
+    Result<host::Buffer> made = ctx.allocate(x_count * sizeof(float));
+    if (!made) return std::move(made).take_error();
+    staging.emplace(std::move(made).value());
+  }
+  if (Status s = ctx.upload(*staging, 0, std::as_bytes(rows)); !s.ok()) return s;
+  return device_linear(ctx, l, {&*staging, 0}, n, {&dst, offset});
 }
 
 Status zero_center_rms_norm(host::Context& ctx, const host::BufferRef& x, const host::BufferRef& y,
@@ -661,10 +675,11 @@ struct K2DiT::Impl {
   // ~100 MB scratch and the stream buffers every step serialized the GPU at each boundary. These are
   // reused while they are large enough (the sizes depend only on the token count, which is fixed for
   // a job).
-  mutable std::optional<host::Buffer> step_patch_x, step_patch_y;  // the `first` projection's matvec
+  mutable std::optional<host::Buffer> step_patch_x;                // the image patches on their way to the `first` projection
   mutable std::optional<host::Buffer> step_tv_x, step_tv_y;        // the time vector's matvecs
-  mutable std::optional<host::Buffer> step_cond_x, step_cond_y;    // the conditioning tokens' matvec
-  mutable std::optional<host::Buffer> step_input_f32, step_stream;  // the packed stream, F32 and narrow
+  mutable std::optional<host::Buffer> step_cond_x;                 // the reference latents on their way to the same projection
+  mutable std::optional<host::Buffer> step_input_f32, step_stream;  // the stream [text, references, image], F32 and narrow
+  mutable std::uint64_t projected_row_bytes{0};                    // projected rows written into the stream (diagnostic, see header)
 
   host::Context& ctx;
 };
@@ -778,6 +793,7 @@ std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resid
 std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::uint64_t K2DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
 std::uint64_t K2DiT::text_encode_count() const noexcept { return impl_->text_encodes; }
+std::uint64_t K2DiT::projected_row_bytes() const noexcept { return impl_->projected_row_bytes; }
 
 std::uint32_t K2DiT::Impl::streamed_block_count() const noexcept {
   const bool all = block->resident_ready() && resident_count == block_total;
@@ -925,9 +941,9 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     return std::move(s).take_error();
   }
 
-  // 4. Patch projection and the packed stream [ctx, cond..., img]: the conditioning latents
-  // ride through the same `first` projection and sit between the text and the image tokens,
-  // exactly the reference's torch.cat(reference_tokens + [latents]) (krea2_main.py).
+  // 4. The stream [ctx, cond..., img], assembled below where the blocks read it: the conditioning latents ride through the
+  // same `first` projection and sit between the text and the image tokens, exactly the reference's
+  // torch.cat(reference_tokens + [latents]) (krea2_main.py).
   std::uint32_t cond_count = 0;
   for (const CondSpan& s : cond_spans) cond_count += s.grid_h * s.grid_w;
   if (!cond_tokens.empty() || !cond_spans.empty()) {
@@ -938,26 +954,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
       return make_error(Errc::InvalidArgument, "dit2d(K2): conditioning needs the target grid for its rope");
     }
   }
-  std::vector<float> img(static_cast<std::size_t>(T) * kFeatures);
-  if (Status s = matvec_cached(im.ctx, im.first, img_tokens.data(), T, img.data(), im.step_patch_x, im.step_patch_y);
-      !s.ok()) {
-    return std::move(s).take_error();
-  }
-  std::vector<float> cond;
-  if (cond_count > 0) {
-    cond.resize(static_cast<std::size_t>(cond_count) * kFeatures);
-    if (Status s = matvec_cached(im.ctx, im.first, cond_tokens.data(), cond_count, cond.data(), im.step_cond_x, im.step_cond_y);
-        !s.ok()) {
-      return std::move(s).take_error();
-    }
-  }
   const std::uint32_t T_total = L + cond_count + T;
-  std::vector<float> stream(static_cast<std::size_t>(T_total) * kFeatures);
-  std::memcpy(stream.data(), ctx.data(), ctx.size() * 4);
-  if (cond_count > 0) {
-    std::memcpy(stream.data() + static_cast<std::size_t>(L) * kFeatures, cond.data(), cond.size() * 4);
-  }
-  std::memcpy(stream.data() + static_cast<std::size_t>(L + cond_count) * kFeatures, img.data(), img.size() * 4);
 
   // The real interleaved 3-axis rope, built once and shared by the blocks. Without a grid the
   // host smoke test keeps the identity rope it always used. The tables depend only on
@@ -1002,27 +999,43 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   // instead of expanding every block to F32. Conversion is a device operation, not a host repack.
   // The two buffers are kept across steps (see Impl::step_input_f32): a per-step hipMalloc/hipFree
   // pair waits for the queue and serialized the GPU at every step boundary.
-  if (!im.step_input_f32 || im.step_input_f32->size_bytes() < stream.size() * sizeof(float)) {
-    Result<host::Buffer> made = im.ctx.allocate(stream.size() * sizeof(float));
+  //
+  // The stream is assembled in the F32 buffer where the blocks' narrowing reads it: the text rows go up to its head, and the `first`
+  // projection writes the reference latents and then the image patches straight into their own rows behind them, [text, ordered
+  // references, image]. Only the tokens cross (a sixty-fourth of the rows they become): the projected rows used to come down to
+  // the host, be packed, and go up again - at 1024 squared the image rows alone were 96 MiB down and as much again up, every step.
+  const std::size_t stream_values = static_cast<std::size_t>(T_total) * kFeatures;
+  if (!im.step_input_f32 || im.step_input_f32->size_bytes() < stream_values * sizeof(float)) {
+    Result<host::Buffer> made = im.ctx.allocate(stream_values * sizeof(float));
     if (!made) return std::move(made).take_error();
     im.step_input_f32.emplace(std::move(made).value());
   }
   host::Buffer& dev_input = *im.step_input_f32;
-  if (Status s = im.ctx.upload(dev_input, 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
+  if (Status s = im.ctx.upload(dev_input, 0, std::as_bytes(std::span<const float>(ctx))); !s.ok()) {
     return std::move(s).take_error();
   }
+  const std::uint64_t row_bytes = kFeatures * sizeof(float);
+  if (cond_count > 0) {
+    if (Status s = project_rows_into(im.ctx, im.first, cond_tokens, cond_count, im.step_cond_x, dev_input,
+                                     static_cast<std::uint64_t>(L) * row_bytes);
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+  }
+  if (Status s = project_rows_into(im.ctx, im.first, img_tokens, T, im.step_patch_x, dev_input,
+                                   static_cast<std::uint64_t>(L + cond_count) * row_bytes);
+      !s.ok()) {
+    return std::move(s).take_error();
+  }
+  im.projected_row_bytes += static_cast<std::uint64_t>(T + cond_count) * row_bytes;
   const DType act = kBlockActivation();
-  if (!im.step_stream || im.step_stream->size_bytes() < stream.size() * act_bytes(act)) {
-    Result<host::Buffer> made = im.ctx.allocate(stream.size() * act_bytes(act));
+  if (act != DType::F32 && (!im.step_stream || im.step_stream->size_bytes() < stream_values * act_bytes(act))) {
+    Result<host::Buffer> made = im.ctx.allocate(stream_values * act_bytes(act));
     if (!made) return std::move(made).take_error();
     im.step_stream.emplace(std::move(made).value());
   }
-  host::Buffer& dev_stream = *im.step_stream;
-  if (act == DType::F32) {
-    if (Status s = im.ctx.upload(dev_stream, 0, std::as_bytes(std::span<const float>(stream))); !s.ok()) {
-      return std::move(s).take_error();
-    }
-  } else {
+  host::Buffer& dev_stream = act == DType::F32 ? dev_input : *im.step_stream;  // nothing to narrow reads the rows as they are
+  if (act != DType::F32) {
     zethus_op_desc narrow = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T_total, kFeatures);
     narrow.aux_dtype = ZETHUS_DTYPE_F32;
     if (Status s = run_op(im.ctx, narrow, {{&dev_input, 0}, {&dev_stream, 0}}); !s.ok()) {
@@ -1192,9 +1205,9 @@ void K2DiT::release_transient() {
   im.dev_txtmlp_norm.reset();
   im.dev_last_norm.reset();
   im.device = K2DeviceScratch{};
-  im.step_patch_x.reset(); im.step_patch_y.reset();
+  im.step_patch_x.reset();
   im.step_tv_x.reset(); im.step_tv_y.reset();
-  im.step_cond_x.reset(); im.step_cond_y.reset();
+  im.step_cond_x.reset();
   im.step_input_f32.reset(); im.step_stream.reset();
   im.prepared.clear();  // a job's contexts are its own: the next job prepares its
   im.prepared.shrink_to_fit();

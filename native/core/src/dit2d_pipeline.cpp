@@ -1052,12 +1052,13 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // reports the difference.
   Residency residency = Residency::Full;
   std::uint32_t blocks_streamed = 0;
-  std::uint64_t tail_prefetches_before = 0, tail_reloads_before = 0;
+  std::uint64_t tail_prefetches_before = 0, tail_reloads_before = 0, projected_before = 0;
   if (krea && model.krea_dit) {
     residency = model.krea_dit->residency();
     blocks_streamed = model.krea_dit->streamed_block_count();
     tail_prefetches_before = model.krea_dit->tail_prefetch_count();
     tail_reloads_before = model.krea_dit->tail_reload_count();
+    projected_before = model.krea_dit->projected_row_bytes();
   }
 
   emit_vram(ctx.value());
@@ -1161,10 +1162,11 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   }
   host::trace_mark("denoise_done");
   const std::uint64_t live_at_denoise_end = cache_enabled ? cached_model().live_bytes() : 0;
-  std::uint64_t tail_prefetches = 0, tail_reloads = 0;  // the job's own, read while the model is still here
+  std::uint64_t tail_prefetches = 0, tail_reloads = 0, projected_row_bytes = 0;  // the job's own, read while the model is still here
   if (krea && model.krea_dit) {
     tail_prefetches = model.krea_dit->tail_prefetch_count() - tail_prefetches_before;
     tail_reloads = model.krea_dit->tail_reload_count() - tail_reloads_before;
+    projected_row_bytes = model.krea_dit->projected_row_bytes() - projected_before;
   }
   // The transformer's stage is its load and its ladder together; what follows (the decoder's buffers) is the decoder's.
   StageLog::merge(dit_route, stage_log.end("transformer", "denoise"));
@@ -1311,6 +1313,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.blocks_streamed = blocks_streamed;
   outcome.tail_prefetches = tail_prefetches;
   outcome.tail_reloads = tail_reloads;
+  outcome.projected_row_bytes = projected_row_bytes;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";
