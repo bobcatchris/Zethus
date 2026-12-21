@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/h3_block.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/dit2d.hpp"
@@ -125,6 +126,11 @@ struct PipelineOutcome {
     host::CopyStats copy{};
     bool copy_counted{false};
     std::uint32_t copy_contexts_lost{0};
+    // What the Krea DiT's blocks spent uploading their four norm vectors in the stage (h3::H3Block::VectorStats: the source read, the
+    // staging, the upload call), as the difference of the DiT's counters at the stage's two ends. vector_counted is false for a job with no
+    // Krea DiT (a Qwen job's); a stage is never given a row of zeros in its place.
+    h3::H3Block::VectorStats vector_uploads{};
+    bool vector_counted{false};
   };
   std::vector<StageRoute> stages;
 };

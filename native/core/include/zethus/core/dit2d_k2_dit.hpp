@@ -34,6 +34,9 @@ class K2DiT {
   // How many times the run loop has applied the adapter stack to a block (diagnostic): a resident
   // block must be adapted once for the object's lifetime, not once per denoise step.
   std::uint64_t adapter_application_count() const noexcept;
+  // What its block's norm vectors' uploads have cost the host since the block was made (H3Block::VectorStats): a job reads it before and
+  // after and reports the difference.
+  h3::H3Block::VectorStats vector_stats() const noexcept;
 
   // Frees the device buffers a later run rebuilds (the text-fusion/projection weights, the
   // text/final/step scratch and the block's run scratch); the host weight copies and the
@@ -62,5 +65,11 @@ class K2DiT {
   std::unique_ptr<Impl> impl_;
   explicit K2DiT(std::unique_ptr<Impl> impl);
 };
+
+// How the Krea 2 blocks' four norm vectors go up (BlockOptions::vector_upload) for a job with these adapters. Without any, the block takes
+// the diagnostic's choice (Auto: the environment variable ZETHUS_VECTOR_PACK decides, a knob and not a setting, and the verified separate
+// path is the default - no new default before a device receipt has shown the packed range is the four buffers bit for bit and one physical
+// copy). With adapters, the separate path.
+h3::BlockOptions::VectorUpload krea_vector_upload(const models::AdapterStack* adapters) noexcept;
 
 }  // namespace zethus::core::dit2d

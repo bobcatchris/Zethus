@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <numbers>
 #include <string>
@@ -451,5 +452,124 @@ ZT_TEST(dit2d_krea, quanto_and_convrot_sources_set_expected_rotation_group) {
     Result<ltx25::QuantizedLinear> lin = csrc->linear_quantized(slot);
     ZT_REQUIRE_OK(lin);
     ZT_CHECK_EQ(lin.value().rotation_group, 256u);
+  }
+}
+
+// An environment variable of the process for the length of a scope (an empty value removes it): the core reads its diagnostic knobs with
+// std::getenv, in this test's own runtime.
+class ScopedProcessVariable {
+ public:
+  ScopedProcessVariable(const char* name, const char* value) : name_(name) { set(value); }
+  ~ScopedProcessVariable() { set(""); }
+  ScopedProcessVariable(const ScopedProcessVariable&) = delete;
+  ScopedProcessVariable& operator=(const ScopedProcessVariable&) = delete;
+
+ private:
+  void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value);
+#else
+    if (*value == '\0') {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value, 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+// The Krea 2 block takes the diagnostic's choice (BlockOptions::VectorUpload::Auto, what K2DiT hands a job without adapters): the variable
+// ZETHUS_VECTOR_PACK decides, and the verified separate path is the default. Either way the four vectors hold what the source gives (Krea's
+// RMSNorm is zero-centered: a zero scale goes up as a vector of ones), and the block's output is the same bits.
+ZT_TEST(dit2d_krea, the_vectors_are_packed_only_when_the_knob_says_so_and_the_output_is_the_same_bits) {
+  std::vector<Tensor> tensors;
+  push_i8(tensors, t("attn.wq"), kHidden, kHidden, 1);
+  push_i8(tensors, t("attn.wk"), kKvHeads * kHeadDim, kHidden, 2);
+  push_i8(tensors, t("attn.wv"), kKvHeads * kHeadDim, kHidden, 3);
+  push_i8(tensors, t("attn.wo"), kHidden, kHidden, 4);
+  push_i8(tensors, t("attn.gate"), kHidden, kHidden, 5);
+  push_i8(tensors, t("mlp.gate"), kFFN, kHidden, 6);
+  push_i8(tensors, t("mlp.up"), kFFN, kHidden, 7);
+  push_i8(tensors, t("mlp.down"), kHidden, kFFN, 8);
+  const auto push_zeros = [&](const std::string& name, std::uint32_t n) {
+    std::vector<float> zeros(n, 0.0F);
+    tensors.push_back({name, "F32", {n},
+                       std::vector<std::uint8_t>(reinterpret_cast<const std::uint8_t*>(zeros.data()),
+                                                 reinterpret_cast<const std::uint8_t*>(zeros.data()) + zeros.size() * 4)});
+  };
+  push_zeros(t("attn.qknorm.qnorm.scale"), kHeadDim);
+  push_zeros(t("attn.qknorm.knorm.scale"), kHeadDim);
+  push_zeros(t("prenorm.scale"), kHidden);
+  push_zeros(t("postnorm.scale"), kHidden);
+  const std::filesystem::path path = write_safetensors(zt::scratch_dir() / "dit2d_krea_packed_vectors.safetensors", tensors);
+  Result<SafetensorsFile> file = SafetensorsFile::open(path);
+  ZT_REQUIRE_OK(file);
+
+  constexpr std::uint32_t T = 2;
+  XVec x(static_cast<std::size_t>(T) * kHidden);
+  for (std::size_t i = 0; i < x.size(); ++i) x[i] = 0.05F * (static_cast<float>(i % 7) - 3.0F);
+
+  struct Run {
+    h3::H3Block::VectorStats stats;
+    bool views{false};
+    std::uint64_t knorm_at{0};
+    XVec norm1;  // the pre-norm vector as the device holds it
+    XVec out;
+  };
+  const auto run = [&](h3::BlockOptions::VectorUpload mode) {
+    host::Context ctx = mock_context();
+    Result<DitBlock> made = krea2_turbo_block(ctx, file.value(), 0, DType::F32, mode);
+    ZT_REQUIRE_OK(made);
+    Run out;
+    out.stats = made.value().vector_stats();
+    out.views = made.value().vector_buffer(h3::VectorSlot::Norm1).is_view();
+    out.knorm_at = made.value().vector_buffer(h3::VectorSlot::KNorm).base_offset();
+    ZT_REQUIRE_OK(ctx.synchronize());
+    std::vector<std::byte> norm1(static_cast<std::size_t>(kHidden) * 4);
+    ZT_REQUIRE_OK(ctx.download(made.value().vector_buffer(h3::VectorSlot::Norm1), 0, norm1));
+    out.norm1.resize(kHidden);
+    std::memcpy(out.norm1.data(), norm1.data(), norm1.size());
+    DitBlockIO io;
+    io.src = &x;
+    io.tokens = T;
+    Result<DitBlockResult> got = made.value().run(io);
+    ZT_REQUIRE_OK(got);
+    out.out = std::move(got.value().x);
+    return out;
+  };
+
+  using VectorUpload = h3::BlockOptions::VectorUpload;
+  const Run separate = run(VectorUpload::Separate);
+  ZT_CHECK(!separate.views);
+  ZT_CHECK_EQ(separate.stats.uploads, std::uint64_t{4});
+  ZT_CHECK_EQ(separate.stats.payload_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(separate.stats.pack_buffer_bytes, std::uint64_t{0});
+  ZT_REQUIRE_EQ(separate.out.size(), x.size());
+  ZT_CHECK(separate.out != x);  // the block did something
+  ZT_REQUIRE_EQ(separate.norm1.size(), static_cast<std::size_t>(kHidden));
+  for (const float v : separate.norm1) ZT_CHECK(v == 1.0F);  // the zero scale, plus one, in float32
+
+  {
+    const ScopedProcessVariable knob("ZETHUS_VECTOR_PACK", "packed");
+    const Run packed = run(VectorUpload::Auto);
+    ZT_CHECK(packed.views);
+    ZT_CHECK_EQ(packed.knorm_at, std::uint64_t{49664});
+    ZT_CHECK_EQ(packed.stats.uploads, std::uint64_t{1});
+    ZT_CHECK_EQ(packed.stats.payload_bytes, std::uint64_t{50176});
+    ZT_CHECK_EQ(packed.stats.pad_bytes, std::uint64_t{0});
+    ZT_CHECK_EQ(packed.stats.pack_buffer_bytes, std::uint64_t{50176});
+    ZT_CHECK_EQ(packed.stats.staging_allocations, std::uint64_t{1});
+    ZT_CHECK(packed.norm1 == separate.norm1);
+    ZT_REQUIRE_EQ(packed.out.size(), separate.out.size());
+    ZT_CHECK(packed.out == separate.out);  // the same bits
+  }
+  {
+    const ScopedProcessVariable unset("ZETHUS_VECTOR_PACK", "");  // no knob: the verified path
+    const Run plain = run(VectorUpload::Auto);
+    ZT_CHECK(!plain.views);
+    ZT_CHECK_EQ(plain.stats.uploads, std::uint64_t{4});
+    ZT_REQUIRE_EQ(plain.out.size(), separate.out.size());
+    ZT_CHECK(plain.out == separate.out);
   }
 }

@@ -168,6 +168,19 @@ class StageLog {
   using Contexts = std::function<std::vector<const host::Context*>()>;
   void count_copies_of(Contexts contexts) { contexts_ = std::move(contexts); }
 
+  // The Krea DiT's own count of its blocks' norm vectors' uploads (StageRoute::vector_uploads), asked for at a stage's two ends like the
+  // contexts. A reading names the DiT it came from: the same DiT at both ends is a model the stage already had (a warm cache hit) and the
+  // stage's share is the difference; none, or another, at the beginning is a model the stage made, whose counters are all its own.
+  struct VectorReading {
+    const void* dit{nullptr};
+    h3::H3Block::VectorStats stats;
+  };
+  using Vectors = std::function<VectorReading()>;
+  void count_vectors_of(Vectors vectors) { vectors_ = std::move(vectors); }
+  // The model the stage began with is gone and another was made inside it: what the DiT holds is the stage's own, never a difference
+  // against a model that no longer exists.
+  void vectors_made_inside() { vector_before_ = VectorReading{}; }
+
   void begin() {
     (void)host::op_use_take();
     begun_ = std::chrono::steady_clock::now();
@@ -177,6 +190,7 @@ class StageLog {
         read_copies(context, [&](const host::CopyStats& before) { copy_before_.emplace_back(context->raw(), before); });
       }
     }
+    vector_before_ = vectors_ ? vectors_() : VectorReading{};
   }
 
   PipelineOutcome::StageRoute end(const char* component, const char* phase) {
@@ -229,6 +243,13 @@ class StageLog {
         route.copy_contexts_lost = lost;
       }
     }
+    if (vectors_) {
+      const VectorReading now = vectors_();
+      route.vector_counted = now.dit != nullptr;
+      if (now.dit != nullptr) {
+        route.vector_uploads = now.stats.since(now.dit == vector_before_.dit ? vector_before_.stats : h3::H3Block::VectorStats{});
+      }
+    }
     return route;
   }
 
@@ -263,6 +284,10 @@ class StageLog {
       into.copy_counted = true;
     }
     into.copy_contexts_lost += part.copy_contexts_lost;
+    if (part.vector_counted) {
+      into.vector_uploads.add(part.vector_uploads);
+      into.vector_counted = true;
+    }
     for (std::string& kernel : part.kernels) {
       if (std::find(into.kernels.begin(), into.kernels.end(), kernel) == into.kernels.end()) into.kernels.push_back(std::move(kernel));
     }
@@ -280,6 +305,8 @@ class StageLog {
 
   std::string backend_;
   Contexts contexts_;
+  Vectors vectors_;
+  VectorReading vector_before_;  // the reading a stage began with
   std::vector<std::pair<zethus_context*, host::CopyStats>> copy_before_;  // the readings a stage began with, by context
   std::chrono::steady_clock::time_point begun_{std::chrono::steady_clock::now()};
 };
@@ -345,6 +372,10 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     backend_name = described.value().name;
   }
   if (backend_name.empty()) backend_name = "core";
+  // Where the Krea DiT this job runs lives (the optional that holds it), once it is known: its blocks count their vectors' uploads
+  // themselves. Held through the optional and never as an address of the DiT: a run that does not cache its model lets it go after
+  // the denoise, and the optional is what empties.
+  const std::optional<K2DiT>* vector_home = nullptr;
   StageLog stage_log(backend_name);
   // The contexts whose copies each stage's record counts: the job's own and the warm one the model keeps across jobs.
   stage_log.count_copies_of([&]() {
@@ -352,6 +383,14 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     if (ctx) contexts.push_back(&ctx.value());
     if (cached_model().ctx) contexts.push_back(cached_model().ctx.get());
     return contexts;
+  });
+  // Before the job has settled on its model, a warm cache's DiT is what a stage that finds it would run (the denoise stage's load on a hit);
+  // a Qwen job has none, and its stages are not counted.
+  stage_log.count_vectors_of([&]() -> StageLog::VectorReading {
+    const std::optional<K2DiT>* home = vector_home;
+    if (home == nullptr && job.cache_model) home = &cached_model().krea_dit;
+    const K2DiT* dit = home != nullptr && home->has_value() ? &**home : nullptr;
+    return {dit, dit != nullptr ? dit->vector_stats() : h3::H3Block::VectorStats{}};
   });
   host::op_use_arm(true);
   struct LedgerDisarmer {
@@ -966,7 +1005,9 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     }
     model.key = cache_key;
     model.valid = true;
+    stage_log.vectors_made_inside();  // the denoise stage made this model: its vectors' uploads are all its own
   }
+  vector_home = &model.krea_dit;
   adapter_probe.reset();
   if (cache_hit) {
     host::trace_mark("model_cache_hit", model.resident_blocks,

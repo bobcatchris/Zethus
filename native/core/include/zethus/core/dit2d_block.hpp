@@ -79,6 +79,11 @@ class DitBlock {
   Status reload_with(zethus::h3::BlockWeightSource& source);
   Status reload(const SafetensorsFile& file, std::uint32_t block_index);
 
+  // What the block's norm vectors' uploads have cost the host since it was made (H3Block::VectorStats), and the buffer the run reads the
+  // vector `slot` from: as H3Block gives them.
+  zethus::h3::H3Block::VectorStats vector_stats() const noexcept;
+  const host::Buffer& vector_buffer(zethus::h3::VectorSlot slot) const;
+
   // Resident weight sets on the shared scratch pool (H3Block::make_resident / use_resident): keeps
   // every block's weights in VRAM without duplicating the per-block scratch buffers.
   Status make_resident(std::uint32_t blocks,
@@ -111,7 +116,7 @@ std::unique_ptr<zethus::h3::BlockWeightSource> qwen21_block_source(const Safeten
 
 // The native Krea 2 block (GQA + attention gate + pre/post norms): an H3Block whose runs are
 // Attention::Provided through a KreaAttentionProvider.
-Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file,
-                                   std::uint32_t block_index, DType activation);
+Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation,
+                                   zethus::h3::BlockOptions::VectorUpload vector_upload = zethus::h3::BlockOptions::VectorUpload::Separate);
 
 }  // namespace zethus::core::dit2d

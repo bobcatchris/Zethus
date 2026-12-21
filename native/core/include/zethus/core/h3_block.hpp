@@ -409,6 +409,32 @@ class H3Block {
     std::uint64_t upload_ns{0};            // in the upload calls: the plugin's staging into its own memory, and the enqueue
     std::uint64_t staging_allocations{0};  // host buffers made to stage them: one for the block's life when packed, one per vector when separate
     std::uint64_t pack_buffer_bytes{0};    // the pack buffer's size (0 when separate)
+
+    // Two readings of one block's counters and what lies between them: `since` is what was added after `earlier`, field by field and never
+    // below zero; `add` folds another reading in (the parts of a stage).
+    VectorStats since(const VectorStats& earlier) const noexcept {
+      const auto grown = [](std::uint64_t now, std::uint64_t before) { return now >= before ? now - before : 0; };
+      VectorStats added;
+      added.uploads = grown(uploads, earlier.uploads);
+      added.payload_bytes = grown(payload_bytes, earlier.payload_bytes);
+      added.pad_bytes = grown(pad_bytes, earlier.pad_bytes);
+      added.source_ns = grown(source_ns, earlier.source_ns);
+      added.pack_ns = grown(pack_ns, earlier.pack_ns);
+      added.upload_ns = grown(upload_ns, earlier.upload_ns);
+      added.staging_allocations = grown(staging_allocations, earlier.staging_allocations);
+      added.pack_buffer_bytes = pack_buffer_bytes;
+      return added;
+    }
+    void add(const VectorStats& other) noexcept {
+      uploads += other.uploads;
+      payload_bytes += other.payload_bytes;
+      pad_bytes += other.pad_bytes;
+      source_ns += other.source_ns;
+      pack_ns += other.pack_ns;
+      upload_ns += other.upload_ns;
+      staging_allocations += other.staging_allocations;
+      pack_buffer_bytes = other.pack_buffer_bytes;
+    }
   };
   VectorStats vector_stats() const noexcept;
 

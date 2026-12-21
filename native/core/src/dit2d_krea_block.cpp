@@ -590,7 +590,8 @@ Status krea2_reload_block(DitBlock& block, const SafetensorsFile& file, std::uin
   return block.reload_with(source);
 }
 
-Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation) {
+Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation,
+                                   BlockOptions::VectorUpload vector_upload) {
   const BlockDims* d = block_dims("krea");
   if (d == nullptr) return make_error(Errc::InvalidArgument, "dit2d: family 'krea' has no native weight map");
   // H3Block's dims; a zero-angle rope pair stands in for the checkpoint's missing rope tensors
@@ -606,7 +607,9 @@ Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile
   host::trace_mark("krea_block_create_begin");
   KreaSource source(file, *d, block_index);
   BlockWeightSource& src = source;
-  Result<H3Block> block = H3Block::create(context, h3_dims, activation, src, BlockOptions{}, /*with_adaln=*/false, /*with_gate=*/true);
+  BlockOptions options;
+  options.vector_upload = vector_upload;
+  Result<H3Block> block = H3Block::create(context, h3_dims, activation, src, options, /*with_adaln=*/false, /*with_gate=*/true);
   if (!block) return std::move(block).take_error();
   host::trace_mark("krea_block_created");
   Result<DitBlock> result = DitBlock::adopt(context, std::move(block).value(), *d);

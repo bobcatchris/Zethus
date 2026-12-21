@@ -47,12 +47,14 @@ std::unique_ptr<zethus::h3::BlockWeightSource> krea_block_source(const Safetenso
                                                                    std::uint32_t block_index);
 
 // The native Krea 2 block: an H3Block (AdaLN off, gate on) whose runs are
-// Attention::Provided through a KreaAttentionProvider.
+// Attention::Provided through a KreaAttentionProvider. `vector_upload` is how
+// its four norm vectors go up (BlockOptions::vector_upload): the verified
+// separate path unless asked otherwise.
 // Streams another Krea block's weights into a resident block, in place.
 Status krea2_reload_block(DitBlock& block, const SafetensorsFile& file, std::uint32_t block_index);
 
-Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file,
-                                   std::uint32_t block_index, DType activation);
+Result<DitBlock> krea2_turbo_block(host::Context& context, const SafetensorsFile& file, std::uint32_t block_index, DType activation,
+                                   zethus::h3::BlockOptions::VectorUpload vector_upload);
 
 // The attention gate multiplier the provider applies to each channel of the attention
 // output: sigmoid(gate) (krea2_mmdit.py Attention.forward: ops.sigmoid_gate_(out, [gate])

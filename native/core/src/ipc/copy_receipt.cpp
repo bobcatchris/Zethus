@@ -32,6 +32,19 @@ void write_copy_stats(json::Writer& w, const host::CopyStats& c) {
   w.key("slots_in_flight_peak").value(static_cast<unsigned>(c.slots_in_flight_peak));
 }
 
+void write_vector_stats(json::Writer& w, const h3::H3Block::VectorStats& v) {
+  w.key("uploads").value(v.uploads);
+  w.key("payload_bytes").value(v.payload_bytes);
+  w.key("pad_bytes").value(v.pad_bytes);
+  w.key("source_ns").value(v.source_ns);
+  w.key("pack_ns").value(v.pack_ns);
+  w.key("upload_ns").value(v.upload_ns);
+  w.key("staging_allocations").value(v.staging_allocations);
+  w.key("pack_buffer_bytes").value(v.pack_buffer_bytes);
+}
+
+void write_vector_packed(json::Writer& w, const h3::H3Block::VectorStats& v) { w.key("packed").value(v.pack_buffer_bytes > 0); }
+
 void write_op_profile(json::Writer& w) { w.key("op_profile").value(host::op_profile_enabled()); }
 
 }  // namespace zethus::ipc

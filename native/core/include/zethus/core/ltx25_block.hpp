@@ -193,9 +193,10 @@ struct BlockOptions {
   // way is: VectorLayout, H3Block::VectorStats). Separate: four buffers of their own and four uploads, as every block always has. Packed: one
   // allocation per weight set (the working set, the standby set, each resident set), the four as views of it at aligned offsets, and one upload
   // of the whole range per reload - one driver submission where there were four. The bytes on the device are the same and no kernel changes.
-  // Separate is the default: the verified path, and no block in the tree is made otherwise. Auto leaves it to the environment variable
-  // ZETHUS_VECTOR_PACK ("packed" opts in; anything else is separate), a diagnostic knob and not a setting, for a creator that wants the
-  // choice made per run - until a device receipt has shown the packed range is the separate buffers bit for bit and one physical copy.
+  // Separate is the default: the verified path, and every block in the tree is made with it but one. Auto leaves it to the environment
+  // variable ZETHUS_VECTOR_PACK ("packed" opts in; anything else is separate), a diagnostic knob and not a setting: it is the Krea 2 DiT's
+  // for a job without adapters (dit2d_k2_dit's krea_vector_upload) and no other block's - until a device receipt has shown the packed range
+  // is the separate buffers bit for bit and one physical copy.
   enum class VectorUpload : std::uint8_t { Separate, Auto, Packed };
   VectorUpload vector_upload{VectorUpload::Separate};
   // How an H3 block normalises and rotates its q and k (ABI 1.11). The reference is the chain of the engine's own graph, kept as separate

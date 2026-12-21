@@ -209,3 +209,59 @@ ZT_TEST(dit2d_k2_dit, conditioning_tokens_change_the_velocity_and_refuse_mismatc
       dit.value().run(img, context, 0.5, 2, 2, cond, std::vector<CondSpan>{CondSpan{2, 2}});
   ZT_CHECK(!bad);
 }
+
+// An environment variable of the process for the length of a scope (an empty value removes it).
+class ProcessVariable {
+ public:
+  ProcessVariable(const char* name, const char* value) : name_(name) { set(value); }
+  ~ProcessVariable() { set(""); }
+  ProcessVariable(const ProcessVariable&) = delete;
+  ProcessVariable& operator=(const ProcessVariable&) = delete;
+
+ private:
+  void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value);
+#else
+    if (*value == '\0') {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value, 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+// The Krea 2 blocks take the diagnostic's choice (BlockOptions::VectorUpload::Auto) only for a job without adapters: with adapters the
+// verified separate path stays.
+ZT_TEST(dit2d_k2_dit, the_vectors_way_up_is_left_to_the_diagnostic_only_without_adapters) {
+  ZT_CHECK(krea_vector_upload(nullptr) == h3::BlockOptions::VectorUpload::Auto);
+  const models::AdapterStack stack;
+  ZT_CHECK(krea_vector_upload(&stack) == h3::BlockOptions::VectorUpload::Separate);
+}
+
+// Without the knob a K2 DiT's block uploads its four vectors as four uploads (the verified path); with ZETHUS_VECTOR_PACK=packed, once, as
+// one range of 50,176 bytes with no padding.
+ZT_TEST(dit2d_k2_dit, the_blocks_vectors_are_packed_only_when_the_knob_says_so) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  {
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(dit);
+    ZT_CHECK_EQ(dit.value().vector_stats().uploads, std::uint64_t{4});
+    ZT_CHECK_EQ(dit.value().vector_stats().payload_bytes, std::uint64_t{50176});
+    ZT_CHECK_EQ(dit.value().vector_stats().pack_buffer_bytes, std::uint64_t{0});
+  }
+  const ProcessVariable knob("ZETHUS_VECTOR_PACK", "packed");
+  host::Context ctx = mock_context();
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+  ZT_REQUIRE_OK(dit);
+  ZT_CHECK_EQ(dit.value().vector_stats().uploads, std::uint64_t{1});
+  ZT_CHECK_EQ(dit.value().vector_stats().payload_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(dit.value().vector_stats().pad_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(dit.value().vector_stats().pack_buffer_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(dit.value().vector_stats().staging_allocations, std::uint64_t{1});
+}

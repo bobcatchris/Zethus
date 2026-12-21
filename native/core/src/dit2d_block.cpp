@@ -421,6 +421,10 @@ Status DitBlock::make_resident(
 }
 
 Status DitBlock::use_resident(std::uint32_t index) { return impl_->block.use_resident(index); }
+
+H3Block::VectorStats DitBlock::vector_stats() const noexcept { return impl_->block.vector_stats(); }
+
+const host::Buffer& DitBlock::vector_buffer(VectorSlot slot) const { return impl_->block.vector_buffer(slot); }
 bool DitBlock::resident_ready() const noexcept { return impl_->block.resident_ready(); }
 Status DitBlock::release_scratch() {
   Status s = impl_->block.release_scratch();

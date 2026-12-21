@@ -561,6 +561,14 @@ struct K2DeviceScratch {
 
 }  // namespace
 
+// How the Krea 2 blocks' four norm vectors go up (BlockOptions::vector_upload) for a job with these adapters. Without any, the block
+// takes the diagnostic's choice (Auto: the environment variable ZETHUS_VECTOR_PACK decides, a knob and not a setting, and the verified
+// separate path is the default - no new default before a device receipt has shown the packed range is the four buffers bit for bit and one
+// physical copy). With adapters, the separate path.
+h3::BlockOptions::VectorUpload krea_vector_upload(const models::AdapterStack* adapters) noexcept {
+  return adapters == nullptr ? h3::BlockOptions::VectorUpload::Auto : h3::BlockOptions::VectorUpload::Separate;
+}
+
 struct K2DiT::Impl {
   Impl(host::Context& context) : ctx(context) {}
 
@@ -667,7 +675,8 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   impl->block_total = block_count;
   impl->adapters = adapters;
   const std::uint64_t before_b0 = context.allocation_stats().live_bytes;
-  Result<DitBlock> b = krea2_turbo_block(context, file, 0, kBlockActivation());
+  // the vectors' way up: the diagnostic's choice, for a job without adapters (krea_vector_upload)
+  Result<DitBlock> b = krea2_turbo_block(context, file, 0, kBlockActivation(), krea_vector_upload(adapters));
   if (!b) return std::move(b).take_error();
   if (adapters != nullptr) {
     if (Status s = b.value().set_adapters(*adapters, 0); !s.ok()) return std::move(s).take_error();
@@ -715,6 +724,10 @@ std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
 std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resident_count; }
 std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::uint64_t K2DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
+
+h3::H3Block::VectorStats K2DiT::vector_stats() const noexcept {
+  return impl_->block ? impl_->block->vector_stats() : h3::H3Block::VectorStats{};
+}
 
 Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, const std::vector<float>& context, double t,
                                           std::uint32_t grid_h, std::uint32_t grid_w,

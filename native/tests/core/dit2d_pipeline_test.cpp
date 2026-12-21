@@ -5,6 +5,8 @@
 #include "zt_test.hpp"
 
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <optional>
 #include <string>
 
@@ -248,6 +250,9 @@ ZT_TEST(dit2d_pipeline, cfg_runs_both_guidance_legs) {
   const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
   ZT_REQUIRE_OK(res);
   ZT_CHECK_EQ(res->steps_executed, 2u);
+  for (const core::dit2d::PipelineOutcome::StageRoute& stage : res->stages) {
+    ZT_CHECK(!stage.vector_counted);  // no Krea DiT in a Qwen job: nothing counts its vectors, and no row of zeros says so
+  }
 }
 
 ZT_TEST(dit2d_pipeline, callbacks_report_phases_steps_and_vram) {
@@ -612,4 +617,119 @@ ZT_TEST(dit2d_pipeline, the_stage_record_says_what_ran_and_what_the_job_did_not_
   ZT_CHECK(!i2i_encode->kernels.empty());
   ZT_CHECK(i2i_encode->uploads > 0);
   ZT_CHECK(i2i_encode->ops > 0);
+}
+
+// An environment variable of the process for the length of a scope (an empty value removes it).
+class ProcessVariable {
+ public:
+  ProcessVariable(const char* name, const char* value) : name_(name) { set(value); }
+  ~ProcessVariable() { set(""); }
+  ProcessVariable(const ProcessVariable&) = delete;
+  ProcessVariable& operator=(const ProcessVariable&) = delete;
+
+ private:
+  void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value);
+#else
+    if (*value == '\0') {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value, 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+// The Krea job's denoise stage records what its block's four norm vectors cost to upload (the DiT's own count, h3::H3Block::VectorStats, as
+// the difference of its two readings), and the Krea 2 block takes the diagnostic's choice: with ZETHUS_VECTOR_PACK=packed the vectors go up
+// as one range of 50,176 bytes where the default makes four uploads, and the rendered file is the same bytes either way. A model the job
+// made inside the stage is all its own, and a run that lets its model go before the VAE names no DiT afterwards. (The other half, a warm
+// cache hit's difference, needs a device backend: on the mock a Krea run never keeps its model, dit2d_pipeline.cpp.)
+ZT_TEST(dit2d_pipeline, a_krea_job_records_its_vectors_uploads_and_the_packed_render_is_the_same_file) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  struct Render {
+    h3::H3Block::VectorStats vectors;
+    bool counted{false};
+    bool later_stages_counted{false};  // a stage after the denoise that still names a DiT
+    std::vector<char> png;
+  };
+  const auto render = [&](const char* name) {
+    const std::filesystem::path out_file = zt::scratch_dir() / name;
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    core::dit2d::PipelineJob job;
+    job.family = "krea_noct";
+    job.width = 32;
+    job.height = 32;
+    job.steps = 2;
+    job.seed = 42;
+    job.text_tokens = 3;
+    job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.01F);
+    job.block_count = 1;
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+    ZT_REQUIRE_OK(res);
+    Render out;
+    ZT_CHECK(!res.value().model_cache_hit);
+    bool denoise_seen = false;
+    for (const core::dit2d::PipelineOutcome::StageRoute& stage : res.value().stages) {
+      const bool denoise = stage.component == "transformer" && stage.phase == "denoise";
+      if (denoise) {
+        denoise_seen = true;
+        out.counted = stage.vector_counted;
+        out.vectors = stage.vector_uploads;
+      } else if (denoise_seen) {
+        out.later_stages_counted = out.later_stages_counted || stage.vector_counted;
+      }
+    }
+    ZT_REQUIRE(denoise_seen);
+    ZT_REQUIRE(std::filesystem::exists(out_file));
+    std::ifstream in(out_file, std::ios::binary);
+    ZT_REQUIRE(in.good());
+    out.png.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return out;
+  };
+
+  // the default: four uploads for the block's vectors, and no stage after the denoise names a DiT (the run let it go before the VAE)
+  const Render separate = render("dit2d_krea_vectors_separate.png");
+  ZT_REQUIRE(separate.counted);
+  ZT_CHECK_EQ(separate.vectors.uploads, std::uint64_t{4});
+  ZT_CHECK_EQ(separate.vectors.payload_bytes, std::uint64_t{50176});
+  ZT_CHECK_EQ(separate.vectors.pad_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(separate.vectors.pack_buffer_bytes, std::uint64_t{0});
+  ZT_CHECK_EQ(separate.vectors.staging_allocations, std::uint64_t{4});  // an encode buffer per vector
+  ZT_CHECK(!separate.later_stages_counted);
+  ZT_CHECK(!separate.png.empty());
+
+  Render packed;
+  {
+    const ProcessVariable knob("ZETHUS_VECTOR_PACK", "packed");
+    packed = render("dit2d_krea_vectors_packed.png");
+    ZT_REQUIRE(packed.counted);
+    ZT_CHECK_EQ(packed.vectors.uploads, std::uint64_t{1});
+    ZT_CHECK_EQ(packed.vectors.payload_bytes, std::uint64_t{50176});
+    ZT_CHECK_EQ(packed.vectors.pad_bytes, std::uint64_t{0});
+    ZT_CHECK_EQ(packed.vectors.pack_buffer_bytes, std::uint64_t{50176});
+    ZT_CHECK_EQ(packed.vectors.staging_allocations, std::uint64_t{1});
+    ZT_CHECK(!packed.later_stages_counted);
+    ZT_CHECK(packed.png == separate.png);  // the same image, byte for byte
+
+  }
+  // and with the knob gone the next run is on the verified path again
+  const Render again = render("dit2d_krea_vectors_separate_again.png");
+  ZT_REQUIRE(again.counted);
+  ZT_CHECK_EQ(again.vectors.uploads, std::uint64_t{4});  // the knob is gone: the verified path
+  ZT_CHECK(again.png == separate.png);
 }

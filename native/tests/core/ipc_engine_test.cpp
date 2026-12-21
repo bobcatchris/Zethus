@@ -4710,6 +4710,13 @@ ZT_TEST(ipc_engine, dit2d_receipt_names_each_stage_from_the_pipeline_record) {
   outcome.stages[3].copy.ring_waits = 1;
   outcome.stages[3].copy.mark_stalls = 2;
   outcome.stages[3].copy_contexts_lost = 1;
+  // The Krea DiT's own count of its blocks' norm vectors' uploads in the stage, under "vector_uploads": for a stage that counted them and
+  // uploaded some. One that counted and uploaded none (the text stage here) writes no key, like one that did not count.
+  outcome.stages[3].vector_counted = true;
+  outcome.stages[3].vector_uploads.uploads = 2;
+  outcome.stages[3].vector_uploads.payload_bytes = 100352;
+  outcome.stages[3].vector_uploads.pack_buffer_bytes = 50176;
+  outcome.stages[1].vector_counted = true;
   const auto [text, mode] = write(outcome);
   ZT_CHECK_EQ(mode, std::string_view("native"));
   ZT_CHECK(text.find(R"("execution_mode":"native")") != std::string::npos);
@@ -4727,8 +4734,16 @@ ZT_TEST(ipc_engine, dit2d_receipt_names_each_stage_from_the_pipeline_record) {
                      R"("calls":2,"bytes":200,"submits":5,"submit_bytes":1100,"sync_uploads":0,"sync_upload_bytes":0,"pad_bytes":436,)"
                      R"("graph_copies":0,"graph_plays":0,"downloads":0,"download_bytes":0,"memcpy_ns":0,"ring_wait_ns":0,"ring_waits":1,)"
                      R"("sync_ns":0,"syncs":0,"download_ns":0,"sync_upload_ns":0,"mark_enqueue_ns":0,"mark_stall_ns":0,"mark_stalls":2,)"
-                     R"("dma_ns":0,"dma_slots":0,"dma_dropped":0,"stall_dropped":0,"slot_opens":0,"slots_in_flight_peak":0,"contexts_lost":1}})")
+                     R"("dma_ns":0,"dma_slots":0,"dma_dropped":0,"stall_dropped":0,"slot_opens":0,"slots_in_flight_peak":0,"contexts_lost":1},)"
+                     R"("vector_uploads":{"uploads":2,"payload_bytes":100352,"pad_bytes":0,"source_ns":0,"pack_ns":0,"upload_ns":0,)"
+                     R"("staging_allocations":0,"pack_buffer_bytes":50176,"packed":true}})")
            != std::string::npos);
+  {  // and the only "vector_uploads" in the record is that one
+    const std::size_t first_vectors = text.find("vector_uploads");
+    if (first_vectors != text.find(R"(vector_uploads":{"uploads":2)")) {  // the same offset, not one byte later (the quote)
+      zt::record_failure(__FILE__, __LINE__, "an earlier 'vector_uploads' in the record at " + std::to_string(first_vectors));
+    }
+  }
   // A stage whose backend did not count has no copy key at all: zeros are never how it says so.
   ZT_CHECK(text.find(R"("export":{"ms":250,"uploads":3,"upload_bytes":4096,"downloads":1,"download_bytes":64,"gemms":7,"ops":11})") != std::string::npos);
   {  // the only "copy" in the record is the counted one

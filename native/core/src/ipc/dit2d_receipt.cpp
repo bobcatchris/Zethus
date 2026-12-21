@@ -84,6 +84,15 @@ std::string_view write_dit2d_stage_receipt(json::Writer& w, const core::dit2d::P
       w.key("contexts_lost").value(static_cast<unsigned>(stage.copy_contexts_lost));
       w.end_object();
     }
+    if (stage.vector_counted && stage.vector_uploads.uploads > 0) {
+      // What the Krea DiT's blocks spent uploading their four norm vectors in the stage, by the block's own count (H3Block::VectorStats): the
+      // source read, the staging and the upload call, to read beside the plugin's copy record. A stage that counted and uploaded none, or a
+      // job with no Krea DiT, writes no key: no row of zeros.
+      w.key("vector_uploads").begin_object();
+      write_vector_stats(w, stage.vector_uploads);
+      write_vector_packed(w, stage.vector_uploads);
+      w.end_object();
+    }
     w.end_object();
   }
   w.end_object();
