@@ -1324,6 +1324,13 @@ def check_cheap_cpu_probes():
         # worker runs its standalone jobs and its teardown - each with an empty attempt log. The blocker and the source check are
         # proven against a planted module. CPU only, no card.
         "probe_mmgp_free.py",
+        # handoff 2026-12-20, release and measurement gates: the two judges of a native receipt. The runner's: a label is not provenance (the
+        # core's own route words, kernel ids that name a device backend, a still's stage record carried and read) and a phase announcement is
+        # not a step (denoise steps counted by number, with a time, and held to the result's step count). The native receipt judge's: the
+        # same rules on a receipt and its picture, a still judged from its stage record with no --allow-staged-text. CPU only; the judge's
+        # self test writes its small clips and pictures under Temp.
+        "probe_generation_runner.py",
+        "native_receipt_judge.py --selftest",
     )
     failed = False
     for probe in probes:

@@ -26,7 +26,26 @@ THE CONDITIONS (every one must hold; the first that fails is reported with ALL t
   C4 PROFILE/PEAK result.memory_profile == 4; vram.cap_mb == 20876; vram.peak_dedicated_mb <= 20876.0; core_vram.peak_dedicated_mb <= 20876.0 when the core's own counters are present.
   C5 MEDIA       the clip named by result.output_file exists, decodes, has result.frames frames at result.width x result.height, is not blank (mean luma >= 8) and has picture in it
                  (frame std >= 4, and the frames are not all identical).  The receipt's own verdict is PASS and none of its own checks[] is ok:false.
-  C6 KERNELS     result.kernel_ids is non-empty (the core ran a kernel; a receipt with none did not run a model).
+  C6 KERNELS     result.kernel_ids is non-empty (the core ran a kernel; a receipt with none did not run a model), and every id names a device
+                 backend the tree builds and a kernel ("<backend>.<kernel>", backend hip or cuda: native/backends/).  The conformance build's
+                 "mock" is a stand-in and the stage record's "core" an unnamed device: neither says a card ran anything.
+STILLS (handoff 2026-12-20).  A still is recognised by its output file's suffix (.png, .webp, .jpg, .jpeg: the dit2d pipelines - Krea2 Turbo, Noct and
+  Raw, Qwen Image 2.1, ...).  Its result carries the still pipeline's stage record (native/core/src/ipc/dit2d_receipt.cpp), written as each stage
+  ends from what the stage's own calls submitted to the host layer, and that record is the proof:
+  C2 (c)     every route is one of the still record's own words: "native" (ran in the core), "unused" (the job had no such stage), "host" (the
+             core's CPU export, no model), "not_used".  "staged" - the gateway supplied a stage's output - and any other word is refused.
+             component_routes.transformer is "native".
+  C2 record  stage_kernels.transformer is non-empty and every id is a device kernel; stage_work.transformer.gemms >= 1 (a denoise step is GEMMs: a
+             stage that submitted none ran no model).  A still whose result carries no stage record is NOT NATIVE: its denoise is unproven.
+             The record is read from the result, or from the receipt's top level where tools/ops/run_generation_test.py carries it.
+  C2 (d)     no staging, prestage_breakdown, poststage or staged_text, and no worker_ready event, as for a video.  result.worker_started_at is
+             NOT refused for a still: the gateway stamps the dispatcher's start on every result it relays (engine_bridge.py, after the core's
+             result), and on a native-only build that process runs no model - the stage record is the proof, not the stamp's absence.  The
+             verdict's notes say so.  --allow-staged-text does not carry a still: that exception is the H3 text encoder's.
+  C4         result.memory_profile is one of the memory manager's own profiles (1, 2 or 4: config.MEMORY_PROFILES).  A still runs on the kind
+             split's 1, or on what the model layer's default names for it (a Krea2 Turbo still has run on 4).  The peak rules are the same.
+  C5         the picture named by result.output_file exists, decodes, is result.width x result.height, says one frame, is not blank (mean luma
+             >= 8) and has picture in it (std >= 4).  A still that passes is NATIVE PASS.
 C2(d) ALLOWED GATEWAY STAGING (Z-730): result.staging may carry the six keys the all-core design writes (text_stage, text_cache, tokens, token_ids_sha256,
 video_noise, audio_noise) plus the gateway's own job and routing metadata (dir, prompt, family, seed, geometry, attention_mode, attention_requested,
 encoder_checkpoint, decode_stage, noise_tape).  Any other key is refused, and text_hidden_states stays refused: that is the worker text encoder's own
@@ -63,6 +82,14 @@ CAP_MB = 20876.0
 PROFILE = 4
 NATIVE_ENGINE = "zethus-core"
 OK_ROUTES = ("native", "not_used")
+# A still's stage record (native/core/src/ipc/dit2d_receipt.cpp): a stage that ran in the core, one the job did not need, the core's own
+# CPU export. "staged" - the gateway supplied a stage's output - is refused like every other word.
+STILL_OK_ROUTES = ("native", "not_used", "unused", "host")
+STILL_SUFFIXES = (".png", ".webp", ".jpg", ".jpeg")
+STILL_PROFILES = (1, 2, 4)        # config.MEMORY_PROFILES: a still runs on the kind split's 1, or on the model layer's default for it
+# The device backends the tree builds (native/backends/). A kernel id is "<backend>.<kernel>": the conformance build's "mock" is a stand-in
+# and the stage record's "core" an unnamed device, so neither says a card ran anything.
+DEVICE_BACKENDS = ("hip", "cuda")
 MIN_LUMA, MIN_STD = 8.0, 4.0
 WORKER_MARKERS = ("engine\\worker.py", "engine/worker.py", "app.engine.worker", "engine.worker")
 SPAWN_MARKERS = ("spawn_main", "--multiprocessing-fork")   # the engine worker's own command line (worker.py: a spawn-context child is anonymous)
@@ -176,12 +203,69 @@ def clip_facts(path: Path, want_frames, want_w, want_h) -> tuple[dict, list[str]
     return facts, bad
 
 
+def still_facts(path: Path, want_frames, want_w, want_h) -> tuple[dict, list[str]]:
+    """C5 for a still: one picture, read as a picture (the clip reader is a video reader)."""
+    bad: list[str] = []
+    img = cv2.imread(str(path), cv2.IMREAD_COLOR)
+    if img is None:
+        return {"decoded": False}, [f"C5 the still {path} does not decode"]
+    h, w = img.shape[:2]
+    luma = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    facts = {"decoded": True, "frames": 1, "width": w, "height": h, "mean_luma": round(float(luma.mean()), 2),
+             "frame_std": round(float(luma.std()), 2), "identical": False}
+    if want_frames is not None and _num(want_frames) != 1.0:
+        bad.append(f"C5 the receipt says {want_frames} frames for a still (one picture)")
+    if want_w is not None and want_h is not None and (w, h) != (int(want_w), int(want_h)):
+        bad.append(f"C5 the still is {w}x{h}, the receipt says {want_w}x{want_h}")
+    if facts["mean_luma"] < MIN_LUMA:
+        bad.append(f"C5 the still is blank (mean luma {facts['mean_luma']} < {MIN_LUMA})")
+    if facts["frame_std"] < MIN_STD:
+        bad.append(f"C5 the still has no picture in it (std {facts['frame_std']} < {MIN_STD})")
+    return facts, bad
+
+
+def _is_still(res: dict) -> bool:
+    return Path(str(res.get("output_file") or "")).suffix.lower() in STILL_SUFFIXES
+
+
+def _kernel_id_problem(kernels) -> str | None:
+    """The first kernel id that does not name a device backend the tree builds and a kernel, or None."""
+    for kernel in kernels or []:
+        backend, dot, name = str(kernel).partition(".")
+        if not dot or backend not in DEVICE_BACKENDS or not name.strip("."):
+            return (f"kernel id {kernel!r} names no device backend and kernel (the tree builds {' and '.join(DEVICE_BACKENDS)}; "
+                    "a kernel id is <backend>.<kernel>)")
+    return None
+
+
+def _stage_record_problem(res: dict, rec: dict) -> str | None:
+    """The still's denoise, proven from the pipeline's stage record (the result's, or the receipt's top level where the generation runner
+    carries it). None when it is proven; otherwise what is missing."""
+    stage_kernels = res.get("stage_kernels") or rec.get("stage_kernels")
+    stage_work = res.get("stage_work") or rec.get("stage_work")
+    if not stage_kernels and not stage_work:
+        return "the result carries no stage record: the denoise stage's execution is unproven (stage_kernels, stage_work)"
+    kernels = (stage_kernels or {}).get("transformer")
+    if not kernels:
+        return "stage_kernels.transformer is empty: the denoise stage published no kernel"
+    problem = _kernel_id_problem(kernels)
+    if problem:
+        return "stage_kernels.transformer: " + problem
+    gemms = ((stage_work or {}).get("transformer") or {}).get("gemms")
+    if isinstance(gemms, bool) or not isinstance(gemms, (int, float)) or gemms < 1:
+        return f"stage_work.transformer.gemms is {gemms!r}: the denoise stage submitted no GEMM"
+    return None
+
+
 def resolve_clip(p) -> Path:
     p = Path(str(p or ""))
     if p.is_file():
         return p
-    alt = ROOT / "outputs" / "videos" / p.name
-    return alt if p.name and alt.is_file() else p
+    for folder in ("videos", "images"):
+        alt = ROOT / "outputs" / folder / p.name
+        if p.name and alt.is_file():
+            return alt
+    return p
 
 
 def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str | None = None, sidecar: list | None = None,
@@ -206,8 +290,12 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
 
     # C2 NO WORKER
     staged_text_only = allow_staged_text and list(hybrid) == ["text_encoder"]
+    # A still never takes the H3 gateway-staged branch: nothing is staged for it, and any staging key on it is refused below.
+    still_file = _is_still(res)
+    is_still = still_file and not staged_text_only
     is_all_core_candidate = (
         not staged_text_only
+        and not still_file
         and (
             bool(res.get("staged_text"))
             or bool(res.get("poststage"))
@@ -312,17 +400,32 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
             bad.append(f"C2 result.hybrid_components is {list(hybrid)!r}, not empty")
         if allow_staged_text and hybrid and not staged_text_only:
             bad.append("C2 --allow-staged-text permits only ['text_encoder']")
+        if still_file and staged_text_only:
+            bad.append("C2 --allow-staged-text is the H3 text encoder's exception; a still has none (every stage is the core's own, or the still is not native)")
         for comp, route in routes.items():
             if staged_text_only and comp == "text_encoder":
                 continue
-            if route not in OK_ROUTES:
+            if is_still:
+                if route not in STILL_OK_ROUTES:
+                    bad.append(f"C2 component_routes[{comp!r}] is {route!r}, not one of the still record's own words {STILL_OK_ROUTES}")
+            elif route not in OK_ROUTES:
                 bad.append(f"C2 component_routes[{comp!r}] is {route!r}, not native or not_used")
         if not routes:
             bad.append("C2 the receipt carries no component_routes")
+        if is_still:
+            if routes.get("transformer") != "native":
+                bad.append(f"C2 component_routes['transformer'] is {routes.get('transformer')!r}, expected 'native' (the denoise ran in the core)")
+            record = _stage_record_problem(res, rec)
+            if record:
+                bad.append("C2 " + record)
         if not staged_text_only:
             for k in STAGING_KEYS:
+                if is_still and k == "worker_started_at":
+                    continue    # the dispatcher's start stamp: the gateway writes it on every result it relays
                 if res.get(k) not in (None, {}, [], False, ""):
                     bad.append(f"C2 result.{k} is present (worker staging evidence)")
+            if is_still and res.get("staged_text") not in (None, {}, [], False, ""):
+                bad.append("C2 result.staged_text is present (worker staging evidence)")
             if (rec.get("event_counts") or {}).get("worker_ready"):
                 bad.append(f"C2 event_counts.worker_ready is {rec['event_counts']['worker_ready']} (a worker started)")
         if sidecar is not None:
@@ -338,6 +441,9 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
                 notes.append("the sidecar has fewer than 2 samples: it covers no interval of the job, so it shows no worker absence")
         else:
             notes.append("no process sidecar given: the worker's absence is shown by the receipt's evidence only, not by an OS sample")
+        if is_still:
+            notes.append("a still: worker_started_at is the dispatcher's start stamp, which the gateway writes on every result it relays; the "
+                         "stage record is the proof that no model ran outside the core, not the stamp's absence")
 
     # C3 SPILL
     sh = _num(rec.get("vram_shared_mb"))
@@ -360,7 +466,10 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
         bad.append("C3 the receipt counts a vram_violation event")
 
     # C4 PROFILE / PEAK
-    if res.get("memory_profile") != PROFILE:
+    if is_still:
+        if res.get("memory_profile") not in STILL_PROFILES:
+            bad.append(f"C4 result.memory_profile is {res.get('memory_profile')!r}, not one of the memory manager's own profiles {STILL_PROFILES}")
+    elif res.get("memory_profile") != PROFILE:
         bad.append(f"C4 result.memory_profile is {res.get('memory_profile')!r}, not {PROFILE}")
     if _num(vram.get("cap_mb")) != CAP_MB:
         bad.append(f"C4 vram.cap_mb is {vram.get('cap_mb')!r}, not {CAP_MB}")
@@ -374,8 +483,13 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
         bad.append(f"C4 core_vram.peak_dedicated_mb {cp} exceeds {CAP_MB}")
 
     # C6 KERNELS
-    if not (res.get("kernel_ids") or rec.get("kernel_ids")):
+    kernels = res.get("kernel_ids") or rec.get("kernel_ids")
+    if not kernels:
         bad.append("C6 the receipt names no kernel_ids")
+    else:
+        shape = _kernel_id_problem(kernels)
+        if shape:
+            bad.append("C6 " + shape)
 
     # receipt's own verdict and checks
     if rec.get("verdict") != "PASS":
@@ -406,11 +520,14 @@ def judge_receipt(rec: dict, allow_staged_text: bool = False, expect_family: str
 
     # C5 MEDIA
     clip = clip_override or resolve_clip(res.get("output_file"))
-    facts = {"clip": str(clip), "mode": mode, "hybrid_components": list(hybrid), "routes": routes, "peak_dedicated_mb": pk, "core_peak_dedicated_mb": cp,
-             "memory_profile": res.get("memory_profile"), "model": req.get("model_id")}
+    facts = {"clip": str(clip), "kind": "still" if still_file else "video", "mode": mode, "hybrid_components": list(hybrid), "routes": routes,
+             "peak_dedicated_mb": pk, "core_peak_dedicated_mb": cp, "memory_profile": res.get("memory_profile"), "model": req.get("model_id")}
     if not clip.is_file():
         return {"verdict": "NOT JUDGED", "reasons": [f"the clip {clip} is missing; no verdict about the route"], "facts": facts, "notes": notes}
-    cf, cbad = clip_facts(clip, res.get("frames"), res.get("width"), res.get("height"))
+    if still_file:
+        cf, cbad = still_facts(clip, res.get("frames"), res.get("width"), res.get("height"))
+    else:
+        cf, cbad = clip_facts(clip, res.get("frames"), res.get("width"), res.get("height"))
     facts["clip_facts"] = cf
     facts["clip_sha256"] = sha_file(clip)
     if not cf.get("decoded"):
@@ -449,7 +566,7 @@ def _good(clip: Path) -> dict:
             "core_vram": {"pid": 1, "peak_dedicated_mb": 14800.0}, "core_guard": {"max_judged_excess_mb": 0.0}, "event_counts": {"job_started": 1, "vram": 40, "job_completed": 1},
             "checks": [{"name": "job completed", "ok": True}],
             "result": {"execution_mode": "native", "engine": "zethus-core", "component_routes": {"text_encoder": "native", "transformer": "native", "video_vae": "native",
-                       "audio_vae": "native", "veda_predictor": "not_used"}, "hybrid_components": [], "kernel_ids": ["k.gemm.v1"], "frames": 9, "width": 64, "height": 48,
+                       "audio_vae": "native", "veda_predictor": "not_used"}, "hybrid_components": [], "kernel_ids": ["hip.gemm"], "frames": 9, "width": 64, "height": 48,
                        "memory_profile": 4, "output_file": str(clip), "steps": 8, "family": "h3_fasth3_omni_w4a8"}}
 
 
@@ -466,6 +583,31 @@ def _write_clip(path: Path, blank: bool = False, same: bool = False, frames: int
             f = np.roll(base, i * 3, axis=1)
         w.write(f)
     w.release()
+
+
+def _write_still(path: Path, blank: bool = False, size=(64, 48)) -> None:
+    img = np.zeros((size[1], size[0], 3), np.uint8) if blank else np.random.default_rng(5).integers(40, 220, (size[1], size[0], 3), dtype=np.uint8)
+    cv2.imwrite(str(path), img)
+
+
+def _good_still(path: Path, profile: int = 4) -> dict:
+    """A still as the core and the gateway write it: the dit2d result with the pipeline's stage record (dit2d_receipt.cpp), the gateway's
+    dispatcher stamp, and a memory profile the manager owns (the model layer may put a still on 4; the kind split gives it 1)."""
+    rec = _good(path)
+    rec["request"]["model_id"] = "Krea2Turbo_quanto_bf16_int8"
+    rec["result"] = {
+        "execution_mode": "native", "engine": "zethus-core", "family": "krea2_turbo", "hybrid_components": [],
+        "component_routes": {"vision_encoder": "unused", "text_encoder": "native", "vae_encoder": "unused",
+                             "transformer": "native", "vae_decoder": "native", "export": "host"},
+        "kernel_ids": ["hip.op.row_norm", "hip.gemm", "hip.weight_decode", "hip.op.conv"],
+        "stage_kernels": {"vision_encoder": [], "text_encoder": ["hip.op.row_norm", "hip.gemm"], "vae_encoder": [],
+                          "transformer": ["hip.gemm", "hip.weight_decode"], "vae_decoder": ["hip.op.conv"], "export": []},
+        "stage_work": {"text_encoder": {"ms": 250, "gemms": 7, "ops": 11}, "transformer": {"ms": 4000, "gemms": 112, "ops": 9000},
+                       "vae_decoder": {"ms": 900, "gemms": 0, "ops": 400}, "export": {"ms": 40, "gemms": 0, "ops": 0}},
+        "frames": 1, "width": 64, "height": 48, "memory_profile": profile, "output_file": str(path), "steps": 4,
+        "worker_started_at": "2026-12-20T10:00:00", "job_is_first_since_worker_start": True, "bank_plan": {"budget_mb": 0},
+    }
+    return rec
 
 
 def selftest() -> int:
@@ -543,6 +685,9 @@ def selftest() -> int:
         mut(lambda x: x["core_vram"].update(peak_dedicated_mb=21000.0), "core peak over the cap", "C4")
         mut(lambda x: x["vram"].pop("peak_dedicated_mb"), "no peak", "C4")
         mut(lambda x: x["result"].update(kernel_ids=[]), "no kernel ids", "C6")
+        mut(lambda x: x["result"].update(kernel_ids=["mock.gemm"]), "a stand-in kernel id (the conformance build's backend)", "C6")
+        mut(lambda x: x["result"].update(kernel_ids=["k.gemm.v1"]), "a kernel id naming a backend the tree does not build", "C6")
+        mut(lambda x: x["result"].update(kernel_ids=["hip"]), "a backend with no kernel", "C6")
         mut(lambda x: x.update(verdict="FAIL"), "receipt verdict FAIL", "C5")
         mut(lambda x: x["checks"].append({"name": "spill == 0", "ok": False}), "a failed receipt check", "C5")
         mut(lambda x: x["result"].update(frames=17), "frame count mismatch", "C5")
@@ -594,6 +739,80 @@ def selftest() -> int:
         bad_file = d / "bad.mp4"; bad_file.write_bytes(b"not a video")
         rec = copy.deepcopy(good); rec["result"]["output_file"] = str(bad_file)
         check(judge_receipt(rec)["verdict"] == "NOT JUDGED", "an undecodable clip is NOT JUDGED")
+
+        # A still (the dit2d pipelines: Krea2 Turbo, Noct and Raw, Qwen Image 2.1, ...). Its result carries the pipeline's own stage
+        # record, and that record is the proof - the way the staged-text block is for a video. No --allow-staged-text anywhere here.
+        png = d / "ok.png"; _write_still(png)
+        good_still = _good_still(png)
+        r_still = judge_receipt(good_still, expect_family="krea2_turbo")
+        check(r_still["verdict"] == "NATIVE PASS", f"a clean native still is NATIVE PASS ({r_still['verdict']}: {r_still['reasons']})")
+        check(judge_receipt(_good_still(png, profile=1))["verdict"] == "NATIVE PASS", "a still on the kind split's Profile 1 passes as well")
+
+        def mut_still(fn, tag, want, **kw):
+            rec = copy.deepcopy(good_still); fn(rec)
+            out = judge_receipt(rec, **kw)
+            check(out["verdict"] == "NOT NATIVE" and any(x.startswith(want) for x in out["reasons"]),
+                  f"still {tag}: NOT NATIVE with a {want} reason ({out['verdict']}: {out['reasons'][:2]})")
+
+        mut_still(lambda x: x["result"].update(execution_mode="unrecorded"), "that ran nothing in the core", "C1")
+        mut_still(lambda x: x["result"].update(execution_mode="staged"), "the gateway staged a stage for", "C1")
+        mut_still(lambda x: x["result"].pop("engine"), "that names no engine", "C2")
+        mut_still(lambda x: x["result"].update(engine="python_worker"), "whose engine is the python worker", "C2")
+        mut_still(lambda x: x["result"].update(hybrid_components=["text_encoder"]), "with a hybrid component listed", "C2")
+        mut_still(lambda x: x["result"]["component_routes"].update(transformer="staged"), "whose transformer was staged", "C2")
+        mut_still(lambda x: x["result"]["component_routes"].update(text_encoder="python_compatibility"), "with a python component", "C2")
+        mut_still(lambda x: x["result"]["component_routes"].update(transformer="Native"), "with a route word in another case", "C2")
+        mut_still(lambda x: x["result"].pop("component_routes"), "with no component map", "C2")
+        mut_still(lambda x: x["result"].update(component_routes={"text_encoder": "native", "export": "host"}), "whose map names no transformer", "C2")
+        mut_still(lambda x: (x["result"].pop("stage_kernels"), x["result"].pop("stage_work")), "with no stage record", "C2")
+        mut_still(lambda x: x["result"].update(stage_kernels={**x["result"]["stage_kernels"], "transformer": []}), "whose denoise published no kernel", "C2")
+        mut_still(lambda x: x["result"]["stage_work"].update(transformer={"ms": 4000, "gemms": 0, "ops": 0}), "whose denoise submitted no GEMM", "C2")
+        mut_still(lambda x: x["result"]["stage_work"].pop("transformer"), "whose denoise has no work record", "C2")
+        mut_still(lambda x: x["result"].update(stage_kernels={**x["result"]["stage_kernels"], "transformer": ["mock.gemm"]}),
+                  "whose denoise used stand-in kernels", "C2")
+        mut_still(lambda x: x["result"].update(kernel_ids=["mock.gemm"]), "with stand-in kernel ids", "C6")
+        mut_still(lambda x: x["result"].update(staging={"root": "x"}), "with staging", "C2")
+        mut_still(lambda x: x["result"].update(prestage_breakdown={"encode_ms": 1.0}), "with a prestage breakdown", "C2")
+        mut_still(lambda x: x["result"].update(staged_text={"source": "worker"}), "with staged text", "C2")
+        mut_still(lambda x: x["result"].update(poststage={"source": "core"}), "with a poststage", "C2")
+        mut_still(lambda x: x["event_counts"].update(worker_ready=1), "with a worker_ready event", "C2")
+        mut_still(lambda x: x["result"].update(memory_profile=7), "on a profile the memory manager does not own", "C4")
+        mut_still(lambda x: x["result"].pop("memory_profile"), "that names no memory profile", "C4")
+        mut_still(lambda x: x["result"].update(frames=2), "that says two frames", "C5")
+        mut_still(lambda x: x["result"].update(width=80), "of another size than its picture", "C5")
+        mut_still(lambda x: x["vram"].update(peak_shared_spill_mb=3.0), "with spill", "C3")
+        rec = copy.deepcopy(good_still); rec["result"]["family"] = "krea2_raw"
+        out = judge_receipt(rec, expect_family="krea2_turbo")
+        check(out["verdict"] == "NOT NATIVE" and any("expected 'krea2_turbo'" in x for x in out["reasons"]), "a still that ran another family than asked is refused (--expect-family)")
+        rec = copy.deepcopy(good_still); del rec["result"]["family"]
+        out = judge_receipt(rec, expect_family="krea2_turbo")
+        check(out["verdict"] == "NOT NATIVE" and any("result.family is absent" in x for x in out["reasons"]), "a still that names no family cannot satisfy --expect-family")
+        out = judge_receipt(copy.deepcopy(good_still), sidecar=side_case([core, {"pid": 1234, "name": "python.exe", "cmd": SPAWN_CMD}]))
+        check(out["verdict"] == "NOT NATIVE" and any("sidecar shows an engine worker" in x for x in out["reasons"]), "a sampled python worker fails a still too")
+        out = judge_receipt(copy.deepcopy(good_still))
+        check(any("dispatcher" in n for n in out["notes"]), "the verdict says the worker_started_at stamp is the dispatcher's, on every gateway result")
+        out = judge_receipt(copy.deepcopy(good_still), expect_transformer_file="krea2_dit.safetensors")
+        check(out["verdict"] == "NOT NATIVE" and any("transformer_file is absent" in x for x in out["reasons"]), "a still that names no transformer file cannot satisfy --expect-transformer-file")
+        # the record carried to a receipt's top level (run_generation_test.carry_result_fields) is read when the result block lacks it
+        rec = copy.deepcopy(good_still)
+        rec["stage_kernels"] = rec["result"].pop("stage_kernels"); rec["stage_work"] = rec["result"].pop("stage_work")
+        check(judge_receipt(rec)["verdict"] == "NATIVE PASS", "a stage record carried at the receipt's top level is read")
+        blank_png = d / "blank.png"; _write_still(blank_png, blank=True)
+        rec = copy.deepcopy(good_still); rec["result"]["output_file"] = str(blank_png)
+        out = judge_receipt(rec)
+        check(out["verdict"] == "NOT NATIVE" and any("blank" in x for x in out["reasons"]), "a black still is refused")
+        rec = copy.deepcopy(good_still); rec["result"]["output_file"] = str(d / "missing.png")
+        check(judge_receipt(rec)["verdict"] == "NOT JUDGED", "a missing still is NOT JUDGED, not a route verdict")
+        bad_png = d / "bad.png"; bad_png.write_bytes(b"not a picture")
+        rec = copy.deepcopy(good_still); rec["result"]["output_file"] = str(bad_png)
+        check(judge_receipt(rec)["verdict"] == "NOT JUDGED", "an undecodable still is NOT JUDGED")
+        # a video is held to its own rules as before: its profile is 4 and its result carries no dispatcher stamp
+        mut(lambda x: x["result"].update(memory_profile=1), "video on Profile 1", "C4")
+        # a still that asks for the staged-text exception is refused it: the exception is the H3 text encoder's
+        st_still = copy.deepcopy(good_still); st_still["result"].update(execution_mode="hybrid", hybrid_components=["text_encoder"],
+                                                                         staged_text={"source": "worker"}, worker_started_at="Saturday")
+        st_still["execution_mode"] = "hybrid"
+        check(judge_receipt(st_still, allow_staged_text=True)["verdict"] == "NOT NATIVE", "--allow-staged-text does not carry a still")
         # the staged-text exception
         st = copy.deepcopy(good)
         st["result"].update(execution_mode="hybrid", engine="zethus-core", hybrid_components=["text_encoder"], worker_started_at="Saturday", staging={"root": "x"})

@@ -120,6 +120,95 @@ def steady_step_ms(raw_ms: list[float]) -> float | None:
 
 STILL_SUFFIXES = (".png", ".webp", ".jpg", ".jpeg")
 
+# What the core writes for a component's route: a stage that ran in the core, one the job did not need, the core's own CPU export (a
+# still's stage record, native/core/src/ipc/dit2d_receipt.cpp; the video lanes in ipc_engine.cpp). "staged" - the gateway supplied a
+# stage's output - is not among them, and no word that names another engine is.
+CORE_ROUTE_WORDS = ("native", "not_used", "unused", "host")
+# The device backends the tree builds (native/backends/). A kernel id is "<backend>.<kernel>": the conformance build's "mock" is a
+# stand-in and the stage record's "core" an unnamed device, so neither says a card ran anything.
+DEVICE_BACKENDS = ("hip", "cuda")
+
+
+def route_words_problem(routes) -> str | None:
+    """The first component whose route is not one of the core's own words, or None when every component stayed in the core."""
+    for component, route in (routes or {}).items():
+        if route not in CORE_ROUTE_WORDS:
+            return f"component_routes[{component!r}] is {route!r}, not one of the core's own route words {CORE_ROUTE_WORDS}"
+    return None
+
+
+def kernel_id_problem(kernels) -> str | None:
+    """The first kernel id that does not name a device backend the tree builds and a kernel, or None."""
+    for kernel in kernels or []:
+        backend, dot, name = str(kernel).partition(".")
+        if not dot or backend not in DEVICE_BACKENDS or not name.strip("."):
+            return (f"kernel id {kernel!r} names no device backend and kernel (the tree builds {' and '.join(DEVICE_BACKENDS)}; "
+                    "a kernel id is <backend>.<kernel>)")
+    return None
+
+
+def _is_still(result: dict) -> bool:
+    """A still's result says one frame (the dit2d lanes write frames 1; no video lane makes a one-frame clip)."""
+    try:
+        return int(result.get("frames") or 0) == 1
+    except (TypeError, ValueError):
+        return False
+
+
+def stage_record_problem(result: dict) -> str | None:
+    """The still pipeline's stage record: what the denoise stage ran and submitted, from the host layer's own ledger.
+
+    ``None`` when the result is not a still's (the video lanes carry no stage record), and when a still's denoise is proven: the
+    transformer stage published device kernels and submitted at least one GEMM. A still without the record, or with a denoise that
+    published nothing, submitted no GEMM, or ran stand-in kernels, is named.
+    """
+    if not _is_still(result):
+        return None
+    kernels = (result.get("stage_kernels") or {}).get("transformer")
+    work = (result.get("stage_work") or {}).get("transformer")
+    if kernels is None and work is None:
+        return "the still result carries no stage record: the denoise stage's execution is unproven (stage_kernels, stage_work)"
+    if not kernels:
+        return "stage_kernels.transformer is empty: the denoise stage published no kernel"
+    problem = kernel_id_problem(kernels)
+    if problem:
+        return "stage_kernels.transformer: " + problem
+    gemms = (work or {}).get("gemms")
+    if isinstance(gemms, bool) or not isinstance(gemms, (int, float)) or gemms < 1:
+        return f"stage_work.transformer.gemms is {gemms!r}: the denoise stage submitted no GEMM"
+    return None
+
+
+def _int_or_none(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def timed_denoise_steps(steps: list) -> int:
+    """How many denoise steps were timed, counted by step number (the release gate, handoff 2026-12-20).
+
+    The core announces every phase with a ``step_progress`` event whose status is the phase's name (``emit_phase("denoise")`` in
+    dit2d_pipeline.cpp, ``phase("denoise")`` in the video pipelines), so one denoise-status event carries step 0 and no time. Counted
+    as events, that announcement alone satisfied "denoising steps observed", and it added one to every real receipt (an LTX 2.5 receipt
+    on this host read 12 over 11 timed steps). A step counts here when it is numbered, in the denoise phase, and carries a time
+    (``step_time_s`` from the core, ``step_time_raw_s`` from the worker engine). A number seen twice counts once: the core numbers a
+    job's steps once across its passes (LTX 2.5 numbers its two stages cumulatively).
+    """
+    seen: set[int] = set()
+    for e in steps or []:
+        if str(e.get("status") or "").lower() not in ("denoising", "denoise"):
+            continue
+        if _int_or_none(e.get("step")) is None or int(e["step"]) < 1:
+            continue                                      # the phase's announcement, or an unnumbered event: a marker, not a step
+        if not any(isinstance(e.get(key), (int, float)) and not isinstance(e.get(key), bool) for key in ("step_time_s", "step_time_raw_s")):
+            continue                                      # numbered, but not timed
+        seen.add(int(e["step"]))
+    return len(seen)
+
 
 def output_location_verdict(out_file: Path) -> tuple[str, bool, str]:
     """Where the engine's output may live: ``(kind, ok, detail)``.
@@ -157,6 +246,11 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
 
     Z-481: waives the memory floor for early triggers before weight load (text_encode, cold_load);
     and fails immediately if wrong_engine was triggered.
+
+    Release gate (handoff 2026-12-20): a label is not provenance. Beyond publishing the two fields, a run must show that its
+    component map holds only the core's own route words (under the ``native`` label; the historical ``hybrid`` label keeps the
+    routes it reports) and that every kernel id names a device backend the tree builds. A still (one frame) must also carry the
+    still pipeline's stage record with its denoise proven (``stage_record_problem``).
     """
     result = result or {}
     if wrong_engine:
@@ -207,6 +301,17 @@ def engine_expectation_checks(expect: str, result: dict, core_vram: dict | None 
         rows.append(("component_routes published for a native/hybrid run", bool(routes), json.dumps(routes)[:220]))
         kernels = result.get("kernel_ids") or []
         rows.append(("kernel_ids published for a native/hybrid run", bool(kernels), json.dumps(kernels)[:220]))
+        shape = kernel_id_problem(kernels) if kernels else None
+        rows.append(("every kernel id names a device backend the tree builds and a kernel (no stand-in)",
+                     bool(kernels) and shape is None, shape or json.dumps(kernels)[:220]))
+        if expect == "native":
+            word = route_words_problem(routes) if routes else None
+            rows.append(("every component ran in the core (no staged, python or unknown route)",
+                         bool(routes) and word is None, word or json.dumps(routes)[:220]))
+            if _is_still(result):
+                record = stage_record_problem(result)
+                rows.append(("the denoise stage's execution is recorded: the kernels it used and the GEMMs it submitted",
+                             record is None, record or json.dumps((result.get("stage_kernels") or {}).get("transformer"))[:220]))
     return rows
 
 
@@ -1126,7 +1231,10 @@ def event_timeline(events: list, job_id: str, t_dispatch: float) -> list[dict]:
 # b2b8d223, native/core/src/ipc_engine.cpp), copied as the core wrote it. A result WITHOUT the key (an older core, a legacy job, the
 # hybrid path whose decode is the gateway's) leaves the receipt WITHOUT it, so a judge reads "no reading" and never mistakes the gap for
 # "one piece"; a key that is present with a null value is copied as null. The Python side assumes no key inside it.
-CARRIED_RESULT_KEYS = ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text", "decode_tiling")
+# The still pipeline's stage record (stage_kernels, stage_work: dit2d_receipt.cpp) rides up the same way, so the judge of a receipt
+# reads the denoise's executed evidence in one place.
+CARRIED_RESULT_KEYS = ("execution_mode", "component_routes", "kernel_ids", "phases", "latents", "staged_text", "decode_tiling",
+                       "stage_kernels", "stage_work")
 
 
 def carry_result_fields(receipt: dict, result: dict) -> dict:
@@ -1540,6 +1648,8 @@ async def run(args) -> int:
             "raw_denoise_step_times_ms": raw_denoise_ms,
             "denoise_steady_step_ms": steady_step_ms(raw_denoise_ms),
             "denoise_steps": len(denoise_steps),
+            # counted by step number, with a time: the denoise-status events above include the phase's announcement
+            "denoise_steps_timed": timed_denoise_steps(steps),
             "step_progress_events": len(steps),
             "step_progress_phases": sorted({str(e.get("status") or e.get("phase") or "?") for e in steps}),
             "worker_wall_s": (terminal or {}).get("wall_s"),
@@ -1653,9 +1763,17 @@ async def run(args) -> int:
 
     if terminal and terminal["event"] == "job_completed":
         check("step_progress observed", len(steps) >= 1, f"{len(steps)} steps (requested {args.steps})")
-        check("denoising steps observed (phase-true: the denoising group, not every phase's events)",
-              len(denoise_steps) >= 1,
-              f"{len(denoise_steps)} denoising steps of {len(steps)} step_progress events (requested {args.steps})")
+        # Release gate (handoff 2026-12-20): counted by step number. The denoise-status events include the phase's announcement (a
+        # marker at step 0 with no time), which alone used to satisfy this line and added one to every real receipt.
+        _timed = timed_denoise_steps(steps)
+        check("timed denoise steps observed (counted by step number: a phase announcement is not a step)",
+              _timed >= 1,
+              f"{_timed} timed denoise step(s) by number, of {len(denoise_steps)} denoise-status events and {len(steps)} step_progress events (requested {args.steps})")
+        # the result says how many steps the core executed; the stream must have shown each of them timed
+        _executed = _int_or_none(result.get("steps"))
+        if _executed:
+            check("timed denoise steps agree with the result's step count", _timed == _executed,
+                  f"{_timed} timed by number, the result says {_executed}")
         video_url = result.get("video_url") or ""
         out_file = Path(result.get("output_file") or "")
         if not out_file.is_file() and video_url.startswith("/outputs/"):

@@ -4714,3 +4714,18 @@ ZT_TEST(ipc_engine, dit2d_receipt_names_each_stage_from_the_pipeline_record) {
   ZT_CHECK_EQ(write(only_unused).second, std::string_view("unrecorded"));
   ZT_CHECK(write(only_unused).first.find("component_routes") == std::string::npos);
 }
+
+// A still's result names its engine and its family, as the video lanes' results do. The native receipt judge reads both before it rules
+// on a receipt (C2: result.engine; --expect-family: result.family), and a still's result named neither, so every still receipt read
+// NOT NATIVE by construction.
+ZT_TEST(ipc_engine, dit2d_result_names_its_engine_and_family) {
+  json::Writer w(false);
+  w.begin_object();
+  w.key("result").begin_object();
+  write_dit2d_result_identity(w, "krea2_turbo");
+  w.end_object();
+  w.end_object();
+  const std::string text = std::string(w.str());
+  ZT_CHECK(text.find(R"("engine":"zethus-core")") != std::string::npos);
+  ZT_CHECK(text.find(R"("family":"krea2_turbo")") != std::string::npos);
+}

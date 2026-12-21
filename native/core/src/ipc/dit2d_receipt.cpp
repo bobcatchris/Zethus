@@ -92,4 +92,9 @@ std::string_view write_dit2d_stage_receipt(json::Writer& w, const core::dit2d::P
   return mode;
 }
 
+void write_dit2d_result_identity(json::Writer& w, std::string_view family) {
+  w.key("engine").value("zethus-core");
+  w.key("family").value(family);
+}
+
 }  // namespace zethus::ipc

@@ -19,4 +19,8 @@ namespace zethus::ipc {
 // fails by name instead of passing on a stamp.
 std::string_view write_dit2d_stage_receipt(json::Writer& w, const core::dit2d::PipelineOutcome& outcome);
 
+// The result's identity, as the video lanes write it: the engine that ran the job and the family it ran. The native receipt judge
+// (tools/ops/native_receipt_judge.py) reads both before it rules on a receipt.
+void write_dit2d_result_identity(json::Writer& w, std::string_view family);
+
 }  // namespace zethus::ipc

@@ -4864,6 +4864,7 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   json::Writer w(false);
   w.begin_object();
   w.key("result").begin_object();
+  write_dit2d_result_identity(w, job->model.family);  // the engine and the family, as the video lanes write them
   w.key("output_file").value(pjob.output_file.string());
   w.key("frames").raw("1");
   w.key("width").raw(json_number(res.value().served_width));

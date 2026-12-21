@@ -59,6 +59,30 @@ The CLI's exit code now counts `CORE MODELS, GATEWAY STAGED` as a pass (before Z
 
 Evidence for the change: the three W4A8-1 receipts (`outputs/receipts/20261110-054801_W4A8-1_pass.json`, `20261110-094002_W4A8-1_pass.json`, `20261110-110749_W4A8-1_pass.json`) and the int8 family's own Z-253 receipts all carry this shape. Their clips are tracked in `outputs/videos/` so the judge can decode them in any checkout. All three W4A8-1 receipts read `CORE MODELS, GATEWAY STAGED` with zero reasons after the change, and `tools/ops/probe_qualification_h3_fasth3_omni_w4a8.py` holds that verdict as its check I.
 
+## Stills (handoff 2026-12-20, release and measurement gates)
+
+The judge was written on H3 video receipts. A still (the dit2d pipelines: Krea2 Turbo, Noct and Raw, Qwen Image 2.1) read NOT NATIVE by construction: its result named no
+`engine` and no `family`, its stage record uses the route words `unused` and `host`, which the judge knew only as failures, its picture went to the video reader, and the
+gateway's `worker_started_at` stamp (written on every result it relays) counted as worker evidence. A still is recognised by its output file's suffix, and its rules come
+from what the core writes:
+
+| Rule | A still |
+| --- | --- |
+| C2 (c) routes | `native`, `unused`, `host` or `not_used`; `transformer` is `native`. `staged` and any other word is refused. |
+| C2 record | `stage_kernels.transformer` non-empty, every id a device kernel, `stage_work.transformer.gemms >= 1`. No record: NOT NATIVE (the denoise is unproven). The record is read from the result, or from the receipt's top level where `tools/ops/run_generation_test.py` carries it. |
+| C2 (d) staging | `staging`, `prestage_breakdown`, `poststage`, `staged_text` and a `worker_ready` event are refused as for a video. `worker_started_at` is the dispatcher's stamp and is not refused; the verdict's notes say so. |
+| C4 profile | 1, 2 or 4 (`config.MEMORY_PROFILES`): the kind split's 1, or the model layer's default for the family. |
+| C5 media | the picture decodes, is the stated size, says one frame, is not blank and has picture in it. |
+| `--allow-staged-text` | does not carry a still: that exception is the H3 text encoder's. |
+
+For every receipt, video or still (C6): each kernel id names a device backend the tree builds (`hip` or `cuda`) and a kernel. The conformance build's `mock` and the stage
+record's unnamed `core` are stand-ins.
+
+The core names `engine` and `family` on a still's result since this change (`write_dit2d_result_identity`, `native/core/src/ipc/dit2d_receipt.cpp`); a receipt written by an
+older core fails C2 by name (`result.engine is None`).
+
+Evidence: `python tools/ops/native_receipt_judge.py --selftest` (the still cases and their mutants) and `python tools/ops/probe_generation_runner.py`; both run in CI stage 16.
+
 ## Limits
 
 1. No real fully native receipt exists on disk to test against (the newest 400 receipts hold only hybrid and legacy modes). The field names come from the real hybrid receipt and from `mock_core.py`, so the first real native receipt may need a one-line fix, which OpenCode makes and re-hashes. (OpenCode, 19:19)

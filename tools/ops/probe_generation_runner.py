@@ -8,6 +8,7 @@ torch-free (it is a gateway-side tool).
 """
 from __future__ import annotations
 
+import copy
 import inspect
 import subprocess
 import sys
@@ -34,11 +35,12 @@ def main() -> int:
     rows = R.engine_expectation_checks("legacy", {"execution_mode": "legacy"})
     check("legacy: one row, and it passes", len(rows) == 1 and all(ok for _n, ok, _d in rows), str(rows))
 
+    # handoff 2026-12-20 (release gates): a kernel id names a device backend the tree builds; "zethus.conv.v1", the old fixture, names none.
     rows = R.engine_expectation_checks("native", {"execution_mode": "native",
                                                   "component_routes": {"denoise": "native"},
-                                                  "kernel_ids": ["zethus.conv.v1"]})
-    check("native with provenance: three rows, all pass", len(rows) == 3 and all(ok for _n, ok, _d in rows),
-          str([n for n, _o, _d in rows]))
+                                                  "kernel_ids": ["hip.gemm"]})
+    check("native with provenance: five rows, all pass (a video result carries no stage record, so none is asked of it)",
+          len(rows) == 5 and all(ok for _n, ok, _d in rows), str([n for n, _o, _d in rows]))
 
     rows = R.engine_expectation_checks("native", {"execution_mode": "legacy"})
     check("native expected but legacy reported: the mode row fails and names what it saw",
@@ -47,7 +49,7 @@ def main() -> int:
     rows = R.engine_expectation_checks("native", {"execution_mode": "native"})
     oks = [ok for _n, ok, _d in rows]
     check("native without component_routes/kernel_ids: those rows fail (a label is not provenance)",
-          len(rows) == 3 and oks[0] and not oks[1] and not oks[2], str(oks))
+          len(rows) == 5 and oks[0] and not oks[1] and not oks[2], str(oks))
 
     rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid",
                                                   "component_routes": {"text_encoder": "python_compatibility"},
@@ -56,8 +58,9 @@ def main() -> int:
           not rows[2][1], rows[2][2])
     rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid",
                                                   "component_routes": {"text_encoder": "python_compatibility"},
-                                                  "kernel_ids": ["zethus.conv.v1"]})
-    check("hybrid with routes and kernel ids: all three pass", all(ok for _n, ok, _d in rows))
+                                                  "kernel_ids": ["hip.gemm"]})
+    check("hybrid with routes and kernel ids: all four pass (the historical label keeps its python route; the kernel ids are still read)",
+          len(rows) == 4 and all(ok for _n, ok, _d in rows), str(rows))
 
     # Z-316: a cancelled run proves it ran on the core from the core's own counters; the completed-run fields are gone
     live_core = {"pid": 36056, "samples": 7, "peak_dedicated_mb": 12792.0}
@@ -123,8 +126,8 @@ def main() -> int:
     check("the CLI exposes --cancel-delay-ms (Z-481)", "--cancel-delay-ms" in help_text_runner)
 
     rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid", "component_routes": {"denoise": "native"},
-                                                  "kernel_ids": ["zethus.conv.v1"]})
-    check("a completed run still reads its three provenance rows", len(rows) == 3 and all(r[1] for r in rows), str(rows))
+                                                  "kernel_ids": ["hip.gemm"]})
+    check("a completed run still reads its four provenance rows", len(rows) == 4 and all(r[1] for r in rows), str(rows))
 
     rows = R.engine_expectation_checks("hybrid", {"execution_mode": "hybrid", "component_routes": {"denoise": "native"}},
                                        None, cancelled=False)
@@ -335,6 +338,114 @@ def main() -> int:
     check("Z-364: a folded child's judged 5.0 is a red the row can see",
           (folded_hot.get("spill_event") or {}).get("child_spill_judged_mb") == 5.0,
           f"event {folded_hot.get('spill_event')}")
+
+    # Release and measurement gates (handoff 2026-12-20): a label is not provenance, and a phase announcement is not a step.
+    # A native run publishes a component map that holds only the core's own words and kernel ids that name a device backend the tree
+    # builds (the conformance build's mock and the stage record's unnamed "core" executed nothing on a card); a still also publishes
+    # the stage record of the denoise it says it ran, and that record is carried to the receipt's top level.
+    still = {"execution_mode": "native",
+             "component_routes": {"vision_encoder": "unused", "text_encoder": "native", "vae_encoder": "unused",
+                                  "transformer": "native", "vae_decoder": "native", "export": "host"},
+             "kernel_ids": ["hip.op.row_norm", "hip.gemm", "hip.weight_decode", "hip.op.conv"],
+             "stage_kernels": {"vision_encoder": [], "text_encoder": ["hip.op.row_norm", "hip.gemm"], "vae_encoder": [],
+                               "transformer": ["hip.gemm", "hip.weight_decode"], "vae_decoder": ["hip.op.conv"], "export": []},
+             "stage_work": {"text_encoder": {"ms": 250, "uploads": 3, "upload_bytes": 4096, "downloads": 1, "download_bytes": 64,
+                                             "gemms": 7, "ops": 11},
+                            "transformer": {"ms": 4000, "uploads": 900, "upload_bytes": 1 << 30, "downloads": 0,
+                                            "download_bytes": 0, "gemms": 28 * 4, "ops": 9000},
+                            "vae_decoder": {"ms": 900, "uploads": 1, "upload_bytes": 4096, "downloads": 1,
+                                            "download_bytes": 1 << 24, "gemms": 0, "ops": 400},
+                            "export": {"ms": 40, "uploads": 0, "upload_bytes": 0, "downloads": 0, "download_bytes": 0,
+                                       "gemms": 0, "ops": 0}},
+             "frames": 1, "steps": 4, "output_file": "outputs/images/x.png"}
+
+    def still_rows(change: dict) -> list:
+        res = copy.deepcopy(still)
+        res.update(change)
+        return R.engine_expectation_checks("native", res)
+
+    def failed(rows: list, *words: str) -> bool:
+        return any(not ok and all(w in detail for w in words) for _n, ok, detail in rows)
+
+    rows = R.engine_expectation_checks("native", still)
+    check("a native still with the core's own stage record: six rows, all pass",
+          len(rows) == 6 and all(ok for _n, ok, _d in rows), str(rows))
+    check("a still whose transformer was staged for it fails the route row, naming the stage",
+          failed(still_rows({"component_routes": {**still["component_routes"], "transformer": "staged"}}), "transformer", "staged"))
+    check("a native label over a python component fails the route row, naming the component and the word",
+          failed(still_rows({"component_routes": {**still["component_routes"], "text_encoder": "python_compatibility"}}),
+                 "text_encoder", "python_compatibility"))
+    check("a route word in another case is not the core's word",
+          failed(still_rows({"component_routes": {**still["component_routes"], "transformer": "Native"}}), "transformer", "Native"))
+    for kernel in ("mock.gemm", "core.gemm", "zethus.conv.v1", "gemm", "hip", ""):
+        check(f"a kernel id that names no device backend the tree builds fails the kernel row: {kernel!r}",
+              failed(still_rows({"kernel_ids": [kernel]}), repr(kernel)), still_rows({"kernel_ids": [kernel]})[-1][2])
+    check("a still whose result carries no stage record fails the stage row (the denoise is unproven)",
+          failed(still_rows({"stage_kernels": None, "stage_work": None}), "stage record"))
+    check("a denoise stage that published no kernel fails the stage row",
+          failed(still_rows({"stage_kernels": {**still["stage_kernels"], "transformer": []}}), "transformer"))
+    check("a denoise stage that submitted no GEMM fails the stage row",
+          failed(still_rows({"stage_work": {**still["stage_work"], "transformer": {**still["stage_work"]["transformer"], "gemms": 0}}}), "gemms"))
+    check("a denoise stage whose own kernels are stand-ins fails the stage row, whatever the union says",
+          failed(still_rows({"stage_kernels": {**still["stage_kernels"], "transformer": ["mock.gemm"]}}), "mock.gemm"))
+    video = {k: v for k, v in still.items() if not k.startswith("stage_")}
+    video.update(frames=33, output_file="outputs/videos/x.mp4", component_routes={"transformer": "native", "text_encoder": "native"},
+                 kernel_ids=["hip.gemm", "hip.ops"])
+    rows = R.engine_expectation_checks("native", video)
+    check("a native video result: five rows and no stage row, all pass",
+          len(rows) == 5 and all(ok for _n, ok, _d in rows) and not any(n.startswith("the denoise stage") for n, _o, _d in rows), str(rows))
+    rows = R.engine_expectation_checks("hybrid", {**video, "execution_mode": "hybrid", "kernel_ids": ["mock.gemm"],
+                                                  "component_routes": {"transformer": "native", "text_encoder": "python_compatibility"}})
+    check("under the historical label a python route passes and a stand-in kernel id still fails its row",
+          len(rows) == 4 and all(r[1] for r in rows[:3]) and not rows[3][1], str(rows))
+    check("legacy: still one row", len(R.engine_expectation_checks("legacy", {"execution_mode": "legacy"})) == 1)
+
+    carried = {"stage_kernels": still["stage_kernels"], "stage_work": still["stage_work"], "execution_mode": "native"}
+    top = R.carry_result_fields({"verdict": "PASS"}, carried)
+    check("the still's stage record rides to the receipt's top level beside execution_mode (a judge reads one place)",
+          "stage_kernels" in R.CARRIED_RESULT_KEYS and "stage_work" in R.CARRIED_RESULT_KEYS
+          and top.get("stage_kernels") == still["stage_kernels"] and top.get("stage_work") == still["stage_work"]
+          and "stage_kernels" in R.carry_result_fields({}, carried), str(sorted(top)))
+
+    engine_src = (ROOT / "native" / "core" / "src" / "ipc_engine.cpp").read_text(encoding="utf-8", errors="replace")
+    pin_identity = lambda src: src.count("write_dit2d_result_identity(w, job->model.family);") == 1
+    check("the core's still result names its engine and its family, as the video lanes' results do (ipc_engine.cpp)", pin_identity(engine_src))
+    check("mutant: the call dropped -> the pin goes red",
+          pin_identity(engine_src) and not pin_identity(engine_src.replace("write_dit2d_result_identity(w, job->model.family);", "")),
+          "the pin's own predicate no longer discriminates")
+
+    # Count unique numbered timed denoise steps. The core announces each phase with a step_progress event whose status is the phase
+    # name (dit2d_pipeline.cpp, emit_phase("denoise")): under the old count that announcement alone satisfied "denoising steps
+    # observed", and it added one to every real receipt (an LTX 2.5 receipt on this host: 12 over 11 timed steps).
+    count = getattr(R, "timed_denoise_steps", None)
+    check("the runner has timed_denoise_steps (denoise steps counted by number, with a time)", count is not None,
+          "run_generation_test has no timed_denoise_steps")
+    if count is not None:
+        announcement = {"event": "step_progress", "status": "denoise", "phase": "denoise", "step": 0, "total_steps": 4}
+        timed = [{"event": "step_progress", "status": "denoise", "phase": "denoise", "step": i, "total_steps": 4, "step_time_s": 1.25}
+                 for i in (1, 2, 3, 4)]
+        after = [{"event": "step_progress", "status": s, "phase": s, "step": 4, "total_steps": 4} for s in ("vae_decode", "export", "end_to_end")]
+        check("four timed steps count four", count([announcement] + timed + after) == 4, str(count([announcement] + timed + after)))
+        check("a phase announcement alone counts zero", count([announcement]) == 0, str(count([announcement])))
+        twice = timed + [dict(timed[-1])]
+        check("a numbered step seen twice (a relayed duplicate) counts once", count([announcement] + twice) == 4, str(count([announcement] + twice)))
+        untimed = {"event": "step_progress", "status": "denoise", "phase": "denoise", "step": 2, "total_steps": 4}
+        check("a numbered step that carries no time is not a timed step", count(timed[:1] + [untimed]) == 1, str(count(timed[:1] + [untimed])))
+        raw = [{"event": "step_progress", "status": "denoising", "step": i, "step_time_raw_s": 0.5} for i in (1, 2)]
+        check("the worker engine's raw figure is a time too", count(raw) == 2, str(count(raw)))
+        passes = [{"event": "step_progress", "status": "denoise", "step": 1, "pass_no": 1, "step_time_s": 1.0},
+                  {"event": "step_progress", "status": "denoise", "step": 1, "pass_no": 2, "step_time_s": 1.0}]
+        check("a step number seen in a later pass is the same step (the core numbers a job's steps once across its passes)",
+              count(passes) == 1, str(count(passes)))
+
+    runner_src4 = (ROOT / "tools" / "ops" / "run_generation_test.py").read_text(encoding="utf-8", errors="replace")
+    pin_count = lambda src: ('"denoise_steps_timed": timed_denoise_steps(steps)' in src
+                             and "_timed >= 1" in src and "_timed == _executed" in src)
+    check("the completed-job block counts timed steps by number, records the count under its own name, and holds it to the result's step count",
+          pin_count(runner_src4))
+    check("mutant: the count swapped back for the event list -> the pin goes red",
+          pin_count(runner_src4) and not pin_count(runner_src4.replace("_timed >= 1", "len(denoise_steps) >= 1")),
+          "the pin's own predicate no longer discriminates")
 
     print(f"\n{len(PASS)} PASS / {len(FAIL)} FAIL")
     if FAIL:
