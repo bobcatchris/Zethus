@@ -241,7 +241,6 @@ def section_dispatch() -> None:
         engine_bridge.resolve_loras = real_resolve
         engine_bridge.route_for = real_route
         engine_ipc.ZethusCoreClient = real_client
-        engine_bridge.set_pending_loras([])
 
 
 def section_stamp() -> None:

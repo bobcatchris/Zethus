@@ -94,7 +94,6 @@ def dispatch(job: dict, mode: str = "legacy", fake_resolve: bool = True):
             return None, events, exc
     finally:
         engine_bridge.resolve_loras, engine_bridge.route_for = real_resolve, real_route
-        engine_bridge.set_pending_loras([])
 
 
 class _FakeClient:
@@ -168,7 +167,6 @@ def dispatch_native(job: dict):
         engine_bridge.resolve_loras, engine_bridge.route_for = real_resolve, real_route
         engine_ipc.ZethusCoreClient = real_client
         engine_bridge.checkpoint_search_roots = real_roots
-        engine_bridge.set_pending_loras([])
         # the outer dispatch_generate releases a job's staging; this probe drives the inner
         # seam, so it releases what the native leg staged itself
         from app import config as _config
@@ -296,7 +294,6 @@ def section_merged() -> None:
               and attached[-1]["strength"] == 0.25, json.dumps(attached))
     finally:
         engine_bridge.lora_dir = real_dir
-        engine_bridge.set_pending_loras([])
 
 
 def section_hygiene() -> None:

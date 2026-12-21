@@ -1187,23 +1187,6 @@ def resolve_loras(entries) -> list[dict]:
     return resolved
 
 
-# The LoRA set the next legacy load must attach. dispatch_generate (which runs first in
-# run_job) records it; PipelineCache.ensure consumes it, because a LoRA set is a load-time
-# property of the profile. worker.py needs no change for this to hold.
-_pending_loras: list[dict] = []
-
-
-def set_pending_loras(entries) -> list[dict]:
-    """Record the validated LoRA set for the next pipeline load (see the note above)."""
-    global _pending_loras
-    _pending_loras = resolve_loras(entries)
-    return _pending_loras
-
-
-def pending_loras() -> list[dict]:
-    return list(_pending_loras)
-
-
 # Config JSON per base architecture, for checkpoints that carry no embedded ``config`` entry.
 
 
@@ -1218,17 +1201,16 @@ def _snap(value: int, multiple: int, minimum: int) -> int:
 # and count latent rows as ``pixels // 32`` (ltx_core/types.py line 74), so the two stages meet only when a side's 32-px cell count
 # is even: 832x480 gives a stage-1 grid of 13x7, doubled 26x14, against a stage-2 grid of 26x15, one row apart, and the first
 # frame's conditioning lands on the wrong grid (first-frame SSIM 0.902 for ltx25_uncensored and sulphur, 0.997 at 640x384). The
-# native core refuses these sizes (multiples of 64, CORE_SIZE_SNAP below) and the gateway serves them rounded UP; the legacy worker
-# now serves the same size, so one request is one picture on both routes.
+# core refuses these sizes (multiples of 64, CORE_SIZE_SNAP below), so the gateway serves them rounded UP: one request is one picture.
 LTX_STAGE_GRID = 64
 
 
 def served_size(family: str, width: int, height: int) -> tuple[int, int]:
-    """The (width, height) the legacy worker renders a job at.
+    """The (width, height) the gateway sizes a job at before the core runs it.
 
     A family that declares a ``size_grid`` (the three MiniMax H3 families: a 16x-compressed latent packed in 2x2 patches, so the latent grid must be
-    EVEN) is ROUNDED UP to multiples of it, the rule the core route applies to the same families (``CORE_SIZE_SNAP``, Z-272): one family, one served
-    size on either route. 1280x720 is served 1280x736; left at 720 the latent has 45 rows and the start picture cannot be packed (the Studio showed
+    EVEN) is ROUNDED UP to multiples of it, the rule the core applies to the same families (``CORE_SIZE_SNAP``, Z-272). 1280x720 is served 1280x736;
+    left at 720 the latent has 45 rows and the start picture cannot be packed (the Studio showed
     ``shape '[1, 24, 1, 1, 22, 2, 40, 2]' is invalid for input of size 86400``). Every other family is floored to its own ``size_snap`` (never below
     one step) and, for an LTX family, then rounded up to a multiple of 64 (``LTX_STAGE_GRID``, Z-433)."""
     spec = FAMILY_SPECS[family]
@@ -1297,15 +1279,6 @@ def _load_ref_image(value: str):
     if str(value).startswith("data:"):
         return _load_image_bytes(value, None)
     return _load_image_bytes(None, value)
-
-
-def _image_tensor(image, width: int, height: int, frame: bool):
-    """PIL image -> normalized float tensor: (3, H, W), or (3, 1, H, W) when frame."""
-    import numpy as np
-    import torch
-    resized = image.resize((width, height))
-    arr = (torch.from_numpy(np.array(resized)).float() / 127.5 - 1.0).permute(2, 0, 1)
-    return arr.unsqueeze(1) if frame else arr
 
 
 # Latent previews. Every latent space has a published linear map from its channels to RGB; projecting
@@ -2767,26 +2740,19 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
             job["cfg"] = expansion["cfg"]
         preset_record = studio_presets.expansion_record(job.get("preset"), expansion, preset_loras)
         job["_preset_record"] = preset_record     # stamp_preset_record copies it onto the result
-    # Z-114 + Z-187: the validated LoRA set is recorded here for PipelineCache.ensure to
-    # attach at load time - the recipe's adapters first (they define the wan22 loras_slists
-    # order), the user's after.
-    # Z-248: these are the set the worker's profile attaches. No native family publishes a
-    # fast recipe carrying adapters today, and `native_client._generate_spec` carries the
-    # request's own `loras` only - if one ever does, the spec must carry this merged set or
-    # the record would name adapters the core never received.
+    # Z-114 + Z-187: the validated LoRA set is the job's own record - the recipe's adapters
+    # first (they define the wan22 loras_slists order), the user's after. resolve_loras
+    # refuses a bad adapter here, before any stage runs.
+    # Z-248: no native family publishes a fast recipe carrying adapters today, and
+    # `native_client._generate_spec` carries the request's own `loras` only - if one ever does,
+    # the spec must carry this merged set or the record would name adapters the core never
+    # received.
+    # Z-248: the set is validated and normalised ({name, strength, path}) before it is
+    # recorded. The Studio's request spelling is {id, weight}, so a raw merge raised
+    # KeyError('strength') on the user's own adapter - the shape of Z-247's control job (fast +
+    # one stated adapter). The record reads the validated set.
     merged_loras = preset_loras + list(job.get("loras") or [])
-    # Z-248 probe: the set the profile is handed is validated and normalised ({name, strength,
-    # path}), and THAT is what the wan22 branch builds its loras_slists schedules from. The
-    # Studio's request spelling is {id, weight}, so keeping the raw merge here made
-    # `loras_multipliers_string` raise KeyError('strength') on the user's own adapter - the
-    # shape of Z-247's control job (fast + one stated adapter). The record and the schedules
-    # now read the same validated set.
-    if merged_loras:
-        job["_attached_loras"] = set_pending_loras(merged_loras)
-    else:
-        job["_attached_loras"] = []
-        if pending_loras():
-            set_pending_loras([])
+    job["_attached_loras"] = resolve_loras(merged_loras) if merged_loras else []
     # An image family produces a still: the Studio sends no export format and GenerateRequest defaults to h264, a video
     # codec the still route refuses (validate_ph3_image_job: PNG stills only). Default the format to the still the family
     # produces - rgba when the alpha channel was asked for, else png - before the route decision, so both the route's input

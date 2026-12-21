@@ -177,7 +177,7 @@ def _resolve_canvas(width, height, short_edge, max_pixels=None):
 def picture_pixels(image_b64, image_path, *, width: int, height: int, resample=None):
     """A conditioning picture as the engine hands it to the video VAE's encoder and to the prompt encoder, with no torch: loaded upright and as RGB
     (:func:`engine_bridge._load_image_bytes`, the EXIF turn included) and resized to the job's size with PIL's ``resize((width, height))`` (the engine's
-    ``_image_tensor`` does the same call before it makes the tensor). Returns the raw 8-bit RGB bytes, rows from the top, ``height * width * 3`` of them,
+    the Python engine's ``_image_tensor`` did the same call before it made the tensor). Returns the raw 8-bit RGB bytes, rows from the top, ``height * width * 3`` of them,
     or None when the job has no such picture. The core (IPC 1.6) reads exactly these bytes."""
     from . import engine_bridge
     from PIL import Image

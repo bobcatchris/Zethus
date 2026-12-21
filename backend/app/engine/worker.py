@@ -574,16 +574,6 @@ class EngineWorker:
                     flag.set()
 
     # ---- cancel plumbing (sub-250 ms) -------------------------------------
-    def _install_cancel_poll(self, job_id: str):
-        """Route the job's cancel flag into rocm_pacing.flush(): every paced launch chunk observes it."""
-        from . import rocm_pacing
-        flag = self._cancel_flags[job_id]
-
-        def poll():
-            return flag.is_set()
-
-        rocm_pacing.cancel_poll = poll
-
     def _cancel_latency_ms(self, job_id: str) -> float | None:
         """perf-seconds between the flag being set (by the command listener) and the job unwinding."""
         set_at = self._cancel_set_at.pop(job_id, None)
@@ -769,9 +759,9 @@ class EngineWorker:
                 "attention": config.attention_mode()}
 
     def _apply_pending_settings(self) -> dict:
-        """Apply a settings change the gateway queued (Z-050): an engine-wide choice, so a pipeline that
-        is already resident is released and the next job loads under the new one. Never touches a running
-        job: this runs on the job thread before the pipeline is ensured."""
+        """Apply a settings change the gateway queued (Z-050): an engine-wide choice that the next job
+        reads when it starts (the profile at the dispatch, the attention on the request). Never touches a
+        running job: this runs on the job thread before the job is dispatched."""
         if not self._pending_settings:
             return {}
         changed: dict = {}
@@ -1023,7 +1013,6 @@ class EngineWorker:
         return relay
 
     def run_job(self, job: dict):
-        from .rocm_pacing import Cancelled as LaunchCancelled   # raised by flush() mid-launch-chunk
         # Z-140: the native client raises ipc.native_client.JobCancelled when the core unwinds a
         # job. engine_bridge lists the name in __all__ but never imports it, so the class is taken
         # from its home module - the same object the future re-export will be.
@@ -1040,7 +1029,6 @@ class EngineWorker:
             self._cancel_pre_started(job_id)        # cancelled between dispatch and pickup
             return
         t_start = time.perf_counter()
-        self._install_cancel_poll(job_id)
         # Z-183/P0-5: per-job peaks of the runtime's own device view; the 1 Hz monitor
         # keeps the maxima and the terminal event carries them
         self._job_alloc_peak_mb = 0.0
@@ -1123,8 +1111,7 @@ class EngineWorker:
                        # Z-183/P0-5: the runtime's own device view over the job's lifetime
                        "vram_device_allocated_mb": round(getattr(self, "_job_alloc_peak_mb", 0.0), 1),
                        "vram_device_reserved_mb": round(getattr(self, "_job_reserved_peak_mb", 0.0), 1)})
-        except (JobCancelled, LaunchCancelled, engine_bridge.GenerationCancelled,
-                NativeJobCancelled) as exc:
+        except (JobCancelled, engine_bridge.GenerationCancelled, NativeJobCancelled) as exc:
             latency = self._cancel_latency_ms(job_id)
             if latency is None:      # the core unwound on its own: its measurement is the receipt's
                 latency = getattr(exc, "cancel_latency_ms", None)
@@ -1143,9 +1130,7 @@ class EngineWorker:
             self._teardown_job(job_id)
 
     def _teardown_job(self, job_id: str):
-        """Release VRAM immediately (scratchpad + caches) without restarting the process; free the lock."""
-        from . import rocm_pacing
-        rocm_pacing.cancel_poll = None
+        """Give back what the job held (the runtime's cached blocks, the working set) without restarting the process; free the lock."""
         self._monitor_stop.set()
         self.active_job = None
         self._core_job = None                    # Z-298: the next job's route decides again whether the core is on the guard's hook
@@ -1158,7 +1143,7 @@ class EngineWorker:
             if torch.cuda.is_available():
                 gc.collect()                                    # Z-444: collect first, so empty_cache() sees what a finished route left behind
                 torch.cuda.synchronize()
-                torch.cuda.empty_cache()                        # scratchpad back to the driver, now
+                torch.cuda.empty_cache()                        # the runtime's cached blocks back to the driver, now
         except Exception:
             pass
         try:
@@ -1179,7 +1164,7 @@ class EngineWorker:
     def _command_listener(self, stop: threading.Event, jobs: _queue.Queue):
         """Reads the gateway's command queue for the worker's whole life — crucially *while a job is
         running*, which the job thread cannot do: `cancel` sets the live job's flag the moment it
-        arrives (observed by rocm_pacing.flush() within one launch chunk), `ping` answers inline, and
+        arrives (the client hands the flag to the core, which unwinds the job), `ping` answers inline, and
         job commands are handed to the serve loop through an internal queue."""
         while not stop.is_set():
             try:

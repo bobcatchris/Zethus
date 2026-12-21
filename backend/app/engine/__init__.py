@@ -1,8 +1,7 @@
 # Core inference runtime.
 #
-# * worker.py       - isolated PyTorch/ROCm worker subprocess (IPC queue, hardware lock, cancel flag)
-# * rocm_pacing.py  - WDDM launch pacer, hipStreamQuery flushes, hold_blocks VRAM residency
-# * dit/ vae/ schedulers/ - model factories and pipelines (later milestones)
+# * worker.py       - isolated worker subprocess (IPC queue, hardware lock, cancel flag); it stages a job for the native core
+# * rocm_pacing.py  - the GPU memory telemetry (WDDM and procfs counters, the core's process, the desktop's share)
 #
 # Importing this package does not import torch; only worker.py and rocm_pacing.py
 # do, and only inside the worker process.

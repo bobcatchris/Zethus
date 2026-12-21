@@ -133,10 +133,15 @@ def main() -> int:
               json.dumps(outcome_empty["notes"])[:120])
     finally:
         engine_bridge.lora_dir = original_dir
-        engine_bridge.set_pending_loras([])
         for leftover in store.glob("*"):
             leftover.unlink()
         store.rmdir()
+
+    # handoff 2026-12-20: the set a job attaches is the job's own record. The process-wide hand-off to the Python pipeline's load
+    # (set_pending_loras / pending_loras, read by the deleted PipelineCache.ensure) is gone with that load.
+    names = ("set_pending_loras", "pending_loras", "_pending_loras")
+    check("the bridge keeps no process-wide pending LoRA set (the validated set is the job's own record)",
+          not any(hasattr(engine_bridge, name) for name in names), str([name for name in names if hasattr(engine_bridge, name)]))
 
     failed = [r for r in results if not r["pass"]]
     RECEIPTS.mkdir(parents=True, exist_ok=True)

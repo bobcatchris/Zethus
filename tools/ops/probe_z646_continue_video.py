@@ -345,7 +345,8 @@ def e_checks(eb, ex) -> list[tuple[str, bool, str]]:
         return [np.array(f, copy=True) for f in ex.decode_video_frames(path)]
 
     def tensor_of(frame) -> torch.Tensor:
-        return eb._image_tensor(Image.fromarray(frame), 64, 64, frame=False)
+        # the Python engine's _image_tensor arithmetic, kept here for the frame comparison
+        return (torch.from_numpy(np.array(Image.fromarray(frame).resize((64, 64)))).float() / 127.5 - 1.0).permute(2, 0, 1)
 
     src24 = clip("src24.mkv", 60, 24)
     frames24 = frames_of(src24)

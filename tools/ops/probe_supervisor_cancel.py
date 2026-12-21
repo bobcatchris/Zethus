@@ -14,7 +14,7 @@ is held at the dispatch seam instead of at the model load, and the idle period h
 """
 from __future__ import annotations
 
-import os
+import inspect
 import queue
 import sys
 import threading
@@ -26,37 +26,10 @@ HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parents[1] / "backend"
 sys.path.insert(0, str(BACKEND))
 
-# The pacing math must produce several launch chunks for the mid-flight cancel test,
-# so the fc1 target duration is shrunk before rocm_pacing reads its environment.
-os.environ.setdefault("ZETHUS_PACE_FC1_MS", "1")
-
-
-class _FakeTensor:
-    """Subscriptable stand-in so paced_matmul's row slices exist on the CPU."""
-
-    def __init__(self, shape=(), dtype="bf16", device="cpu"):
-        self.shape = shape
-        self.dtype = dtype
-        self.device = device
-
-    def dim(self):
-        return len(self.shape)
-
-    def __getitem__(self, item):
-        return self
-
 
 class _StubCuda:
     def __init__(self, stub):
         self._stub = stub
-        self.query_calls = 0
-        self.current_stream_capturing = False
-
-    def is_current_stream_capturing(self):
-        return self.current_stream_capturing
-
-    def current_stream(self):
-        return SimpleNamespace(query=lambda: setattr(self, "query_calls", self.query_calls + 1))
 
     def is_available(self):
         return False
@@ -75,15 +48,7 @@ class _StubTorch:
 
     def __init__(self):
         self.cuda = _StubCuda(self)
-        self.matmul_calls = 0
         self.version = SimpleNamespace(hip=None, cuda=None)      # not a ROCm build: a Linux host reads `torch.version.hip` to tell an AMD card from any other
-
-    def empty(self, *args, **kwargs):
-        return _FakeTensor(args)
-
-    def matmul(self, a, b, out=None):
-        self.matmul_calls += 1
-        return out
 
 
 sys.modules.setdefault("torch", _StubTorch())
@@ -103,59 +68,18 @@ def check(name, ok, detail=""):
 TORCH: _StubTorch = sys.modules["torch"]
 
 
-# --------------------------------------------------------------- 1. the launch-chunk poll
-def test_flush_polls_cancel():
-    rocm_pacing.cancel_poll = lambda: True
-    try:
-        rocm_pacing.flush()
-        raised = False
-    except rocm_pacing.Cancelled:
-        raised = True
-    check("flush() raises Cancelled when the poll is true", raised)
-    check("flush() checked the poll before any stream query (no work submitted after the flag)",
-          TORCH.cuda.query_calls == 0, f"queries={TORCH.cuda.query_calls}")
-
-    TORCH.cuda.query_calls = 0
-    rocm_pacing.cancel_poll = lambda: False
-    try:
-        rocm_pacing.flush()
-        raised = False
-    except rocm_pacing.Cancelled:
-        raised = True
-    check("flush() lets a healthy chunk through", not raised)
-    check("healthy flush still hands the batch to the GPU (hipStreamQuery)",
-          TORCH.cuda.query_calls == 1, f"queries={TORCH.cuda.query_calls}")
-    rocm_pacing.cancel_poll = None
-
-
-# --------------------------------------------------------------- 2. cancel mid launch-chunks
-def test_paced_matmul_aborts_mid_flight():
-    rows, k, n = 15055, 5376, 7168
-    chunks = rocm_pacing.pace_chunks(rows, k, n, "fc1")
-    check("pacing produces several launch chunks at the DiT shape", chunks >= 4, f"chunks={chunks}")
-
-    x = _FakeTensor((rows, k))
-    w = _FakeTensor((k, n))
-    TORCH.matmul_calls = 0
-    state = {"n": 0}
-
-    def poll():                     # the cancel lands on the poll right after the third chunk
-        state["n"] += 1
-        return state["n"] >= 3
-
-    rocm_pacing.cancel_poll = poll
-    t0 = time.perf_counter()
-    try:
-        rocm_pacing.paced_matmul(x, w, "fc1")
-        raised = False
-    except rocm_pacing.Cancelled:
-        raised = True
-    dt_ms = (time.perf_counter() - t0) * 1000
-    check("paced_matmul aborts with Cancelled when the flag is observed", raised)
-    check("abort lands on the poll right after the third chunk (launch-chunk granularity, not step)",
-          TORCH.matmul_calls == 3, f"matmuls={TORCH.matmul_calls}")
-    check("abort cost stays inside the <250 ms budget", dt_ms < 250.0, f"{dt_ms:.1f} ms")
-    rocm_pacing.cancel_poll = None
+# --------------------------------------------------------------- 1. the launch pacer is gone
+def test_launch_pacer_is_gone():
+    """The pacer, its flush and the held-blocks planner served the Python pipelines' launches from this process. Nothing submits a
+    launch here now: the core does, and a cancel is the core's to observe. The names stay gone (handoff 2026-12-20)."""
+    gone = ("Cancelled", "cancel_poll", "flush", "pace_chunks", "paced_matmul", "offload_manager", "vram_target_bytes",
+            "hold_blocks", "release_held_blocks", "install_residency", "PACE", "PACE_MS", "PACE_GEMM_RATE", "HOLD_MARGIN_BYTES")
+    left = [name for name in gone if hasattr(rocm_pacing, name)]
+    check("rocm_pacing keeps none of the launch pacer or the held-blocks planner", not left, str(left))
+    worker_src = inspect.getsource(worker_mod.EngineWorker)
+    check("the worker installs no launch-chunk cancel poll, catches no launch cancel and its teardown sets no poll",
+          not hasattr(worker_mod.EngineWorker, "_install_cancel_poll") and "LaunchCancelled" not in worker_src
+          and "cancel_poll" not in worker_src, str([w for w in ("_install_cancel_poll", "LaunchCancelled", "cancel_poll") if w in worker_src]))
 
 
 # --------------------------------------------------------------- 3. pre-cancelled job unwinds bare
@@ -553,8 +477,7 @@ def test_event_mode_stamp():
 
 
 def main() -> int:
-    test_flush_polls_cancel()
-    test_paced_matmul_aborts_mid_flight()
+    test_launch_pacer_is_gone()
     test_pre_cancelled_job_never_starts()
     test_listener_cancel_then_dispatch()
     test_vram_guard_auto_cancel()

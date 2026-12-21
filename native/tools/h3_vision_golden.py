@@ -9,7 +9,7 @@ and the token tags. Every piece of the port is held against the engine's own run
   * `resize`: `F.interpolate(mode="bicubic", antialias=True)` over small planes, which is what `_visual_patches` resizes with.
   * `patchify`: the reshape and permute that turns two frames into the [patches, 1536] rows the patch embedding reads (merge-block order).
   * `pictures`: a picture from 8-bit RGB (a formula, so the test makes the same one: `procedural_picture`) through the engine's presentation path
-    (`engine_bridge._image_tensor` arithmetic, `_qwen_frames`) and `_visual_patches`; recorded as a summary (the sum, the sum of magnitudes, a stride of samples).
+    (the Python engine's `_image_tensor` arithmetic, `_qwen_frames`) and `_visual_patches`; recorded as a summary (the sum, the sum of magnitudes, a stride of samples).
   * `pos`, `rope`: the engine's `fast_pos_embed_interpolate` and `rot_pos_emb` over the tiny tower, for several grids.
   * `model`: a TINY tower (4 blocks of width 32, the engine's own `Qwen3VLVisionModel` with seeded bfloat16 weights widened to float32; the file
     `h3_vision_tiny_weights.safetensors` holds those weights in the checkpoint's own key names) over seeded patches: the stream after the patch embedding
@@ -97,7 +97,7 @@ def target_size(height: int, width: int, video: bool = False, factor: int = 32):
 
 
 def presentation_frames(torch, rgb8: np.ndarray):
-    """The conditioning picture as the engine shows it to the prompt encoder: `engine_bridge._image_tensor` (the picture is already the job's size, so the PIL
+    """The conditioning picture as the engine shows it to the prompt encoder: the Python engine's `_image_tensor` arithmetic (the picture is already the job's size, so the PIL
     resize returns it unchanged), then `pipeline._qwen_frames` over the (3, 1, H, W) video that `encode_conditioning_latents` builds. [1, H, W, 3] in [0, 1]."""
     arr = (torch.from_numpy(rgb8.copy()).float() / 127.5 - 1.0).permute(2, 0, 1)  # (3, H, W)
     video = arr.unsqueeze(1).unsqueeze(0)                                        # (1, 3, 1, H, W)

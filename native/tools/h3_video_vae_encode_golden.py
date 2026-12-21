@@ -20,7 +20,7 @@ number that ties the whole of it to the engine on the checkpoint a user runs. Ea
     not a multiple of sixteen takes sixteen more values from the stream, so every later draw moves).
   * `tape`: the engine's own `draw_initial_noise` (backend/app/engine/h3_hybrid.py) over small geometries with two, one and no conditioning pictures: the conditioning
     noises first, then the video noise, then the audio noise drawn packed and unpacked.
-  * `pixels8`: a picture from 8-bit RGB through `engine_bridge._image_tensor` and the encoder's `_pixels` (`v / 127.5 - 1`, then the ImageNet mean and std).
+  * `pixels8`: a picture from 8-bit RGB through the Python engine's `_image_tensor` arithmetic and the encoder's `_pixels` (`v / 127.5 - 1`, then the ImageNet mean and std).
 
 No GPU is touched. Run it with the reference engine's interpreter (it needs torch and the engine's own imports):
 
@@ -261,7 +261,7 @@ def run_tape(engine):
 
 
 def run_pixels8(engine, args):
-    """A picture as the worker gets it from an 8-bit RGB file: `engine_bridge._image_tensor` makes (v / 127.5 - 1) as (3, H, W), the encoder's `_pixels` turns that into
+    """A picture as the worker gets it from an 8-bit RGB file: the Python engine's `_image_tensor` arithmetic makes (v / 127.5 - 1) as (3, H, W), the encoder's `_pixels` turns that into
     ((v / 255) - mean) / std. The values are random 8-bit pixels with the extremes in the corner."""
     import numpy as np  # noqa: PLC0415
     torch = engine.torch

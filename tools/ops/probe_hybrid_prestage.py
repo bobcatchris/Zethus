@@ -443,7 +443,6 @@ def section_ltx_hybrid_row() -> None:
             _routing.reset_core_caps_cache()
     finally:
         engine_bridge.lora_dir = original_lora_dir
-        engine_bridge.set_pending_loras([])
         for leftover in store.glob("*"):
             leftover.unlink()
         store.rmdir()

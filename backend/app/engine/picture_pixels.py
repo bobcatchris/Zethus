@@ -4,7 +4,7 @@ The worker route conditions an LTX clip on a picture by encoding it with the vid
 the core's own now (``ltx25_picture_stage.hpp``); what stays here is the image work that comes before the encoder, which is plain picture handling, not a model:
 
   1. the picture upright by its orientation tag and in RGB (``engine_bridge._decode_start_picture``);
-  2. resized to the clip's served size with the library's default filter (``engine_bridge._image_tensor``) and scaled to [-1, 1] as float32;
+  2. resized to the clip's served size with the library's default filter (``served_picture``: the Python engine's ``_image_tensor`` arithmetic) and scaled to [-1, 1] as float32;
   3. for each stage, the engine's ``load_image_conditioning``: back to the 0..255 scale (``_scale_to_255``: the picture's values are inside [-1, 1], so this branch is
      always the one taken), resized and centre-cropped to the stage's size (``resize_and_center_crop``) and normalised again (``normalize_latent``: ``v / 127.5 - 1``).
 
@@ -51,7 +51,8 @@ def decode_picture(data: bytes):
 
 
 def served_picture(picture, width: int, height: int):
-    """The picture at the served size on the 0..255 scale, float32 [height, width, 3]: ``_image_tensor`` (resize with the library's default filter, ``v / 127.5 - 1``) followed
+    """The picture at the served size on the 0..255 scale, float32 [height, width, 3]: the Python engine's ``_image_tensor`` arithmetic, kept here (resize with the library's
+    default filter, ``v / 127.5 - 1``) followed
     by the first half of ``load_image_conditioning`` (``_scale_to_255``). The values are the 8-bit ones to within a few millionths, which is why the stage that is not resized
     holds the picture's own values and the stage that is resized cuts them to 8 bits first."""
     import numpy as np                                               # noqa: PLC0415
