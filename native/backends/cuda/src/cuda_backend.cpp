@@ -52,6 +52,10 @@ class CudaBackend final : public backend::Backend {
   // ABI 1.16: every context counts the device memory it holds (CudaContext::memory_stats), and the description says so.
   bool counts_device_memory() const noexcept override { return true; }
 
+  // The copy counters (the side-channel export zethus_backend_copy_stats): every context of this backend counts its copies where it hands
+  // them to the driver (cuda_context.cpp), so the host may ask any of them.
+  Result<backend::CopyStats> copy_stats(backend::DeviceContext& context) override { return context.copy_stats(); }
+
   Result<std::unique_ptr<backend::DeviceContext>> create_context(const backend::ContextOptions& options) override {
 #if defined(ZETHUS_CUDA_STUB_HEADERS)
     (void)options;
@@ -78,4 +82,9 @@ class CudaBackend final : public backend::Backend {
 extern "C" ZETHUS_EXPORT zethus_status zethus_backend_get_api(uint32_t abi_major, uint32_t abi_minor,
                                                               const zethus_backend_api** out, zethus_error* err) {
   return zethus::backend::serve_get_api<zethus::cuda::CudaBackend>(abi_major, abi_minor, out, err);
+}
+
+// The copy counters (a side-channel export): what this context's copies cost by the plugin's own count.
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_copy_stats(zethus_context* ctx, zethus_context_copy_stats* out, zethus_error* err) {
+  return zethus::backend::dispatch_copy_stats(ctx, out, err);
 }

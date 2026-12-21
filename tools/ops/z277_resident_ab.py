@@ -9,7 +9,10 @@ What it measures, per arm:
   * the runner's own receipt, for latents, stages, peak/spill and the resident counters;
   * the core's `[hip] copy_stats` line (ZETHUS_HIP_COPY_STATS=1), which since Z-277 carries the device
     half as `dma_ns` from two timing events on the copy stream, beside the host `memcpy_ns` and the
-    `mark_wait_ns` it already had. Those three are the exchange, split where the work actually happens.
+    cost of queueing the wait behind a mark (`mark_enqueue_ns`, called `mark_wait_ns` before the copy
+    counters were recounted: it was never a wait). `submits` is what the driver was handed, a request
+    split over the ring's slots being several, where `calls` counts requests; `mark_stall_ns` with
+    `mark_stalls` is the time the copy stream stood at a mark, timed on the device.
 
 What it refuses to do: invent a number. A counter that did not print, a receipt without the field, or an
 arm that never ran is recorded as `null` with the reason, and the verdict says so.
@@ -151,7 +154,7 @@ def run_job(base: str, timeout_s: float) -> tuple[dict | None, str, str]:
 
 
 def parse_copy_stats(text: str) -> dict | None:
-    """The core's own line: calls, bytes, host memcpy, device DMA, mark wait, slots."""
+    """The core's own line: requests, submissions and bytes, the host's costs, the device's DMA and mark stalls, the slots."""
     hit = None
     for line in text.splitlines():
         if "[hip] copy_stats" in line:
@@ -159,8 +162,12 @@ def parse_copy_stats(text: str) -> dict | None:
     if hit is None:
         return None
     out: dict[str, float | int] = {}
-    for key in ("calls", "bytes", "memcpy_ns", "dma_ns", "mark_wait_ns", "slot_opens", "slots_in_flight_peak"):
-        found = re.search(rf"{key}=(\d+)", hit)
+    for key in ("calls", "bytes", "submits", "submit_bytes", "sync_uploads", "sync_upload_bytes", "pad_bytes", "graph_copies", "graph_plays",
+                "downloads", "download_bytes", "memcpy_ns", "ring_wait_ns", "ring_waits", "sync_ns", "syncs", "download_ns", "sync_upload_ns",
+                "mark_enqueue_ns", "mark_stall_ns", "mark_stalls", "dma_ns", "dma_slots", "dma_dropped", "stall_dropped", "slot_opens",
+                "slots_in_flight_peak"):
+        # a key is matched whole: "bytes" must not be found inside "submit_bytes"
+        found = re.search(rf"(?<![a-z_]){key}=(\d+)", hit)
         if found:
             out[key] = int(found.group(1))
     out["line"] = hit.strip()
@@ -333,7 +340,8 @@ def main() -> int:
             check(f"arm {tag}: the device DMA half is measured (dma_ns > 0)",
                   int(arm["copy_stats"].get("dma_ns") or 0) > 0,
                   f"dma_ns={arm['copy_stats'].get('dma_ns')} memcpy_ns={arm['copy_stats'].get('memcpy_ns')} "
-                  f"mark_wait_ns={arm['copy_stats'].get('mark_wait_ns')} calls={arm['copy_stats'].get('calls')}")
+                  f"mark_enqueue_ns={arm['copy_stats'].get('mark_enqueue_ns')} mark_stall_ns={arm['copy_stats'].get('mark_stall_ns')} "
+                  f"calls={arm['copy_stats'].get('calls')} submits={arm['copy_stats'].get('submits')}")
         loaded = []
         for path in arm["receipts"]:
             try:
@@ -369,14 +377,19 @@ def main() -> int:
             "blocks_copied": round(blocks_copied, 2),
             "host_memcpy_ms": round(float(stats.get("memcpy_ns") or 0) / 1e6, 3),
             "device_dma_ms": round(float(stats.get("dma_ns") or 0) / 1e6, 3),
-            "mark_wait_ms": round(float(stats.get("mark_wait_ns") or 0) / 1e6, 3),
+            "mark_enqueue_ms": round(float(stats.get("mark_enqueue_ns") or 0) / 1e6, 3),
+            "mark_stall_ms": round(float(stats.get("mark_stall_ns") or 0) / 1e6, 3),
+            "submissions": int(stats.get("submits") or 0),
         }
         if blocks_copied > 0:
             entry["exchange_ms_per_block"] = {
                 "host": round(entry["host_memcpy_ms"] / blocks_copied, 3),
                 "device": round(entry["device_dma_ms"] / blocks_copied, 3),
-                "wait": round(entry["mark_wait_ms"] / blocks_copied, 3),
-                "total": round((entry["host_memcpy_ms"] + entry["device_dma_ms"] + entry["mark_wait_ms"]) / blocks_copied, 3),
+                "enqueue": round(entry["mark_enqueue_ms"] / blocks_copied, 3),
+                "stall": round(entry["mark_stall_ms"] / blocks_copied, 3),
+                # host + device + the time the copy stream stood at marks. Until the copy counters were recounted this held the enqueue
+                # time under the name of a wait (microseconds), so a total in a receipt written before is host + device alone.
+                "total": round((entry["host_memcpy_ms"] + entry["device_dma_ms"] + entry["mark_stall_ms"]) / blocks_copied, 3),
             }
         measured[tag] = entry
     receipt["measured_split"] = measured

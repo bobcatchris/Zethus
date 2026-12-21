@@ -143,6 +143,12 @@ class HipContext final : public backend::DeviceContext {
     hipEvent_t dma_began{nullptr};
     hipEvent_t dma_ended{nullptr};
     bool dma_open{false};      // the pair is recorded and waiting for the read that follows `done`
+    // The mark wait this slot carries, if any (upload_async puts every wait into the slot being filled, and a second wait
+    // in one slot closes it first): two timing events around the wait on the copy stream, whose span is the time the stream
+    // stood still for the mark. Recorded before `done` in the stream's order, so both are complete when `done` syncs.
+    hipEvent_t wait_began{nullptr};
+    hipEvent_t wait_ended{nullptr};
+    bool wait_recorded{false};
   };
   struct MarkEvent {
     std::uint64_t token{0};
@@ -158,10 +164,19 @@ class HipContext final : public backend::DeviceContext {
   const HipRuntime& hip_;
   std::int32_t ordinal_;
   hipStream_t stream_{nullptr};
-  // ABI 1.27: open recording state and the graphs this context owns.
+  // ABI 1.27: open recording state and the graphs this context owns. A graph remembers the copies it recorded: each play of it hands
+  // those to the driver again, and the copy counters say so at every play rather than once at the recording.
   bool capturing_{false};
   std::uint64_t graph_next_id_{1};
-  std::unordered_map<std::uint64_t, std::pair<hipGraph_t, hipGraphExec_t>> graphs_;
+  struct Graph {
+    hipGraph_t graph{nullptr};
+    hipGraphExec_t exec{nullptr};
+    std::uint64_t copies{0};
+    std::uint64_t bytes{0};
+  };
+  std::unordered_map<std::uint64_t, Graph> graphs_;
+  std::uint64_t capture_copies_{0};  // copies the recording in progress has taken (a node each, not a submission: counted at graph_end)
+  std::uint64_t capture_bytes_{0};
   // ABI 1.10 (all null / empty until the first asynchronous upload, except the mark events, which are made as marks are taken).
   hipStream_t copy_stream_{nullptr};
   StagingSlot staging_[kStagingSlots];
@@ -170,23 +185,17 @@ class HipContext final : public backend::DeviceContext {
   bool staging_open_{false};             // false until the first copy: the slot has not been opened (and waited for) yet
 
  public:
-  // Z-277 / plan A.3 H-1: the host side of an asynchronous upload, per context, cumulative since it was created. The
-  // Z-188 frame could not name `q_stage` because the staged copy was timed as nothing; these four are that cost split the
-  // way H-1 asks for it - the memcpy into the pinned slot, the wait on the compute stream's mark, the calls and the slots
-  // in flight. Read-only bookkeeping: no vendor call, no wait.
-  struct CopyStats {
-    std::uint64_t calls{0};            // upload_async calls that succeeded
-    std::uint64_t bytes{0};            // bytes they moved
-    std::uint64_t memcpy_ns{0};        // the host memcpy into the staging slots
-    std::uint64_t mark_wait_ns{0};      // the stream_wait_event queued behind the caller's mark
-    std::uint64_t dma_ns{0};            // Z-277: the device DMA the copies took, from GPU events on the copy stream
-    std::uint64_t dma_slots{0};         // Z-277: slot pairs read (each a complete begin..end span)
-    std::uint64_t dma_dropped{0};       // Z-277: pairs the runtime would not time: an unmeasured span, never a zero
-    std::uint64_t slot_opens{0};       // staging slots opened (a copy opens one when the open one is full)
-    std::uint32_t slots_in_flight_peak{0};  // the most slots the DMA engine held at once
-  };
-  CopyStats copy_stats() const noexcept { return copy_stats_; }
-  // Z-277: one stderr line on destruction, gated by ZETHUS_HIP_COPY_STATS=1 (hip_context.cpp).
+  // What this context's copies cost, per context, cumulative since it was created (backend::CopyStats; the side-channel export
+  // zethus_backend_copy_stats carries it to the host). The host half is the Z-277 / plan A.3 H-1 split the Z-188 frame could not
+  // name (`q_stage` was a staged copy timed as nothing): the memcpy into the pinned slot, the queueing of the wait behind the
+  // caller's mark (mark_enqueue_ns: a CPU time, never a stall), the ring wait, the calls and the slots in flight. `submits` is
+  // counted where the work is handed to the driver, once per hipMemcpyAsync the runtime accepted, so a request larger than a
+  // staging slot is several: a 200 MiB matrix is one call and thirteen submissions, where `calls` read as one copy. The device
+  // half (the slots' DMA and the mark stalls) is timed with GPU events and read only once complete. Read-only bookkeeping: no
+  // vendor call, no wait.
+  using CopyStats = backend::CopyStats;
+  Result<CopyStats> copy_stats() override { return copy_stats_; }
+  // One stderr line on destruction, gated by ZETHUS_HIP_COPY_STATS=1 (hip_context.cpp).
   void report_copy_stats() const noexcept;
 
  private:

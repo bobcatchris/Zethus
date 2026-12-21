@@ -51,6 +51,8 @@ struct CudaRuntime {
   cudaError_t (*event_create_with_flags)(cudaEvent_t*, unsigned int) = nullptr;
   cudaError_t (*event_record)(cudaEvent_t, cudaStream_t) = nullptr;
   cudaError_t (*event_synchronize)(cudaEvent_t) = nullptr;
+  // Elapsed device time between two recorded events (the copy counters time a mark wait with a pair).
+  cudaError_t (*event_elapsed_time)(float*, cudaEvent_t, cudaEvent_t) = nullptr;
   cudaError_t (*event_destroy)(cudaEvent_t) = nullptr;
   cudaError_t (*host_alloc)(void**, std::size_t, unsigned int) = nullptr;
   cudaError_t (*free_host)(void*) = nullptr;

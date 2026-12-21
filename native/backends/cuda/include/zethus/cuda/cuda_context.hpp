@@ -43,6 +43,11 @@ class CudaContext final : public backend::DeviceContext {
   // the ABI header says so: workspaces cuBLAS takes inside a GEMM call, the driver's own per-context memory (about 294 MiB on the 5070 Ti, the
   // difference between this count and what nvidia-smi shows), and any pinned host memory.
   Result<backend::DeviceMemoryStats> memory_stats() override;
+  // What this context's copies cost, by the count kept where the work is handed over (backend::CopyStats; the side-channel export
+  // zethus_backend_copy_stats carries it to the host). `submits` is one per cudaMemcpyAsync the runtime accepted, so a request split over
+  // the ring's slots is several, and a synchronous upload (which goes straight to the driver and waits there) is one. Read-only bookkeeping:
+  // no vendor call, no wait.
+  Result<backend::CopyStats> copy_stats() override { return copy_stats_; }
 
   // ABI 1.10: copies on a second stream that run while the compute stream computes. The source goes through a ring of pinned staging slots
   // owned by the context (so the caller's pointer is free when the call returns, and the pinned memory stays bounded at 64 MiB), and the
@@ -105,6 +110,7 @@ class CudaContext final : public backend::DeviceContext {
   // Closes the slot being filled (an event behind every copy queued so far, which includes each copy that reads it) and opens the next one,
   // waiting for the DMA engine to be done with that slot's last use first.
   Status open_next_staging_slot();
+  backend::CopyStats copy_stats_;
   void destroy_copy_path() noexcept;
   void destroy_mark_events() noexcept;
 
@@ -119,7 +125,15 @@ class CudaContext final : public backend::DeviceContext {
     void* host{nullptr};
     cudaEvent_t done{nullptr};  // recorded on the copy stream when the slot was closed: behind every copy that reads `host`
     bool in_flight{false};      // closed, and its last use may still be read by the DMA engine
+    // The mark wait this slot carries, if any (upload_async puts every wait into the slot being filled, and a second wait
+    // in one slot closes it first): two timing events around the wait on the copy stream, whose span is the time the stream
+    // stood still for the mark. Recorded before `done` in the stream's order, so both are complete when `done` syncs.
+    cudaEvent_t wait_began{nullptr};
+    cudaEvent_t wait_ended{nullptr};
+    bool wait_recorded{false};
   };
+  // Reads a slot's mark-wait pair into the counters. Only where that slot's `done` has synced (the pair was recorded before `done`).
+  void read_slot_wait(StagingSlot& slot) noexcept;
   struct MarkEvent {
     std::uint64_t token{0};
     cudaEvent_t event{nullptr};  // recorded on the compute stream when the token was taken

@@ -11,7 +11,10 @@
 //   * the copy and the compute overlap: a chain of products, an event taken after it (context_mark, which also hands the queued products to the
 //     GPU: the runtime holds a batch of launches until something submits it) and a stream of async copies take the longer of the two, not their
 //     sum, and a gigabyte of copies beside a hundred milliseconds of products costs them next to nothing (what the transformer's block streaming
-//     is built on). Without the event the same copies are carried out before the products start; that is printed as the finding it is.
+//     is built on). Without the event the same copies are carried out before the products start; that is printed as the finding it is;
+//   * the copy counters say what the driver was handed: a request split over the ring's slots is several submissions, a synchronous upload and
+//     a download are counted as what they are, and the mark stall is the device's own time between two events, not the microseconds the CPU
+//     spent queueing the wait (the two last cases; with ZETHUS_OP_PROFILE off, which drains every copy and changes the counts by design).
 //
 // Skipped (exit 77) unless the lease-gated runner exports ZETHUS_GPU_LEASE_HELD=1.
 #include <algorithm>
@@ -632,6 +635,119 @@ ZT_TEST(hip_async_upload, what_a_copy_adds_to_the_products_it_runs_beside_by_siz
   }
   // 1 GiB of copies is what a streamed block takes about twice over: it must not cost the products more than a tenth of their time
   ZT_CHECK(worst_added_s <= compute_s * 0.10);
+}
+
+// The copy counters say what the driver was handed, not what was asked for. On a context of its own, whose ring no copy has touched, the
+// numbers are exact: one request of 40 MiB is one call and three submissions (16 MiB, 16 MiB and 8 MiB through the ring's slots); a
+// 100-byte request behind it is one more submission and 156 bytes of padding, the room to the 256-byte boundary the next copy starts on; a
+// synchronous upload of 1000 bytes is one of the synchronous ones and a submission too (a resident set's create and reload are synchronous
+// uploads), with 280 bytes of padding; a download is a download; and the two slots the ring closed are timed on the device. `calls` alone read
+// the first two requests as two and said nothing of the five copies the driver ran.
+ZT_TEST(hip_async_upload, the_copy_counters_count_submissions_at_the_enqueue_and_a_split_as_several) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  Result<host::Context> made = device().plugin.create_context(0);
+  ZT_REQUIRE_OK(made);
+  host::Context ctx = std::move(made).value();
+  constexpr std::uint64_t mib = 1ull << 20;
+  constexpr std::uint64_t slot_bytes = 16 * mib;  // the ring's slot (hip_context.hpp: kStagingSlotBytes)
+  Result<host::Buffer> allocated = ctx.allocate(3 * slot_bytes);
+  ZT_REQUIRE_OK(allocated);
+  host::Buffer destination = std::move(allocated).value();
+  const std::vector<std::int8_t> big = random_int8(static_cast<std::size_t>(40 * mib), 41);
+  const std::vector<std::int8_t> small(100, 7);
+  const std::vector<std::int8_t> mid(1000, 9);
+  std::vector<std::int8_t> back(512);
+
+  const auto before = ctx.copy_stats();
+  ZT_REQUIRE_OK(before);
+  ZT_REQUIRE_OK(ctx.upload_async(destination, 0, bytes_of(big), 0));
+  ZT_REQUIRE_OK(ctx.upload_async(destination, big.size(), bytes_of(small), 0));
+  ZT_REQUIRE_OK(ctx.fence_uploads());
+  ZT_REQUIRE_OK(ctx.upload(destination, big.size() + small.size(), bytes_of(mid)));
+  ZT_REQUIRE_OK(ctx.download(destination, 0, std::as_writable_bytes(std::span<std::int8_t>(back))));
+  ZT_REQUIRE_OK(ctx.synchronize());
+  const auto after = ctx.copy_stats();
+  ZT_REQUIRE_OK(after);
+  const host::CopyStats d = host::copy_stats_delta(before.value(), after.value());
+
+  ZT_CHECK_EQ(d.calls, std::uint64_t{2});
+  ZT_CHECK_EQ(d.bytes, std::uint64_t{40 * mib + 100});
+  ZT_CHECK_EQ(d.submits, std::uint64_t{5});
+  ZT_CHECK_EQ(d.submit_bytes, std::uint64_t{40 * mib + 1100});
+  ZT_CHECK_EQ(d.sync_uploads, std::uint64_t{1});
+  ZT_CHECK_EQ(d.sync_upload_bytes, std::uint64_t{1000});
+  ZT_CHECK_EQ(d.pad_bytes, std::uint64_t{156 + 280});
+  ZT_CHECK_EQ(d.downloads, std::uint64_t{1});
+  ZT_CHECK_EQ(d.download_bytes, std::uint64_t{512});
+  ZT_CHECK_EQ(d.slot_opens, std::uint64_t{3});
+  ZT_CHECK_EQ(d.ring_waits, std::uint64_t{0});  // three of the four slots: the host never had to wait for one
+  ZT_CHECK_EQ(d.syncs, std::uint64_t{1});
+  ZT_CHECK_EQ(d.graph_copies, std::uint64_t{0});
+  std::printf("    [hip_async_upload] the counters: 5 submissions of %llu bytes for 2 requests and 1 synchronous upload, %llu bytes of padding, "
+              "%llu slots of DMA timed at %.2f ms\n",
+              static_cast<unsigned long long>(d.submit_bytes), static_cast<unsigned long long>(d.pad_bytes),
+              static_cast<unsigned long long>(d.dma_slots), static_cast<double>(d.dma_ns) * 1e-6);
+  // The device half: the two slots the ring closed were timed between their events, and the reading is real time.
+  ZT_CHECK(d.dma_slots >= 2);
+  if (d.dma_slots > 0) ZT_CHECK(d.dma_ns > 0);
+  // and what the counters say went up came down again where it was put
+  std::size_t first_wrong = back.size();
+  for (std::size_t i = 0; i < back.size(); ++i) {
+    if (back[i] != big[i]) {
+      first_wrong = i;
+      break;
+    }
+  }
+  ZT_CHECK_EQ(first_wrong, back.size());
+  ZT_REQUIRE_OK(ctx.destroy());
+}
+
+// The mark stall is timed on the device, and queueing the wait is the CPU's own, separate cost. The chain of products of the first test stands
+// for the mark: the copy stream reaches its wait at once and stands there until the chain is done, which is nearly all of the chain's device
+// time. The counter this replaces (mark_wait_ns) read the enqueue: microseconds, whatever the chain cost.
+ZT_TEST(hip_async_upload, the_mark_stall_is_timed_on_the_device_and_the_enqueue_time_is_its_own_counter) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  const std::int64_t m = 4096, n = 4096, k = 4096;
+  const Product product = make_product(m, n, k);
+  if (!product.available) ZT_SKIP("this card has no int8 product to hold the order with");
+  const std::vector<std::int8_t> activations = random_int8(static_cast<std::size_t>(m * k), 51);
+  const std::vector<std::int8_t> weights = random_int8(static_cast<std::size_t>(n * k), 52);
+  const std::vector<std::int8_t> new_weights = random_int8(static_cast<std::size_t>(n * k), 53);
+  host::Buffer a = to_device(activations);
+  host::Buffer w = to_device(weights);
+  host::Buffer out = empty_buffer(static_cast<std::uint64_t>(m * n) * 4);
+  ZT_REQUIRE_OK(device().ctx.upload(w, 0, bytes_of(weights)));
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+
+  const auto before = device().ctx.copy_stats();
+  ZT_REQUIRE_OK(before);
+  const auto started = Clock::now();
+  for (int i = 0; i < 24; ++i) ZT_REQUIRE_OK(run_product(product, a, w, out));
+  Result<std::uint64_t> mark = device().ctx.mark();
+  ZT_REQUIRE_OK(mark);
+  ZT_REQUIRE_OK(device().ctx.upload_async(w, 0, bytes_of(new_weights), mark.value()));
+  const double queued_s = seconds_since(started);
+  ZT_REQUIRE_OK(device().ctx.fence_uploads());
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const double total_s = seconds_since(started);
+  const auto after = device().ctx.copy_stats();
+  ZT_REQUIRE_OK(after);
+  const host::CopyStats d = host::copy_stats_delta(before.value(), after.value());
+
+  // one wait behind a mark was queued, and it was timed
+  ZT_CHECK_EQ(d.calls, std::uint64_t{1});
+  ZT_CHECK_EQ(d.mark_stalls, std::uint64_t{1});
+  ZT_CHECK_EQ(d.stall_dropped, std::uint64_t{0});
+  const double chain_s = total_s - queued_s;
+  std::printf("    [hip_async_upload] the copy stream stood %.2f ms at the mark (queueing the wait cost the CPU %.3f ms); the chain ran %.1f ms "
+              "after the wait was queued\n",
+              static_cast<double>(d.mark_stall_ns) * 1e-6, static_cast<double>(d.mark_enqueue_ns) * 1e-6, chain_s * 1e3);
+  // The chain is long enough to time: it ran for milliseconds after the wait was queued (the first test holds its host to the same chain).
+  ZT_CHECK(chain_s >= 1.0e-3);
+  // and the stall is that time and not a rounding of it: at least a quarter of it, on the device's clock against the host's.
+  ZT_CHECK(static_cast<double>(d.mark_stall_ns) >= 0.25 * chain_s * 1e9);
+  // The enqueue is microseconds next to it: the two counters are not one measurement under two names.
+  ZT_CHECK(d.mark_enqueue_ns < d.mark_stall_ns);
 }
 
 }  // namespace

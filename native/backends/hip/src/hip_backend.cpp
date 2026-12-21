@@ -52,6 +52,10 @@ class HipBackend final : public backend::Backend {
   // description's ZETHUS_BACKEND_FLAG_MEMORY_COUNTERS is set and the host may ask.
   bool counts_device_memory() const noexcept override { return true; }
 
+  // The copy counters (the side-channel export zethus_backend_copy_stats): every context of this backend counts its copies where it hands
+  // them to the driver (hip_context.cpp), so the host may ask any of them.
+  Result<backend::CopyStats> copy_stats(backend::DeviceContext& context) override { return context.copy_stats(); }
+
   Status w4a8_decode(backend::DeviceContext& context, const backend::W4a8DecodeOperands& operands) override {
     W4A8DecodeProblem problem;
     problem.packed = operands.packed;
@@ -111,5 +115,10 @@ extern "C" ZETHUS_EXPORT zethus_status zethus_backend_nvfp4_decode(
     float tensor_scale, const zethus_buffer_ref* out, std::uint32_t out_features,
     std::uint32_t in_features, zethus_dtype output_dtype, zethus_error* err) {
   return zethus::backend::dispatch_nvfp4_decode(ctx, packed, scales, tensor_scale, out, out_features, in_features, output_dtype, err);
+}
+
+// The copy counters (a side-channel export like the two above): what this context's copies cost by the plugin's own count.
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_copy_stats(zethus_context* ctx, zethus_context_copy_stats* out, zethus_error* err) {
+  return zethus::backend::dispatch_copy_stats(ctx, out, err);
 }
 
