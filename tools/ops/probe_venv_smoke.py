@@ -7,7 +7,9 @@ A venv is made under Temp with this interpreter's site-packages visible (nothing
   2  the gateway (``app.main``) imports and loads no torch; the worker, the bridge, the H3 pre-stage and the ipc package import, with
      no further attempt
   3  health and the catalogue answer through the real FastAPI application (its test client; no worker is started):
-     /api/v1/system/health answers with a status, /api/v1/models lists the families with a route each, and still no torch is loaded
+     /api/v1/system/health answers with a status, /api/v1/models lists the families with a route each, and still no torch is loaded.
+     The catalogue is what the store holds (config.CKPTS_DIR). A bare checkout has no weights under its tree, so this step
+     fails there and names the store it read; ZETHUS_CKPTS_DIR points a bare checkout at a populated store (no link is made).
   4  interpreter isolation holds for a venv that sees the system's packages: tools/ops/start_backend.ps1 -ResolveOnly names the
      venv's interpreter when ZETHUS_PYTHON points at it, with a hostile VIRTUAL_ENV / PYTHONPATH / CONDA_PREFIX inherited
   5  (--full) the runtime the handoff names, in the venv: a native job through the real gateway request and the real dispatch over
@@ -139,6 +141,7 @@ def main() -> int:
         code, attempts, out = run("http", ["-c", (
             "import sys\n"
             "import app.main as gateway\n"
+            "from app import config\n"
             "from fastapi.testclient import TestClient\n"
             "client = TestClient(gateway.app)\n"
             "health = client.get('/api/v1/system/health')\n"
@@ -146,16 +149,21 @@ def main() -> int:
             "body = models.json()\n"
             "listed = body.get('models') if isinstance(body, dict) else body\n"
             "print('HEALTH', health.status_code, (health.json() or {}).get('status'))\n"
+            "print('STORE', config.CKPTS_DIR)\n"
             "print('MODELS', models.status_code, len(listed or []), sum(1 for m in listed or [] if m.get('route')))\n"
             "print('TORCH', 'torch' in sys.modules)\n")], BACKEND)
         health = re.search(r"HEALTH (\d+) (\S+)", out)
         models = re.search(r"MODELS (\d+) (\d+) (\d+)", out)
+        store = re.search(r"STORE (.+)", out)
+        where = f"from {store.group(1) if store else 'an unnamed store'}"
+        listed = f"{models.group(2)} models, {models.group(3)} routed" if models else "no catalogue line"
+        print(f"  catalogue: {listed} {where}")
         check("3 health answers through the real application (a status word, no worker started)",
               code == 0 and not attempts and health is not None and health.group(1) == "200" and health.group(2) != "None",
               f"exit {code}; attempts {attempts}; {out[-300:]}")
         check("3 the catalogue answers through the real application: the families, each with a route",
               code == 0 and models is not None and models.group(1) == "200" and int(models.group(2)) >= 10 and int(models.group(3)) >= 1,
-              f"exit {code}; {out[-300:]}")
+              f"exit {code}; the catalogue lists {listed} {where} (config.CKPTS_DIR; ZETHUS_CKPTS_DIR names a populated store)")
         check("3 neither request loaded torch", code == 0 and "TORCH False" in out, out[-200:])
 
         # 4. interpreter isolation, with the real launcher
