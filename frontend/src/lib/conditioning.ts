@@ -331,11 +331,12 @@ export async function sampleVideoFrames(file: File, count: number): Promise<stri
 }
 
 // -----------------------------------------------------------------------------------------------------------
-// Spatial outpainting canvas math (mirrors backend engine_bridge._outpaint_placement pixel-for-pixel)
+// Spatial outpainting preview for Qwen Image 2.1 (the canvas math mirrors the placement arithmetic in
+// native/tools/media_reference.py pixel-for-pixel). The video families have no spatial outpainting: the owner ruled it out
+// on 2026-12-20, and a core route never expanded their canvas (only the deleted Python generator did).
 // -----------------------------------------------------------------------------------------------------------
 
-export const H3_OUTPAINT_FAMILIES: ReadonlySet<string> = new Set(["h3_eros", "h3_fl2va"]);
-export const LTX_OUTPAINT_FAMILIES: ReadonlySet<string> = new Set([
+export const LTX_VIDEO_FAMILIES: ReadonlySet<string> = new Set([
   "ltx25_distilled",
   "ltx23_distilled",
   "ltx25_uncensored",
@@ -351,19 +352,13 @@ export const QWEN21_OUTPAINT_FAMILIES: ReadonlySet<string> = new Set([
 export type OutpaintMargins = [number, number, number, number];
 
 export const DEFAULT_OUTPAINT_MARGINS: OutpaintMargins = [0, 0, 0, 0];
-export const OUTPAINT_MAX_EDGE = 1920;
-export const OUTPAINT_MAX_AREA = 1920 * 1088;
 export const QWEN21_OUTPAINT_MAX_EDGE = 2560;
 export const QWEN21_OUTPAINT_MAX_AREA = 2048 * 2048;
 export const OUTPAINT_ASPECT_TOLERANCE = 0.03;
 
 export function takesOutpaint(family: string | null | undefined): boolean {
   if (!family) return false;
-  return (
-    H3_OUTPAINT_FAMILIES.has(family) ||
-    LTX_OUTPAINT_FAMILIES.has(family) ||
-    QWEN21_OUTPAINT_FAMILIES.has(family)
-  );
+  return QWEN21_OUTPAINT_FAMILIES.has(family);
 }
 
 export function clampOutpaintValue(value: number): number {
@@ -392,7 +387,7 @@ export function servedVideoSize(
       height: snapDown(height, 32),
     };
   }
-  if (family && LTX_OUTPAINT_FAMILIES.has(family)) {
+  if (family && LTX_VIDEO_FAMILIES.has(family)) {
     const w32 = snapDown(width, 32);
     const h32 = snapDown(height, 32);
     return {
@@ -531,10 +526,8 @@ export function computeOutpaintPreview(params: {
   fitAspect: boolean;
   margins: OutpaintMargins;
 }): OutpaintPreview | null {
-  const { family, guideMode, sourceSize, selectedWidth, selectedHeight, enabled, fitAspect, margins } = params;
+  const { family, sourceSize, selectedWidth, selectedHeight, enabled, fitAspect, margins } = params;
   if (!takesOutpaint(family)) return null;
-  const isQwen21 = family ? QWEN21_OUTPAINT_FAMILIES.has(family) : false;
-  if (!isQwen21 && guideMode !== "V" && guideMode !== "VG") return null;
   if (!sourceSize) return null;
   const [srcW, srcH] = sourceSize;
   if (srcW <= 0 || srcH <= 0) return null;
@@ -576,11 +569,10 @@ export function computeOutpaintPreview(params: {
   const rawArea = rawW * rawH;
   if (rawArea <= 0) return noop("Invalid source dimensions");
 
-  const baseMaxEdge = isQwen21 ? QWEN21_OUTPAINT_MAX_EDGE : OUTPAINT_MAX_EDGE;
-  const baseMaxArea = isQwen21 ? QWEN21_OUTPAINT_MAX_AREA : OUTPAINT_MAX_AREA;
+  // Qwen Image 2.1: the 32-pixel patch/VAE grid and its own ceilings (media_reference._qwen21_outpaint_placement)
   const targetArea = Math.max(1, served.width * served.height);
-  const edgeLimit = Math.max(baseMaxEdge, served.width, served.height);
-  const areaLimit = Math.max(targetArea, baseMaxArea);
+  const edgeLimit = Math.max(QWEN21_OUTPAINT_MAX_EDGE, served.width, served.height);
+  const areaLimit = Math.max(targetArea, QWEN21_OUTPAINT_MAX_AREA);
   let scale = 1;
   if (rawArea < targetArea) {
     scale = Math.sqrt(targetArea / rawArea);
@@ -593,9 +585,8 @@ export function computeOutpaintPreview(params: {
     );
   }
 
-  const isLtx = family ? LTX_OUTPAINT_FAMILIES.has(family) : false;
-  const grid = isLtx ? 64 : isQwen21 ? 32 : 16;
-  const quantize = isLtx ? 0 : 32;
+  const grid = 32;
+  const quantize = 32;
   const minSide = Math.max(64, grid);
   let outW = Math.min(edgeLimit, roundHalfUpGrid(rawW * scale, grid, minSide));
   let outH = Math.min(edgeLimit, roundHalfUpGrid(rawH * scale, grid, minSide));
@@ -608,7 +599,7 @@ export function computeOutpaintPreview(params: {
   }
 
   const [innerH, innerW, top, left] = getOutpaintingFrameLocation(outH, outW, dims, quantize);
-  if ((innerH >= outH && innerW >= outW) || (isQwen21 && Math.min(innerH, innerW) < 32)) {
+  if ((innerH >= outH && innerW >= outW) || Math.min(innerH, innerW) < 32) {
     return noop("Margins round below minimum grid step");
   }
 
