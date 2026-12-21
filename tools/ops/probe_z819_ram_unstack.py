@@ -3,8 +3,9 @@
 Pins the 4 core guarantees ordered by RULING 921 and RULING 922:
   (a) no host weight retention: every pre-stage asks the flush for the full policy (the hybrid flush
       policy that used to answer this went with the worker's pre-stages, 2026-12-20).
-  (b) unstack_host_ram_before_core calls PipelineCache.release_all('full'),
-      safetensors2.close_all(), gc.collect(), and EmptyWorkingSet before ZethusCoreClient.connect.
+  (b) unstack_host_ram_before_core calls PipelineCache.release_all('full'), gc.collect(), and
+      EmptyWorkingSet before ZethusCoreClient.connect, and names no memory manager (nothing Python
+      maps a weight any more; handoff 2026-12-20).
   (c) gpu_tier_for_vram(total_mb) maps:
       8192 -> '8GB', 12288 -> '12GB', 16384 -> '16GB', 24576 -> '24GB'.
   (d) byte_reduction 'w4' and gpu_tier pass through native_client._generate_spec.
@@ -46,18 +47,12 @@ def test_section_a(eb_module=None, quiet=False) -> bool:
     return True
 
 
-def test_section_b(eb_module=None, st2_module=None, quiet=False) -> bool:
-    """(b) unstack_host_ram_before_core releases pipelines, closes safetensors, gcs, empties working set,
-    and is placed before ZethusCoreClient.connect."""
+def test_section_b(eb_module=None, quiet=False) -> bool:
+    """(b) unstack_host_ram_before_core releases pipelines, gcs, empties the working set, names no memory
+    manager, and is placed before ZethusCoreClient.connect."""
     eb = eb_module
-    st2 = st2_module
     if eb is None:
         from app.engine import engine_bridge as eb
-    if st2 is None:
-        try:
-            from engine.mmgp import safetensors2 as st2
-        except Exception:
-            st2 = None
 
     # Check function exists and callable
     if not hasattr(eb, "unstack_host_ram_before_core"):
@@ -69,7 +64,6 @@ def test_section_b(eb_module=None, st2_module=None, quiet=False) -> bool:
     fn_src = inspect.getsource(eb.unstack_host_ram_before_core)
     required_calls = [
         "PipelineCache.release_all",
-        "close_all",
         "gc.collect",
         "EmptyWorkingSet",
     ]
@@ -77,6 +71,12 @@ def test_section_b(eb_module=None, st2_module=None, quiet=False) -> bool:
         if call not in fn_src:
             if not quiet:
                 print(f"  [FAIL] unstack_host_ram_before_core missing call: {call}")
+            return False
+    # nothing Python maps a weight any more: the step that closed the memory manager's safetensors views went with it
+    for gone in ("safetensors2", "close_all", "mmgp"):
+        if gone in fn_src:
+            if not quiet:
+                print(f"  [FAIL] unstack_host_ram_before_core still names the Python memory manager: {gone}")
             return False
 
     # Check dispatch_generate calls unstack before ZethusCoreClient.connect
@@ -86,12 +86,6 @@ def test_section_b(eb_module=None, st2_module=None, quiet=False) -> bool:
     if idx_unstack == -1 or idx_connect == -1 or idx_unstack >= idx_connect:
         if not quiet:
             print(f"  [FAIL] unstack ({idx_unstack}) must precede core connect ({idx_connect}) in dispatch_generate")
-        return False
-
-    # Check safetensors2 has close_all
-    if st2 is not None and not hasattr(st2, "close_all"):
-        if not quiet:
-            print("  [FAIL] safetensors2.close_all() missing")
         return False
 
     if not quiet:
@@ -190,14 +184,14 @@ def run_probe(quiet=False) -> bool:
 
 
 def self_test() -> int:
-    """Run self-test with normal pass and 5 required mutants turning RED."""
+    """Run self-test with normal pass and 6 required mutants turning RED."""
     print("=== probe_z819_ram_unstack: self-test starting ===")
     normal_ok = run_probe(quiet=False)
     if not normal_ok:
         print("SELF-TEST FAILED: normal probe did not pass cleanly")
         return 1
 
-    print("\n--- Running 5 Mutants: each must turn RED ---")
+    print("\n--- Running 6 Mutants: each must turn RED ---")
     failures: list[str] = []
 
     # Mutant 1: a pre-stage asks the flush for 'demote' (host weights kept for the next job of the same family)
@@ -213,7 +207,7 @@ def self_test() -> int:
         @staticmethod
         def unstack_host_ram_before_core():
             # Missing EmptyWorkingSet
-            return {"pipelines_released": 0, "close_all": True, "gc.collect": True}
+            return {"pipelines_released": 0, "gc.collect": True}
 
         @staticmethod
         def _dispatch_generate():
@@ -223,6 +217,26 @@ def self_test() -> int:
     print(f"  {'PASS' if red_b else 'FAIL'} [MUTANT 2] unstack omitting EmptyWorkingSet caught RED: {red_b}")
     if not red_b:
         failures.append("Mutant 2 not caught")
+
+    # Mutant 2b: unstack_host_ram_before_core closes the memory manager's views again
+    class MutantEbB2:
+        @staticmethod
+        def unstack_host_ram_before_core():
+            from engine.mmgp import safetensors2    # never executed: the pin reads the source
+            safetensors2.close_all()
+            "gc.collect"          # the words the pin requires; bare names would fail the undefined-name gate
+            "EmptyWorkingSet"
+
+        @staticmethod
+        def _dispatch_generate():
+            unstack = "unstack_host_ram_before_core()"
+            client = "ZethusCoreClient.connect()"
+            return unstack + client
+
+    red_b2 = not test_section_b(eb_module=MutantEbB2, quiet=True)
+    print(f"  {'PASS' if red_b2 else 'FAIL'} [MUTANT 2b] unstack closing the memory manager's views caught RED: {red_b2}")
+    if not red_b2:
+        failures.append("Mutant 2b not caught")
 
     # Mutant 3: gpu_tier_for_vram maps 16384 to '24GB' instead of '16GB'
     class MutantCfgC:

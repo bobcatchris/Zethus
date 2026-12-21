@@ -5,15 +5,16 @@ ZCode-1's implementation lands:
 
   A. ``run_generation_test.steady_step_ms`` executed: first step excluded (load/warm-up), median of
      the last 80% of the remaining raw deltas, None when nothing remains
-  B. ``engine_bridge.memory_manager_stamp`` shape, torch-free: a dict that either names the manager
-     (module file, version, transfer mode, budgets) or says why it is not loaded — never raises
+  B. no memory-manager stamp: nothing Python loads a model (handoff 2026-12-20), so ``engine_bridge``
+     has no ``memory_manager_stamp`` and no worker event carries a ``memory_manager`` block
   C. the progress event carries the raw delta beside the smoothed mean (``step_time_raw_s`` next to
      ``step_time_s``), and the generate result carries the per-phase raw series (``raw_step_times_s``)
-  D. the worker stamps ``memory_manager`` on ``model_loaded``, resets the runtime device peaks at job
-     start, and carries ``vram_device_allocated_mb`` / ``vram_device_reserved_mb`` on the terminal event
+  D. the worker resets the runtime device peaks at job start, carries
+     ``vram_device_allocated_mb`` / ``vram_device_reserved_mb`` on the terminal event, and stamps no
+     memory manager anywhere
   E. the receipt builder derives ``raw_step_times_ms`` / ``steady_step_ms`` / ``first_step_ms`` from the
-     raw events (a smoothed-only event stream still builds: raw fields degrade, never crash), and lifts
-     the ``model_loaded`` memory-manager stamp over ``job_started``'s
+     raw events (a smoothed-only event stream still builds: raw fields degrade, never crash), and
+     records no memory-manager block
 
 Run:  python tools/ops/probe_step_timing.py
 Exit: 0 every check passed; 1 a check failed. Receipt: outputs/receipts/<stamp>_step_timing.json.
@@ -79,16 +80,11 @@ def main() -> int:
           str(steady([999.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0])))
     check("two steps still yield a steady state from the one that remains", steady([50.0, 20.0]) == 20.0)
 
-    print("-- B. memory_manager_stamp (executed, torch-free)")
-    stamp = engine_bridge.memory_manager_stamp()
-    check("the stamp is a dict that always answers", isinstance(stamp, dict) and "loaded" in stamp, json.dumps(stamp)[:140])
-    if stamp.get("loaded"):
-        check("a loaded stamp names module, version, transfer mode and budgets",
-              all(k in stamp for k in ("module_file", "version", "async_transfers", "budgets_by_model"))
-              and isinstance(stamp["budgets_by_model"], dict), json.dumps(stamp)[:160])
-    else:
-        check("an unloaded stamp says why instead of raising (gateway-side import must never explode)",
-              isinstance(stamp.get("error"), str) and len(stamp["error"]) > 0, stamp.get("error", "")[:100])
+    print("-- B. no memory-manager stamp (the stamp read the Python memory manager, which is off the job path)")
+    check("engine_bridge has no memory_manager_stamp", not hasattr(engine_bridge, "memory_manager_stamp"))
+    check("no worker event carries a memory_manager block: neither the bridge nor the worker names the stamp",
+          "memory_manager_stamp" not in read(BACKEND / "app" / "engine" / "engine_bridge.py")
+          and "memory_manager_stamp" not in read(BACKEND / "app" / "engine" / "worker.py"))
 
     print("-- C. raw per-step timing on the wire (source pins, engine_bridge)")
     bridge = read(BACKEND / "app" / "engine" / "engine_bridge.py")
@@ -103,8 +99,8 @@ def main() -> int:
 
     print("-- D. worker telemetry (source pins, worker.py)")
     worker = read(BACKEND / "app" / "engine" / "worker.py")
-    check("model_loaded carries the memory-manager stamp of the pipeline it just loaded",
-          '"memory_manager": engine_bridge.memory_manager_stamp()' in worker)
+    check("no worker event carries a memory-manager stamp (the worker names neither the stamp nor the block)",
+          "memory_manager_stamp" not in worker and '"memory_manager"' not in worker)
     check("the runtime device peaks reset at every job start",
           "self._job_alloc_peak_mb = 0.0" in worker and "self._job_reserved_peak_mb = 0.0" in worker)
     check("the monitor keeps maxima of allocated/reserved, not last values",
@@ -143,9 +139,8 @@ def main() -> int:
           'e.get("step_time_raw_s") is not None' in rgt_src and '"raw_step_times_ms": raw_ms' in rgt_src)
     check("the receipt records steady and first step beside the raw series",
           '"steady_step_ms": steady_step_ms(raw_ms)' in rgt_src and '"first_step_ms": raw_ms[0] if raw_ms else None' in rgt_src)
-    check("the receipt lifts the model_loaded stamp over job_started's",
-          'mm_events = [e for e in mine if e.get("memory_manager")]' in rgt_src
-          and '"memory_manager": mm_stamp' in rgt_src)
+    check("the receipt records no memory-manager block (no event carries one)",
+          "mm_events" not in rgt_src and '"memory_manager"' not in rgt_src)
     on_disk = sorted(RECEIPTS.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:40] if RECEIPTS.is_dir() else []
     with_raw = 0
     for path in on_disk:

@@ -11,8 +11,10 @@ Pins the core guarantees ordered by RULING 921 and ticket Z-819:
       a job run (target <= 8 GB, killing the legacy 25.7-34.4 GB dips).
   (4) Code-level unmap and working-set flush hooks:
       - engine_bridge: unstack_host_ram_before_core before ZethusCoreClient.connect
-      - h3_hybrid: _flush_device_after_poststage calls close_all and EmptyWorkingSet
-      - worker: _teardown_job calls close_all and EmptyWorkingSet
+      - h3_hybrid: no post-stage flush is left (the pre-stages stage a job's inputs only, f975d091b) and
+        the module names no memory manager
+      - worker: _teardown_job collects, empties the runtime caches and trims the working set; no mapped
+        weight is left to close (the Python memory manager is off the job path, handoff 2026-12-20)
       - h3_pipeline.cpp: owned_.reset() + SetProcessWorkingSetSize at denoise boundary
       - ipc_engine.cpp: release_slot calls SetProcessWorkingSetSize; the upscale and Prompt+ handlers let the model,
         the context and the 9B engine go before the output and the reply; run() trims after the handler returned
@@ -104,10 +106,15 @@ def test_bridge_unstack_contract(eb_module=None, quiet=False) -> bool:
         return False
 
     fn_src = inspect.getsource(eb.unstack_host_ram_before_core)
-    for required in ["PipelineCache.release_all", "close_all", "gc.collect", "EmptyWorkingSet"]:
+    for required in ["PipelineCache.release_all", "gc.collect", "EmptyWorkingSet"]:
         if required not in fn_src:
             if not quiet:
                 print(f"  [FAIL] unstack_host_ram_before_core missing required call: {required}")
+            return False
+    for gone in ("safetensors2", "close_all", "mmgp"):
+        if gone in fn_src:
+            if not quiet:
+                print(f"  [FAIL] unstack_host_ram_before_core still names the Python memory manager: {gone}")
             return False
 
     disp_fn = getattr(eb, "_dispatch_generate", getattr(eb, "dispatch_generate", None))
@@ -128,32 +135,34 @@ def test_bridge_unstack_contract(eb_module=None, quiet=False) -> bool:
     return True
 
 
-def test_h3_hybrid_poststage_unload(h3_module=None, quiet=False) -> bool:
-    """Verify h3_hybrid _flush_device_after_poststage unmaps safetensors and empties working set."""
+def test_h3_hybrid_poststage_unload(h3_module=None, quiet=False, source=None) -> bool:
+    """The pre-stages stage a job's inputs only (f975d091b): h3_hybrid keeps no post-stage flush, because it holds
+    nothing to flush, and names no memory manager."""
     h3 = h3_module
     if h3 is None:
         from app.engine import h3_hybrid as h3
 
-    if not hasattr(h3, "_flush_device_after_poststage"):
+    if hasattr(h3, "_flush_device_after_poststage"):
         if not quiet:
-            print("  [FAIL] _flush_device_after_poststage missing in h3_hybrid")
+            print("  [FAIL] _flush_device_after_poststage is back: the pre-stage holds nothing to flush")
         return False
-
-    fn = h3._flush_device_after_poststage
-    fn_src = getattr(fn, "__src__", None) or inspect.getsource(fn)
-    for req in ["close_all", "EmptyWorkingSet", "empty_cache", "gc.collect"]:
-        if req not in fn_src:
+    src = source
+    if src is None:
+        src = Path(h3.__file__).read_text(encoding="utf-8", errors="replace") if getattr(h3, "__file__", None) else ""
+    for gone in ("safetensors2", "close_all", "mmgp"):
+        if gone in src:
             if not quiet:
-                print(f"  [FAIL] _flush_device_after_poststage missing call: {req}")
+                print(f"  [FAIL] h3_hybrid names the Python memory manager: {gone}")
             return False
 
     if not quiet:
-        print("  [PASS] h3_hybrid poststage flush unmaps mmap views and empties working set")
+        print("  [PASS] h3_hybrid keeps no post-stage flush and names no memory manager")
     return True
 
 
 def test_worker_teardown_unload(worker_module=None, quiet=False) -> bool:
-    """Verify worker _teardown_job unmaps safetensors and empties working set."""
+    """Verify worker _teardown_job collects, empties the runtime caches and trims the working set, and closes no
+    memory-manager views (none are mapped)."""
     w = worker_module
     if w is None:
         from app.engine import worker as w
@@ -166,14 +175,19 @@ def test_worker_teardown_unload(worker_module=None, quiet=False) -> bool:
 
     fn = worker_cls._teardown_job
     fn_src = getattr(fn, "__src__", None) or inspect.getsource(fn)
-    for req in ["close_all", "EmptyWorkingSet", "empty_cache", "gc.collect"]:
+    for req in ["EmptyWorkingSet", "empty_cache", "gc.collect"]:
         if req not in fn_src:
             if not quiet:
                 print(f"  [FAIL] EngineWorker._teardown_job missing call: {req}")
             return False
+    for gone in ("safetensors2", "close_all", "mmgp"):
+        if gone in fn_src:
+            if not quiet:
+                print(f"  [FAIL] EngineWorker._teardown_job still names the Python memory manager: {gone}")
+            return False
 
     if not quiet:
-        print("  [PASS] worker teardown unmaps mmap views and empties working set")
+        print("  [PASS] worker teardown empties the runtime caches and the working set, and closes no mapped weight")
     return True
 
 
@@ -491,14 +505,14 @@ def run_probe(quiet=False) -> bool:
 
 
 def self_test() -> int:
-    """Run self-test with normal pass and 21 negative mutant controls turning RED."""
+    """Run self-test with normal pass and 22 negative mutant controls turning RED."""
     print("=== probe_z819_per_stage_unload: self-test starting ===")
     normal_ok = run_probe(quiet=False)
     if not normal_ok:
         print("SELF-TEST FAILED: normal probe did not pass cleanly")
         return 1
 
-    print("\n--- Running 21 Mutants: each must turn RED ---")
+    print("\n--- Running 22 Mutants: each must turn RED ---")
     failures: list[str] = []
 
     # Mutant 1: Stage 1 retained into Stage 2 (unmapped_before_next = False)
@@ -521,17 +535,23 @@ def self_test() -> int:
     if not red_2:
         failures.append("Mutant 2 not caught")
 
-    # Mutant 3: h3_hybrid _flush_device_after_poststage omits close_all
+    # Mutant 3: a post-stage flush returns to h3_hybrid (it holds nothing to flush since f975d091b)
     class MutantH3:
         @staticmethod
         def _flush_device_after_poststage():
             pass
-    MutantH3._flush_device_after_poststage.__src__ = "def _flush_device_after_poststage(): gc.collect(); torch.cuda.empty_cache()"
 
     red_3 = not test_h3_hybrid_poststage_unload(h3_module=MutantH3, quiet=True)
-    print(f"  {'PASS' if red_3 else 'FAIL'} [MUTANT 3] poststage flush omitting close_all caught RED: {red_3}")
+    print(f"  {'PASS' if red_3 else 'FAIL'} [MUTANT 3] a post-stage flush back in h3_hybrid caught RED: {red_3}")
     if not red_3:
         failures.append("Mutant 3 not caught")
+
+    # Mutant 3b: h3_hybrid names the memory manager again
+    red_3b = not test_h3_hybrid_poststage_unload(h3_module=type("NoFlush", (), {}), quiet=True,
+                                                 source="def _stage(job):\n    from engine.mmgp import safetensors2\n")
+    print(f"  {'PASS' if red_3b else 'FAIL'} [MUTANT 3b] h3_hybrid naming the memory manager caught RED: {red_3b}")
+    if not red_3b:
+        failures.append("Mutant 3b not caught")
 
     # Mutant 4: worker _teardown_job omits EmptyWorkingSet
     class MutantWorker:
@@ -643,7 +663,7 @@ def self_test() -> int:
         if not red:
             failures.append(f"Mutant {number} not caught: {found}")
 
-    total = 5 + len(cpp_mutants)
+    total = 6 + len(cpp_mutants)
     if failures:
         print(f"\nSELF-TEST FAILED: {failures}")
         return 1
@@ -654,7 +674,7 @@ def self_test() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Probe for Z-819 per-stage host-RAM unloading and accounting")
-    parser.add_argument("--self-test", action="store_true", help="Run internal self-test with 21 mutants")
+    parser.add_argument("--self-test", action="store_true", help="Run internal self-test with 22 mutants")
     args = parser.parse_args()
 
     if args.self_test:

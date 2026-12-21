@@ -1514,12 +1514,6 @@ async def run(args) -> int:
     # the steady state is the raw plateau, not a mean of means
     raw_ms = [round(e["step_time_raw_s"] * 1000.0, 1) for e in steps
               if e.get("step_time_raw_s") is not None]
-    # Z-183 (P0-5): the memory-manager stamp - the model_loaded one is the authoritative
-    # per-job load, job_started's is what the manager was when the job began
-    mm_events = [e for e in mine if e.get("memory_manager")]
-    mm_stamp = ((next((e for e in mm_events if e["event"] == "model_loaded"), None)
-                 or next((e for e in mm_events if e["event"] == "job_started"), None)
-                 or {}).get("memory_manager"))
     receipt: dict = {
         "receipt": "zethus.generation-proof/v1",
         "created": datetime.now().isoformat(timespec="seconds"),
@@ -1550,7 +1544,6 @@ async def run(args) -> int:
             "step_progress_phases": sorted({str(e.get("status") or e.get("phase") or "?") for e in steps}),
             "worker_wall_s": (terminal or {}).get("wall_s"),
         },
-        "memory_manager": mm_stamp,
         "vram": {"cap_mb": cap, "shared_limit_mb": shared_limit,
                  "shared_accounting": health["limits"].get("vram_shared_accounting"),
                  "shared_floor_mb": health["limits"].get("vram_shared_floor_mb"),

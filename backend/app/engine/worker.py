@@ -1203,9 +1203,6 @@ class EngineWorker:
                        # Z-189/D3: the resolution carries the job's own frame count, so auto honors
                        # the >=100f sparse gate at the job-time resolution site
                        **engine_bridge.job_started_attention(job_family, job.get("frames")),
-                       # Z-183/P0-5: the memory manager's state as the job starts (warm: the
-                       # previous load's manager and budgets; cold: loaded false)
-                       "memory_manager": engine_bridge.memory_manager_stamp(),
                        **hardware})
             if job.get("kind") == "benchmark":
                 result = self._benchmark_gemm(flag)
@@ -1306,12 +1303,6 @@ class EngineWorker:
                 gc.collect()                                    # Z-444: collect first, so empty_cache() sees what a finished route left behind
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()                        # scratchpad back to the driver, now
-        except Exception:
-            pass
-        try:
-            from engine.mmgp import safetensors2
-            if hasattr(safetensors2, "close_all"):
-                safetensors2.close_all()
         except Exception:
             pass
         try:

@@ -1322,33 +1322,6 @@ MAX_LORAS = 3
 LORA_STRENGTH_RANGE = (-1.0, 2.0)
 
 
-def memory_manager_stamp() -> dict:
-    """P0-5 (Z-183): which memory manager is loaded and what it computed. Names the
-    module file, the version, the transfer mode, the allocator it installed, the
-    per-model budgets it applied (MB; 0 = the whole model) and whether the automatic
-    VRAM preload is in effect. Worker-side only: importing the engine here is exactly
-    what the gateway must never do, so the gateway calls this never."""
-    try:
-        import mmgp
-        from mmgp import allocator, offload
-    except Exception as exc:
-        return {"loaded": False, "error": f"{type(exc).__name__}: {exc}"}
-    stamp: dict = {"loaded": True}
-    module_file = getattr(offload, "__file__", "") or ""
-    try:
-        module_file = str(Path(module_file).relative_to(config.WORKSPACE_ROOT))
-    except Exception:
-        pass
-    stamp["module_file"] = module_file
-    stamp["version"] = str(getattr(mmgp, "__version__", "") or "")
-    mgr = getattr(offload, "last_offload_obj", None)
-    stamp["async_transfers"] = bool(getattr(mgr, "async_transfers", False)) if mgr else None
-    stamp["allocator_active"] = getattr(allocator, "active", None)
-    stamp["budgets_by_model"] = dict(getattr(mgr, "model_budgets_mb", {}) or {}) if mgr else {}
-    stamp["auto_preload_effective"] = mgr is not None and getattr(mgr, "auto_preload", None) is not None
-    return stamp
-
-
 class LoraRefused(ValueError):
     """A LoRA request the engine will not run (the gateway refuses it with 422 before a job)."""
 
@@ -3585,13 +3558,13 @@ def _flush_worker_vram(note=None, policy: str = "full") -> dict:
 
 def unstack_host_ram_before_core(note=None) -> dict:
     """Z-819 (Ruling 921/922): complete teardown of Python worker host RAM before native core invocation.
-    
-    Tears down resident pipelines, closes all safetensors2 memory-mapped views,
-    forces Python garbage collection, empties CUDA/HIP caches, and flushes the process
-    working set via Windows EmptyWorkingSet so zero Python weights/contexts sit in host RAM
-    while zethus_native_core.exe executes.
+
+    Tears down resident pipelines, forces Python garbage collection, empties CUDA/HIP caches, and flushes the
+    process working set via Windows EmptyWorkingSet so zero Python weights/contexts sit in host RAM while
+    zethus_native_core.exe executes. Nothing Python maps a weight any more, so no memory manager's views are
+    closed here (the Python memory manager is off the job path, handoff 2026-12-20).
     """
-    facts = {"pipelines_released": 0, "safetensors_closed": False, "gc_collected": False, "working_set_emptied": False}
+    facts = {"pipelines_released": 0, "gc_collected": False, "working_set_emptied": False}
     # 1. Release all resident pipeline models fully (no host weight retention)
     try:
         rel = PipelineCache.release_all("full")
@@ -3599,21 +3572,12 @@ def unstack_host_ram_before_core(note=None) -> dict:
     except Exception:
         pass
 
-    # 2. Close all safetensors2 mmap handles and trackers
-    try:
-        from engine.mmgp import safetensors2
-        if hasattr(safetensors2, "close_all"):
-            safetensors2.close_all()
-            facts["safetensors_closed"] = True
-    except Exception:
-        pass
-
-    # 3. Python garbage collection
+    # 2. Python garbage collection
     import gc
     gc.collect()
     facts["gc_collected"] = True
 
-    # 4. Empty GPU runtime caches if present
+    # 3. Empty GPU runtime caches if present
     try:
         import torch
         if torch.cuda.is_available():
@@ -3621,7 +3585,7 @@ def unstack_host_ram_before_core(note=None) -> dict:
     except Exception:
         pass
 
-    # 5. Empty working set pages back to OS
+    # 4. Empty working set pages back to OS
     try:
         import ctypes
         h_proc = ctypes.windll.kernel32.GetCurrentProcess()
@@ -3632,7 +3596,7 @@ def unstack_host_ram_before_core(note=None) -> dict:
 
     if note:
         note(f"unstack: pre-core host RAM teardown complete (pipelines={facts['pipelines_released']}, "
-             f"safetensors_closed={facts['safetensors_closed']}, working_set_emptied={facts['working_set_emptied']})")
+             f"working_set_emptied={facts['working_set_emptied']})")
     return facts
 
 
