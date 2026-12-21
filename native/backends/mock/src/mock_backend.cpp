@@ -19,7 +19,6 @@
 //
 // It is not a fallback: nothing selects it unless the host loads it by name, it reports itself as a
 // non-device backend, and its arithmetic is a triple loop.
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -47,10 +46,6 @@ namespace {
 
 using namespace zethus;
 using namespace zethus::backend;
-
-// The synchronize fault the host tests arm (zethus_mock_arm_sync_fault, exported below): how many synchronizes are left on the mock
-// contexts of this process before one fails. Zero is disarmed.
-std::atomic<int> g_sync_fault_left{0};
 
 // The pretend device size. Allocations beyond it fail like a full device would.
 constexpr std::uint64_t kDefaultMockMemoryBytes = 4ull << 30;
@@ -169,14 +164,22 @@ class MockContext final : public DeviceContext {
     return out;
   }
 
-  // Fault injection for the host tests, in the family of the faulting GEMMs: once zethus_mock_arm_sync_fault(k) has been called, the
-  // k-th synchronize on a mock context of this process fails, with the record the faulting GEMMs give (a device error), and the counter
-  // is spent. h3_block_test (a refused drain after a resident upload) is what it exists for.
+  // Fault injection for the host tests, in the family of the faulting GEMMs. ZETHUS_MOCK_SYNC_FAIL_AT=k, read at every synchronize like the
+  // mock's other test switches: the k-th synchronize on every mock context of the process after the value is new fails once, with the record
+  // the faulting GEMMs give (a device error); unset, empty or a value that is not a positive number above zero disarms. h3_block_test (a
+  // refused drain after a resident upload) is what it exists for.
   Status synchronize() override {
-    int left = g_sync_fault_left.load();
-    while (left > 0 && !g_sync_fault_left.compare_exchange_weak(left, left - 1)) {
+    const std::string gate = process_env("ZETHUS_MOCK_SYNC_FAIL_AT");
+    if (gate.empty()) {
+      sync_fault_arm_.clear();
+      sync_fault_left_ = 0;
+      return {};
     }
-    if (left == 1) {
+    if (sync_fault_arm_ != gate) {
+      sync_fault_arm_ = gate;
+      sync_fault_left_ = std::atoi(gate.c_str());
+    }
+    if (sync_fault_left_ > 0 && --sync_fault_left_ == 0) {
       Error e = make_error(Errc::Device, "injected synchronize failure");
       e.vendor_api = "mock_fault_injection";
       e.vendor_code = 4243;
@@ -268,6 +271,8 @@ class MockContext final : public DeviceContext {
   std::uint64_t frees_{0};
   const std::uint64_t capacity_{mock_memory_bytes()};
   const bool faults_enabled_;
+  std::string sync_fault_arm_;   // ZETHUS_MOCK_SYNC_FAIL_AT as last read (synchronize, above)
+  int sync_fault_left_{0};       // synchronizes left until the armed one fails
 };
 
 GemmImplInfo make_info(const char* name, std::vector<GemmCombo> combos) {
@@ -447,10 +452,4 @@ extern "C" ZETHUS_EXPORT zethus_status zethus_backend_nvfp4_decode(
     std::uint32_t in_features, zethus_dtype output_dtype, zethus_error* err) {
   return zethus::backend::dispatch_nvfp4_decode(ctx, packed, scales, tensor_scale, out, out_features, in_features, output_dtype, err);
 }
-
-// Test hook, a side-channel export like the decodes; nothing in the engine calls it. A host test arms the mock's synchronize fault
-// through it: the k-th synchronize on a mock context after this call fails once, and zero or less disarms. It is an export and not an
-// environment variable because every binary here is on its own static C runtime: a variable the test sets after the plugin loaded never
-// reaches the plugin's getenv.
-extern "C" ZETHUS_EXPORT void zethus_mock_arm_sync_fault(int fail_at) { g_sync_fault_left.store(fail_at > 0 ? fail_at : 0); }
 

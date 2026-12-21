@@ -29,7 +29,6 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/ltx25_weights.hpp"
-#include "zethus/runtime/dynlib.hpp"
 #include "h3_reference.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -411,15 +410,29 @@ ZT_TEST(h3_block, a_provided_attention_without_a_provider_is_refused_and_a_provi
   }
 }
 
-// The mock's own arm (zethus_mock_arm_sync_fault, an export of the plugin): the k-th synchronize after it fails once; 0 disarms. It is
-// called, not set in the environment: each binary here has its own static C runtime, so a variable this test sets after the plugin
-// loaded never reaches the plugin.
-const auto arm_sync_fault = [](int k) {
-  auto lib = DynLib::open(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
-  ZT_REQUIRE_OK(lib);
-  const auto arm = lib.value().symbol_as<void (*)(int)>("zethus_mock_arm_sync_fault");
-  ZT_REQUIRE_OK(arm);
-  arm.value()(k);
+// An environment variable of the process for the length of a scope (an empty value removes it), in the process's own block, which is
+// where the mock plugin reads its test switches (process_env, mock_backend.cpp). The plugin has its own C runtime, whose copy of the
+// environment is the one the process had when the plugin was loaded: std::getenv there would never see a change made since.
+class ScopedProcessVariable {
+ public:
+  ScopedProcessVariable(const char* name, const char* value) : name_(name) { set(value); }
+  ~ScopedProcessVariable() { set(""); }
+  ScopedProcessVariable(const ScopedProcessVariable&) = delete;
+  ScopedProcessVariable& operator=(const ScopedProcessVariable&) = delete;
+
+ private:
+  void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value);
+#else
+    if (*value == '\0') {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value, 1);
+    }
+#endif
+  }
+  const char* name_;
 };
 
 // make_resident drains each set's upload so the vendor runtime reuses one staging buffer. A drain the device refuses (a lost context, a
@@ -452,9 +465,10 @@ ZT_TEST(h3_block, a_refused_drain_after_a_resident_upload_is_not_ignored) {
     return std::unique_ptr<BlockWeightSource>(new SyntheticWeights(d, 500 + j));
   };
 
-  arm_sync_fault(2);
-  Status made = block.value().make_resident(3, source_for, {});
-  arm_sync_fault(0);
+  Status made = [&] {
+    ScopedProcessVariable arm("ZETHUS_MOCK_SYNC_FAIL_AT", "2");
+    return block.value().make_resident(3, source_for, {});
+  }();
   if (made.ok()) {
     // A made-resident block has empty working vectors until use_resident swaps a set in, so nothing else can be checked on this one.
     ::zt::record_failure(__FILE__, __LINE__, "make_resident returned Ok after the drain of resident set 1 was refused");
