@@ -18,6 +18,7 @@
 //
 // Skipped (exit 77) unless the lease-gated runner exports ZETHUS_GPU_LEASE_HELD=1.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -748,6 +749,134 @@ ZT_TEST(hip_async_upload, the_mark_stall_is_timed_on_the_device_and_the_enqueue_
   ZT_CHECK(static_cast<double>(d.mark_stall_ns) >= 0.25 * chain_s * 1e9);
   // The enqueue is microseconds next to it: the two counters are not one measurement under two names.
   ZT_CHECK(d.mark_enqueue_ns < d.mark_stall_ns);
+}
+
+// A Krea 2 block's four norm vectors are 24,576, 24,576, 512 and 512 bytes of float32 (two of the hidden width, two of the head width). The
+// block uploads them as four buffers (BlockOptions::vector_upload Separate, its default), or as one range of 50,176 bytes in a host::Arena
+// (Packed, h3_block.cpp) whose ends are all multiples of 256: no padding on this ring. By the counter, on a context of its own: four
+// synchronous uploads are four submissions, and the range is one, with the same bytes arriving at the four offsets. The two ways are timed
+// and printed for the leased record; nothing here says a block is faster for it.
+ZT_TEST(hip_async_upload, the_four_norm_vectors_of_a_krea_block_are_one_physical_copy_as_a_range_and_four_as_buffers) {
+  if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
+  Result<host::Context> made = device().plugin.create_context(0);
+  ZT_REQUIRE_OK(made);
+  host::Context ctx = std::move(made).value();
+  constexpr std::size_t kBig = 6144, kSmall = 128;                  // elements
+  constexpr std::uint64_t big = kBig * 4, small = kSmall * 4;       // bytes
+  constexpr std::uint64_t range = 2 * big + 2 * small;              // 50,176
+  ZT_CHECK_EQ(range % 256, std::uint64_t{0});
+  const auto ramp = [](std::size_t n, std::size_t which) {
+    std::vector<float> v(n);
+    for (std::size_t i = 0; i < n; ++i) v[i] = static_cast<float>(which) + 0.25F * static_cast<float>(i % 977);
+    return v;
+  };
+  const std::array<std::vector<float>, 4> vectors{ramp(kBig, 0), ramp(kBig, 1), ramp(kSmall, 2), ramp(kSmall, 3)};
+  const std::array<std::uint64_t, 4> widths{big, big, small, small};
+  const std::array<std::uint64_t, 4> offsets{0, big, 2 * big, 2 * big + small};
+  // what came down for vector `i`, compared with what went up
+  const auto arrived = [&](const host::Buffer& at, std::size_t i) {
+    std::vector<float> back(vectors[i].size());
+    ZT_REQUIRE_OK(ctx.download(at, 0, std::as_writable_bytes(std::span<float>(back))));
+    return back == vectors[i];
+  };
+
+  // four buffers, four synchronous uploads: four submissions
+  std::vector<host::Buffer> buffers;
+  for (std::size_t i = 0; i < vectors.size(); ++i) {
+    Result<host::Buffer> b = ctx.allocate(std::max<std::uint64_t>(widths[i], 16));
+    ZT_REQUIRE_OK(b);
+    buffers.push_back(std::move(b).value());
+  }
+  const auto four_begun = ctx.copy_stats();
+  ZT_REQUIRE_OK(four_begun);
+  for (std::size_t i = 0; i < vectors.size(); ++i) ZT_REQUIRE_OK(ctx.upload(buffers[i], 0, std::as_bytes(std::span<const float>(vectors[i]))));
+  const auto four_ended = ctx.copy_stats();
+  ZT_REQUIRE_OK(four_ended);
+  const host::CopyStats four = host::copy_stats_delta(four_begun.value(), four_ended.value());
+  ZT_REQUIRE_OK(ctx.synchronize());
+  for (std::size_t i = 0; i < vectors.size(); ++i) ZT_CHECK(arrived(buffers[i], i));
+  ZT_CHECK_EQ(four.sync_uploads, std::uint64_t{4});
+  ZT_CHECK_EQ(four.submits, std::uint64_t{4});
+  ZT_CHECK_EQ(four.sync_upload_bytes, range);
+  ZT_CHECK_EQ(four.submit_bytes, range);
+  ZT_CHECK_EQ(four.pad_bytes, std::uint64_t{0});
+
+  // one range in an arena, its four views where the block puts them, one synchronous upload: one submission
+  Result<host::Arena> made_arena = host::Arena::create(ctx, range);
+  ZT_REQUIRE_OK(made_arena);
+  host::Arena arena = std::move(made_arena).value();
+  std::vector<host::Buffer> views;
+  for (std::size_t i = 0; i < vectors.size(); ++i) {
+    Result<host::Buffer> v = arena.carve(offsets[i], widths[i]);
+    ZT_REQUIRE_OK(v);
+    views.push_back(std::move(v).value());
+  }
+  Result<host::Buffer> whole = arena.carve(0, arena.size_bytes());
+  ZT_REQUIRE_OK(whole);
+  std::vector<std::byte> packed(static_cast<std::size_t>(range), std::byte{0});  // the block's one pack buffer
+  const auto pack = [&]() {
+    std::fill(packed.begin(), packed.end(), std::byte{0});
+    for (std::size_t i = 0; i < vectors.size(); ++i) {
+      std::memcpy(packed.data() + offsets[i], vectors[i].data(), static_cast<std::size_t>(widths[i]));
+    }
+  };
+  pack();
+  const auto one_begun = ctx.copy_stats();
+  ZT_REQUIRE_OK(one_begun);
+  ZT_REQUIRE_OK(ctx.upload(whole.value(), 0, std::span<const std::byte>(packed)));
+  const auto one_ended = ctx.copy_stats();
+  ZT_REQUIRE_OK(one_ended);
+  const host::CopyStats one = host::copy_stats_delta(one_begun.value(), one_ended.value());
+  ZT_REQUIRE_OK(ctx.synchronize());
+  for (std::size_t i = 0; i < vectors.size(); ++i) ZT_CHECK(arrived(views[i], i));
+  ZT_CHECK_EQ(one.sync_uploads, std::uint64_t{1});
+  ZT_CHECK_EQ(one.submits, std::uint64_t{1});
+  ZT_CHECK_EQ(one.sync_upload_bytes, range);
+  ZT_CHECK_EQ(one.submit_bytes, range);
+  ZT_CHECK_EQ(one.pad_bytes, std::uint64_t{0});  // the range ends where the next copy would start
+
+  // What each way costs the host, in the upload calls (the staging into the pinned ring and the enqueue) and in the pack: medians over
+  // repeated rounds on the buffers made above, after warm-up rounds. Printed for the record, compared with nothing.
+  constexpr int kWarm = 32, kRounds = 256;
+  const auto median = [](std::vector<double> us) {
+    std::sort(us.begin(), us.end());
+    return us[us.size() / 2];
+  };
+  std::vector<double> four_us(kRounds), pack_us(kRounds), one_us(kRounds);
+  for (int round = -kWarm; round < kRounds; ++round) {
+    if (round % 2 == 0) {  // alternate which way goes first, so a warm ring favours neither
+      const Clock::time_point a = Clock::now();
+      for (std::size_t i = 0; i < vectors.size(); ++i) (void)ctx.upload(buffers[i], 0, std::as_bytes(std::span<const float>(vectors[i])));
+      const Clock::time_point b = Clock::now();
+      pack();
+      const Clock::time_point c = Clock::now();
+      (void)ctx.upload(whole.value(), 0, std::span<const std::byte>(packed));
+      const Clock::time_point d = Clock::now();
+      if (round >= 0) {
+        four_us[round] = std::chrono::duration<double, std::micro>(b - a).count();
+        pack_us[round] = std::chrono::duration<double, std::micro>(c - b).count();
+        one_us[round] = std::chrono::duration<double, std::micro>(d - c).count();
+      }
+    } else {
+      const Clock::time_point a = Clock::now();
+      pack();
+      const Clock::time_point b = Clock::now();
+      (void)ctx.upload(whole.value(), 0, std::span<const std::byte>(packed));
+      const Clock::time_point c = Clock::now();
+      for (std::size_t i = 0; i < vectors.size(); ++i) (void)ctx.upload(buffers[i], 0, std::as_bytes(std::span<const float>(vectors[i])));
+      const Clock::time_point d = Clock::now();
+      if (round >= 0) {
+        pack_us[round] = std::chrono::duration<double, std::micro>(b - a).count();
+        one_us[round] = std::chrono::duration<double, std::micro>(c - b).count();
+        four_us[round] = std::chrono::duration<double, std::micro>(d - c).count();
+      }
+    }
+  }
+  ZT_REQUIRE_OK(ctx.synchronize());
+  std::printf("    [hip_async_upload] a Krea block's four vectors: four uploads %.1f us; the pack %.1f us and one upload %.1f us "
+              "(medians of %d rounds)\n",
+              median(four_us), median(pack_us), median(one_us), kRounds);
+  ZT_REQUIRE_OK(ctx.destroy());
 }
 
 }  // namespace
