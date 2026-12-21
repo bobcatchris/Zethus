@@ -363,8 +363,8 @@ zethus_vendor_include(hip_w4a8_device_test "${ZETHUS_HIP_INCLUDE_DIR}")
 
 # FastH3's VSA provider against the engine's own layer, on the inputs the engine ran it with (Z-148, native/tests/core/h3_vsa_legacy_test.cpp). It
 # loads the plugin through the C ABI as the pipeline does, so it links no HIP object; it is registered here because the card case needs the HIP
-# plugin built (and a GPU lease: the two CPU cases run without). It reads what native/tools/gateway_session/h3_probe.ps1 writes under
-# Temp/golden/ and is skipped without it.
+# plugin built (and a GPU lease: the two CPU cases run without). It reads the legacy dump under Temp/golden/, which the Python engine's
+# probe wrote before that engine was deleted (2026-12-20) and which cannot be written again, and is skipped without it.
 zethus_add_test(h3_vsa_legacy_test
     SOURCES "${ZETHUS_REPO_ROOT}/native/tests/core/h3_vsa_legacy_test.cpp"
     LIBS zethus_backend_host zethus_h3_vsa zethus_formats

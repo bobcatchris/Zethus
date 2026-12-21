@@ -9,9 +9,8 @@ normalised; Pillow and numpy, no torch). This probe holds the contract that make
      the core's own words;
   B. the preparation (no torch): shape, dtype and range of the two stages, stage 2 holding the picture's own 8-bit values, a start picture's half-size stage made of whole 8-bit
      values and an end picture's the mean of 2 x 2 blocks, a phone's rotated picture upright, every picture mode, the sizes it refuses, the file the core reads;
-  C. the engine's own functions beside the module (torch, CPU): the start picture's two stages are the engine's ``load_image_conditioning`` element for element; the end picture's
-     are too, but for the half-size stage's last float32 bits, which depend on torch's build and thread count and are held to one bfloat16 step; the divide-by-127.5 versus
-     multiply-by-the-reciprocal difference a card makes is counted (one level of 256), not hidden;
+  C. RECORDED, unqualified: the engine's own conditioning functions the preparation used to be run beside are deleted (handoff 2026-12-20); it is held to the core's recipe
+     (A) and to the core through the golden tool (B);
   D. the route decision on both Linux cells: the picture stage takes first and last frames when its claim reaches the minimum or the owner asks (ZETHUS_PICTURE_CORE=1), 0 keeps
      them off it, every other input the core refuses is not taken, with its reason;
   E. who gets the pixels: an LTX 2.5 family's job with a picture, on a core that advertised the stage and is taken at the state or the word;
@@ -22,7 +21,7 @@ normalised; Pillow and numpy, no torch). This probe holds the contract that make
      ends the job by name;
   H. mutants: each guard removed turns a check red.
 
-Run:  python tools/ops/probe_core_pictures.py        (stdlib + numpy + Pillow; torch for the engine's legs C, skipped without it, as without the engine's dependencies)
+Run:  python tools/ops/probe_core_pictures.py        (stdlib + numpy + Pillow; the golden tool of B needs the native build)
 Exit: 0 every check passed, 1 one failed.
 """
 from __future__ import annotations
@@ -64,6 +63,10 @@ AMD_9070 = {"backend": "rocm", "device": "AMD Radeon RX 9070 XT", "gpu": "AMD Ra
 CELLS = (("NVIDIA 5070 Ti", NVIDIA, "linux+sm120+single"), ("AMD 9070 XT", AMD_9070, "linux+gfx1201"))
 B64 = base64.b64encode(b"\x89PNG-probe").decode()
 STAGE = routing.PICTURE_ENCODE_CAPABILITY
+# The probe's fake cards are judged on the Linux cells their manifest rows are written for (CELLS below), whatever host runs the probe: a Windows host
+# would look for windows+ rows, which the table does not have, and every route check would be an environment red.
+_real_cell = routing.capability_cell
+routing.capability_cell = lambda hardware: _real_cell(hardware).replace("windows+", "linux+", 1)
 FAMILY_CAPS = {"model.ltx25_distilled": "e2e_verified"}
 
 
@@ -293,96 +296,14 @@ def section_preparation() -> None:
 
 # ------------------------------------------------------------------------------------------------ C. the engine's own functions beside the module
 def section_engine_parity() -> None:
-    os.environ.setdefault("OMP_NUM_THREADS", "3")
-    try:
-        import torch
-    except (ImportError, OSError) as exc:                 # a library the build cannot load here is as absent as a missing module
-        print(f"[SKIP] torch is needed for the engine's legs ({str(exc)[:160]}); run it with the CUDA venv's interpreter and no card visible")
-        return
-    torch.set_num_threads(int(os.environ["OMP_NUM_THREADS"]))
-    torch.cuda.get_device_capability = lambda *a, **k: (12, 0)
-    props = types.SimpleNamespace(name="NVIDIA GeForce RTX 5070 Ti", major=12, minor=0, total_memory=16303 * 2 ** 20, multi_processor_count=70)
-    torch.cuda.get_device_properties = lambda *a, **k: props
-    sys.path.insert(0, str(ROOT / "backend" / "engine"))
-    try:
-        from models.ltx2.ltx_pipelines.utils.media_io import load_image_conditioning
-    except (ImportError, OSError) as exc:                 # the package's own imports (torchaudio's library, on a CPU-only build) can fail to load the same way
-        print(f"[SKIP] the engine's conditioning function is not importable here ({str(exc)[:160]})")
-        return
-
-    def engine_stage(pil, width, height, stage_size, last, dtype=torch.bfloat16):
-        """The engine's own answer for the picture the worker's route hands it: ``_image_tensor`` then ``load_image_conditioning`` at the stage's size, [1, 3, 1, h, w] in ``dtype``
-        (bfloat16 as the encoder takes it; float32 to see the values the module writes before the core rounds them)."""
-        start = bridge._image_tensor(pil, width, height, frame=False)
-        with torch.no_grad():
-            return load_image_conditioning(start, stage_size[0], stage_size[1], dtype=dtype, device=torch.device("cpu"), resample=None if last else "lanczos")
-
-    def mine(array, dtype=torch.bfloat16):
-        return torch.from_numpy(array[0]).permute(2, 0, 1)[None, :, None].to(dtype)
-
-    def within_one_step(a, b):
-        a, b = a.float().numpy(), b.float().numpy()
-        return bool((np.abs(a - b) <= 0.0079 * np.maximum(np.abs(a), np.abs(b)) + 1e-6).all())
-
-    def ulps(a, b):
-        """The largest distance, in float32 steps, between two float32 tensors (sign flips around zero count as the distance through zero)."""
-        ai = a.contiguous().view(torch.int32).numpy().astype(np.int64)
-        bi = b.contiguous().view(torch.int32).numpy().astype(np.int64)
-        ai = np.where(ai < 0, -(ai & 0x7FFFFFFF), ai)
-        bi = np.where(bi < 0, -(bi & 0x7FFFFFFF), bi)
-        return int(np.abs(ai - bi).max())
-
-    work = Path(tempfile.mkdtemp(prefix="core_pictures_parity_", dir=os.environ.get("TMPDIR") or None))
-    try:
-        exif = Image.Exif()
-        exif[0x0112] = 6
-        phone = work / "phone.jpg"
-        picture(640, 360).save(phone, "JPEG", exif=exif, quality=95)
-        cases = (("a landscape picture at 512x320", picture(768, 480), 512, 320), ("a portrait picture whose shape is not the served shape, at 320x512", picture(500, 700), 320, 512),
-                 ("a picture smaller than the served size, 40x30 at 128x64", picture(40, 30), 128, 64), ("a large picture, 2000x1500 at 256x192", picture(2000, 1500, seed=3), 256, 192),
-                 ("a phone's rotated picture at 192x320", None, 192, 320))
-        for label, pil, width, height in cases:
-            if pil is None:
-                data = phone.read_bytes()
-            else:
-                data = png(pil)
-            worker_view = bridge._load_image_bytes(base64.b64encode(data).decode(), None)
-            for last in (False, True):
-                role = "end" if last else "start"
-                out = pixels.prepare_picture_pixels(data, width, height, last=last)
-                for stage, size in (("stage_2", (height, width)), ("stage_1", (height // 2, width // 2))):
-                    want = engine_stage(worker_view, width, height, size, last)
-                    got = mine(out[stage])
-                    want32 = engine_stage(worker_view, width, height, size, last, dtype=torch.float32)
-                    got32 = mine(out[stage], torch.float32)
-                    if last and stage == "stage_1":
-                        # torch's bilinear kernel: the last float32 bit or two depend on its build and thread count (and on the size, below a few hundred pixels a side), so the
-                        # float32 values are held to two steps and the bfloat16 ones the encoder takes to one; on this machine's build, at a size a side of 256 or more with
-                        # the threads fixed above, they are equal, and that is held too (it is what picked the order of the module's two sums)
-                        different = int((got != want).sum())
-                        big = min(width, height) >= 256
-                        check(f"{label}, {role} picture, {stage}: the engine's conditioning to within two float32 steps and one bfloat16 step ({different} of {want.numel()} values one bfloat16 step apart)",
-                              ulps(got32, want32) <= 2 and within_one_step(got, want) and different <= max(8, want.numel() // 2000), f"{ulps(got32, want32)} ulp, {different} of {want.numel()}")
-                        if big:
-                            check(f"{label}, {role} picture, {stage}: ...and equal to it element for element on this build, in float32 and in bfloat16",
-                                  bool(torch.equal(got32, want32)) and bool(torch.equal(got, want)), f"{ulps(got32, want32)} ulp, {int((got32 != want32).sum())} of {want.numel()} differ")
-                    else:
-                        check(f"{label}, {role} picture, {stage}: the engine's conditioning element for element, in float32 as the module writes it and in bfloat16 as the encoder takes it",
-                              bool(torch.equal(got32, want32)) and bool(torch.equal(got, want)),
-                              f"max |d| {float((got32 - want32).abs().max()):.3e}, {int((got32 != want32).sum())} of {want.numel()} float32 values differ, {int((got != want).sum())} bfloat16")
-
-        # the card's divide: a multiply by the reciprocal. How many of the 256 pixel levels does it move, after the rounding the encoder applies?
-        level = np.arange(256, dtype=np.float32)
-        inverse = np.float32(1.0) / np.float32(127.5)
-        by_division = bf16_round(level / np.float32(127.5) - np.float32(1.0))
-        by_reciprocal = bf16_round(level * inverse - np.float32(1.0))
-        moved = int((by_division != by_reciprocal).sum())
-        check(f"the card's divide by 127.5 (a multiply by the reciprocal) moves {moved} of the 256 pixel levels one bfloat16 step, never more than two of them", moved <= 2, str(moved))
-        check("the numpy bfloat16 rounding here is torch's (every float32 pixel value rounds the same)",
-              bool(np.array_equal(bf16_round(by_division), torch.from_numpy(by_division).to(torch.bfloat16).float().numpy())) and bool(
-                  np.array_equal(bf16_round(np.linspace(-1, 1, 4097, dtype=np.float32)), torch.from_numpy(np.linspace(-1, 1, 4097, dtype=np.float32)).to(torch.bfloat16).float().numpy())))
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
+    """The engine's legs held the preparation to the Python engine's ``load_image_conditioning`` and ``_image_tensor`` (torch, CPU). Both are deleted with the
+    engine (handoff 2026-12-20), so there is nothing to run the preparation beside: it is held to the core's own recipe (A) and to the core through the
+    golden tool (B)."""
+    users = [f"{path.relative_to(ROOT)}:{line.strip()[:60]}" for path in (ROOT / "backend" / "app").rglob("*.py")
+             for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+             if "import" in line and ("load_image_conditioning" in line or "media_io" in line)]
+    check("RECORDED, unqualified: the engine's own conditioning function (load_image_conditioning) is imported by nothing under backend/app, so no torch leg "
+          "stands beside the preparation any more", not users, str(users[:3]))
 
 
 # ------------------------------------------------------------------------------------------------ D. the route decision
@@ -591,7 +512,6 @@ def section_dispatch() -> None:
     from app.engine.ipc import mock_core, protocol as P
 
     root = Path(tempfile.mkdtemp(prefix="core_pictures_dispatch_", dir=os.environ.get("TMPDIR") or None))
-    from app.engine import encode_child
     data_start, data_end = png(picture(640, 384, seed=11)), png(picture(384, 640, seed=12))
     calls = {"child": [], "text": [], "latent": []}
     real = (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram)
@@ -734,10 +654,10 @@ def section_dispatch() -> None:
         check("a picture that cannot be prepared is the job's error by the preparation's own sentence, and the core was never handed the job",
               "last frame could not be prepared for the core's picture stage" in failure and not seen, failure)
         check("the worker's latent-child stage is gone from the tree: no pre-stage stages a latent, no function encodes a picture here, the child module "
-              "has neither a parent's nor a child's side, and none of the three was called in this section",
+              "itself is deleted, and none of the three was called in this section",
               not any(hasattr(bridge, name) for name in ("first_frame_prestage", "last_frame_prestage", "_picture_prestage", "_encode_picture_only",
                                                          "_encode_picture_via_child"))
-              and not any(hasattr(encode_child, name) for name in ("run_child", "child_main"))
+              and not (ROOT / "backend" / "app" / "engine" / "encode_child.py").exists()
               and not calls["child"] and not calls["latent"])
     finally:
         (bridge.first_frame_pixels_prestage, bridge.last_frame_pixels_prestage, bridge.core_text_prestage, bridge._flush_worker_vram) = real

@@ -497,8 +497,11 @@ def section_native(core: Path | None) -> dict:
             skip("native core", f"{core.name} speaks {ready.get('protocol')}, this tree is at {protocol_text()}: "
                                 "rebuild the core to check the adapter descriptor against it")
             return info
-        declared = sorted(p.stem for p in ADAPTERS.glob("*.json"))
-        check("native core: the ready line names the families that declare adapter support",
+        # the ready line lists the families whose declaration says lora_compatible (cli.cpp): the three image families carry a
+        # declaration that says false, so they are not in it
+        declared = sorted(p.stem for p in ADAPTERS.glob("*.json")
+                          if json.loads(p.read_text(encoding="utf-8")).get("lora_compatible"))
+        check("native core: the ready line names the families whose declaration says lora_compatible",
               sorted(ready.get("adapter_families") or []) == declared, f"{ready.get('adapter_families')} / {declared}")
 
         client = ZethusCoreClient.connect(control_endpoint=ctl, event_endpoint=evt, timeout_s=10.0)

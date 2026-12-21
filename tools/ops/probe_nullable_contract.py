@@ -7,8 +7,8 @@ the request says "no opinion" (steps / cfg omitted, null or 0), and those three 
 
   A. the gateway - omitted / null / 0 / a real number validate, and the job `generate()` hands the worker
      carries them unchanged (the real route function, stubbed state)
-  B. the Python route - the engine's OWN resolution expressions (read out of engine_bridge.py and executed,
-     not re-implemented) fed null / 0 / nothing, for every family, equal the catalogue's steps and cfg
+  B. RECORDED, unqualified: the Python route's own resolution expressions are deleted with the engine (handoff 2026-12-20);
+     "no opinion" is the core's to resolve now, and what reaches it is C's wire
   C. the native route - the REAL `_generate_spec` and the real wire codec turn null, 0 and nothing into the same
      bytes (steps 0, no cfg) and a real override into exactly that number; for every native manifest the
      catalogue's steps is the locked schedule's step count the core runs on 0, its cfg is the guide the core
@@ -173,39 +173,12 @@ def main() -> int:
         gw._core_probe.clear()
         gw._core_probe.update(poisoned)
 
-    # --- B. the Python route: the engine's own expressions, executed ---------------------------------------
-    print("\n# B. the Python route (engine_bridge's own resolution, executed)")
+    # --- B. the Python route is deleted --------------------------------------------------------------------
+    print("\n# B. the Python route (deleted): 'no opinion' is the core's to resolve, on the wire of section C")
     source = Path(eb.__file__).read_text(encoding="utf-8")
-    steps_exprs = re.findall(r'^\s*steps = (int\(job\.get\("steps"\).*)$', source, re.M)
-    cfg_exprs = re.findall(r'^\s*guide_scale_val = (float\(job\.get\("cfg"\)\).*)$', source, re.M)
-    found = check("B1 engine_bridge has exactly one steps resolution and one guidance resolution to execute",
-                  len(steps_exprs) == 1 and len(cfg_exprs) == 1,
-                  f"steps expressions={len(steps_exprs)} guidance expressions={len(cfg_exprs)} - "
-                  "if the engine moved them, re-point this probe, do not delete it")
-    if found:
-        steps_expr, cfg_expr = steps_exprs[0].strip(), cfg_exprs[0].strip()
-
-        def legacy(job: dict, family: str) -> tuple:
-            spec = eb.FAMILY_SPECS[family]
-            return (eval(steps_expr, {"job": job, "spec": spec}),                              # noqa: S307 - repo source
-                    eval(cfg_expr, {"job": job, "defaults": spec["gen_defaults"]}))            # noqa: S307
-
-        for index, (label, job) in enumerate((("null", {"steps": None, "cfg": None}),
-                                              ("0", {"steps": 0, "cfg": 0.0}),
-                                              ("omitted", {})), start=2):
-            bad = []
-            for family in eb.FAMILY_SPECS:
-                published = cat[family]["defaults"]
-                want = (published["steps"], published.get("cfg", 1.0))
-                got = legacy(job, family)
-                if got != want:
-                    bad.append(f"{family}: runs {got}, catalogue publishes {want}")
-            check(f"B{index} spelling {label}: every family runs the steps and guidance the catalogue publishes",
-                  not bad, "; ".join(bad) or f"{len(eb.FAMILY_SPECS)} families agree")
-        bad = [f"{family}: {legacy({'steps': 12, 'cfg': 3.5}, family)}"
-               for family in eb.FAMILY_SPECS if legacy({"steps": 12, "cfg": 3.5}, family) != (12, 3.5)]
-        check("B5 a real override beats the family's recipe on every family", not bad,
-              "; ".join(bad) or f"{len(eb.FAMILY_SPECS)} families")
+    check("B1 RECORDED, unqualified: no Python steps or guidance resolution is left to execute (the engine's one expression of each is deleted, "
+          "handoff 2026-12-20); a request with no opinion reaches the core as steps 0 and no cfg (C1 to C3) and the core applies the family's own recipe",
+          not re.search(r'^\s*(steps = int\(job\.get\("steps"\)|guide_scale_val = float\(job\.get\("cfg"\)\))', source, re.M))
 
     # --- C. the native route: real spec builder, real codec, the core's own recipe -------------------------
     print("\n# C. the native route (the wire, and the core's recipe)")
@@ -371,21 +344,18 @@ def main() -> int:
         gateway_accepts = True
     except Exception:                                                  # noqa: BLE001
         gateway_accepts = False
-    if gateway_accepts and found:
-        family = "wan22" if "wan22" in eb.FAMILY_SPECS else next(iter(eb.FAMILY_SPECS))
-        legacy_steps, legacy_cfg = legacy({"steps": -5, "cfg": -1.0}, family)
+    if gateway_accepts:
         bad_spec = spec_for({"steps": -5, "cfg": -1.0})
         try:
             wire.encode_message(messages.REGISTRY, "Command", {"generate": bad_spec})
             native_steps = "encoded"
         except Exception as exc:                                       # noqa: BLE001
             native_steps = f"{type(exc).__name__}: {exc}"
-        note("steps=-5 / cfg=-1 pass the gateway's validation and then diverge by route",
-             f"Python route runs steps={legacy_steps} as given and reads cfg=-1 as the family's {legacy_cfg}; "
-             f"native route builds spec steps={bad_spec['steps']} cfg={bad_spec.get('cfg')}, the wire codec raises "
+        note("steps=-5 / cfg=-1 pass the gateway's validation and reach the core's request spec",
+             f"the spec would carry steps={bad_spec['steps']} cfg={bad_spec.get('cfg')}; the wire codec answers "
              f"[{native_steps}] before any job exists, and a negative cfg alone is refused by the core "
-             "(ipc_engine.cpp: 'cfg must be a number from 0 to 100'). A `ge=0` on steps and `ge=0, le=100` on cfg "
-             "in GenerateRequest would make both routes refuse the same input at the door with a 422.")
+             "(ipc_engine.cpp: 'cfg must be a number from 0 to 100'). `ge=0` on steps and `ge=0, le=100` on cfg "
+             "in GenerateRequest make the gateway refuse the same input at the door with a 422 (Z-194).")
     else:
         check("E1 negative steps/cfg are refused at the gateway", not gateway_accepts,
               "GenerateRequest raised" if not gateway_accepts else "")

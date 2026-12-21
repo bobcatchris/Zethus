@@ -211,7 +211,7 @@ host's, not the route's:
 
 The checkpoint's own config says `spatial_padding_mode: zeros`. The worker's route builds the video VAE's encoder and its decoder with `reflect` instead (`ltx2.py` and
 the encode child), and the core's decoder pads with zeros, because the backend ABI's CONV operation has zero padding and nothing else. A claimed picture job therefore
-stages a latent that the engine's encoder made with one padding and the core decodes with the other. `tools/ops/probe_vae_padding.py` (CPU, the real weights in float32,
+stages a latent that the engine's encoder made with one padding and the core decodes with the other. `tools/ops/probe_vae_padding.py` (retired 2026-12-20 with the worker's encoder it measured; the figures below stand as recorded) (CPU, the real weights in float32,
 the two baseline pictures at 832x512, about two minutes, not part of `ci_check`) measures what that costs, as the PSNR of the picture against itself after a round trip
 through its own latent:
 

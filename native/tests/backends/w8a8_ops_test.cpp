@@ -12,8 +12,8 @@
 //     sums are exact, and within the rounding of a float32 sum for random ones; a one-hot row rotates to a row of +-1/16;
 //   * the scale and the quantization are the definition: scale = max(amax, 1e-10) * (1/127), q = rint(r * 127 * (1/amax)) with ties to even,
 //     a row of zeros has the scale 1e-10/127 and quantizes to zeros, a group's rotation does not depend on the groups beside it;
-//   * against the quantizer the engine ran (native/tests/data/h3_w8a8_golden.safetensors, written by native/tools/h3_quant_probe.py from the
-//     engine's own kernel on the card): the reference's scale for rows of the three widths FastH3 uses (5376, 7168, 14336) agrees on every
+//   * against the quantizer the engine ran (native/tests/data/h3_w8a8_golden.safetensors, written from the Python engine's own kernel on the
+//     card before that engine was deleted, 2026-12-20): the reference's scale for rows of the three widths FastH3 uses (5376, 7168, 14336) agrees on every
 //     row, and its q on all but about one value in ten thousand, which sit at exact rounding ties (see that test);
 //   * DEQUANT_ACC is (float32(acc) * row_scale) * col_scale rounded once to the result's type, held to the bit against the same product
 //     written again and against the engine's Argon epilogue (the golden holds a 128 x 128 x 1024 product and the bf16 it returned).

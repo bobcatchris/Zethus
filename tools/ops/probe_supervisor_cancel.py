@@ -5,7 +5,10 @@ torch is stubbed in sys.modules before the engine modules are imported, so
 ``rocm_pacing``, ``worker`` and ``config`` run here exactly as the worker process sees
 them, minus the silicon. The live counterpart of the cancel checks (a real diffusion
 cancel through the gateway) lives in ``outputs/receipts/20261026-013218_*`` and
-``20261026-095519_*``; this probe pins the plumbing those receipts rode on:
+``20261026-095519_*``; this probe pins the plumbing those receipts rode on.
+
+The Python pipeline, its cache and the idle unload that released it are deleted (handoff 2026-12-20): a pre-cancelled job
+is held at the dispatch seam instead of at the model load, and the idle period has one stage left, the exit of Z-095.
 
     python tools/ops/probe_supervisor_cancel.py
 """
@@ -158,9 +161,11 @@ def test_paced_matmul_aborts_mid_flight():
 # --------------------------------------------------------------- 3. pre-cancelled job unwinds bare
 def _fresh_worker():
     w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
-    # no CUDA may be touched on this path: the stub torch answers is_available() False,
-    # and the pipeline cache must never be asked for a handle
-    w._pipeline_cache.ensure = lambda *a, **kw: (_ for _ in ()).throw(AssertionError("model load on a pre-cancelled job"))
+    # no CUDA may be touched on this path: the stub torch answers is_available() False, and a job that was cancelled
+    # before pickup must never reach the dispatch (the seam that hands a job to the native core)
+    def no_dispatch(*a, **kw):
+        raise AssertionError("a pre-cancelled job reached the dispatch")
+    worker_mod.engine_bridge.dispatch_generate = no_dispatch
     return w
 
 
@@ -296,22 +301,6 @@ def test_video_profile_policy():
         config.set_memory_profile(saved)
 
 
-# --------------------------------------------------------------- 8. the idle-unload policy (Z-034)
-class _FakeCache:
-    """PipelineCache stand-in: one resident family, release() recorded."""
-
-    def __init__(self, key=None):
-        self.key = key
-        self.handle = object() if key else None
-        self.released = []
-
-    def release(self):
-        if self.key is not None:
-            self.released.append(self.key)
-        self.key = None
-        self.handle = None
-
-
 def _drain(w):
     events = []
     while True:
@@ -321,64 +310,42 @@ def _drain(w):
             return events
 
 
+# --------------------------------------------------------------- 8. the idle policy (Z-095's exit; Z-034's release is gone)
 def test_idle_unload_policy():
-    saved = config.IDLE_UNLOAD_TIMEOUT_S
+    """No pipeline is resident on the native route, so the idle period has one stage left: past IDLE_WORKER_EXIT_S the worker
+    announces its exit (the OS reclaims the HIP-retained segments). IDLE_UNLOAD_TIMEOUT_S released the Python pipeline and
+    is unread now (handoff 2026-12-20)."""
     saved_exit = config.IDLE_WORKER_EXIT_S
     try:
         w = _fresh_worker()
-        w._pipeline_cache = _FakeCache("wan22")
         w._vram_sample = lambda with_shared=False: (5120.0, 0.0)
-        config.IDLE_UNLOAD_TIMEOUT_S = 600
         config.IDLE_WORKER_EXIT_S = 3600
 
         w._maybe_idle_unload()
-        check("a fresh idle period with a resident pipeline does not unload",
-              w._pipeline_cache.key == "wan22" and not _drain(w))
+        check("a fresh idle period announces nothing", not _drain(w))
 
         w._last_active_time = time.monotonic() - 10_000      # idle for ~2h 46m
         w._maybe_idle_unload()
         events = _drain(w)
-        unload = next((e for e in events if e.get("event") == "idle_unload"), None)
-        check("an expired idle period unloads the resident pipeline",
-              w._pipeline_cache.key is None and unload is not None, str(unload)[:120])
-        check("the idle_unload event names the family, the idle time and the VRAM around the unload",
-              bool(unload) and unload.get("family") == "wan22" and (unload.get("idle_s") or 0) > 599
-              and unload.get("vram_before_mb") == 5120.0 and unload.get("vram_after_mb") == 5120.0)
+        leaving = next((e for e in events if e.get("event") == "worker_idle_exit"), None)
+        check("an expired idle period announces the worker's exit (and releases nothing)",
+              leaving is not None and (leaving.get("idle_s") or 0) > 3599
+              and not any(e.get("event") == "idle_unload" for e in events), str(leaving)[:120])
 
         w._maybe_idle_unload()
-        check("the unload is once per idle period, not once per serve-loop tick",
-              w._pipeline_cache.key is None and not _drain(w))
+        check("the exit is announced once per idle period, not once per serve-loop tick", not _drain(w))
 
         w = _fresh_worker()
-        w._pipeline_cache = _FakeCache("wan22")
-        w._vram_sample = lambda with_shared=False: (5120.0, 0.0)
         w._last_active_time = time.monotonic() - 10_000
         w.active_job = "zethus_job_running"
         w._maybe_idle_unload()
-        check("a running job is never unloaded, however long the idle clock reads",
-              w._pipeline_cache.key == "wan22" and not _drain(w))
+        check("a running job is never interrupted, however long the idle clock reads", not _drain(w))
         w.active_job = None
 
-        config.IDLE_UNLOAD_TIMEOUT_S = 0                     # the owner's off switch
-        config.IDLE_WORKER_EXIT_S = 0                        # both knobs off: nothing fires however long the idle
+        config.IDLE_WORKER_EXIT_S = 0                        # the owner's off switch: nothing fires however long the idle
         w._maybe_idle_unload()
-        check("timeout 0 disables the idle unload",
-              w._pipeline_cache.key == "wan22" and not _drain(w))
-
-        config.IDLE_UNLOAD_TIMEOUT_S = 600
-        config.IDLE_WORKER_EXIT_S = 3600                     # restore the exit knob for the next case
-        w2 = _fresh_worker()
-        w2._pipeline_cache = _FakeCache(None)                # nothing resident
-        w2._vram_sample = lambda with_shared=False: (0.0, 0.0)
-        w2._last_active_time = time.monotonic() - 10_000
-        w2._maybe_idle_unload()
-        events = _drain(w2)
-        check("an expired idle period with nothing resident still exits the worker (the context is held too)",
-              any(e.get("event") == "worker_idle_exit" for e in events)
-              and not any(e.get("event") == "idle_unload" for e in events),
-              str([e.get("event") for e in events]))
+        check("timeout 0 disables the idle exit", not _drain(w))
     finally:
-        config.IDLE_UNLOAD_TIMEOUT_S = saved
         config.IDLE_WORKER_EXIT_S = saved_exit
 
 
@@ -430,67 +397,17 @@ def test_dedicated_os_guard():
         rocm_pacing.last_process_dedicated_mb = saved
 
 
-# --------------------------------------------------------------- 10. the serve loop fires the idle unload (Z-034 live path)
-def test_serve_loop_idle_unload():
-    """The live-path integration: serve() itself, idling on its queue, must unload a resident
-    pipeline past the timeout. Section 8 calls _maybe_idle_unload directly; this runs the loop."""
-    import time as _time
-    saved_timeout = config.IDLE_UNLOAD_TIMEOUT_S
-    saved_stop = worker_mod.kill_orphan_workers
-    worker_mod.kill_orphan_workers = lambda exclude_pids=(): []
-    try:
-        w = _fresh_worker()
-        w.describe_gpu = lambda: {"gpu": "probe", "settings": {"memory_profile": 4, "attention": "auto"}}
-        fake = _FakeCache("wan22")
-        released = []
-        fake.release = lambda: (released.append(fake.key), setattr(fake, "key", None))
-        w._pipeline_cache = fake
-        w._vram_sample = lambda with_shared=False: (3781.7, 0.0)
-        config.IDLE_UNLOAD_TIMEOUT_S = 600
-        w._last_active_time = _time.monotonic() - 10_000        # idle far past the timeout
-
-        stop = threading.Event()
-        server = threading.Thread(target=w.serve, daemon=True)
-        server.start()
-        deadline = _time.time() + 8
-        while not released and _time.time() < deadline:
-            _time.sleep(0.05)
-        stop.set()
-        w.cmd_q.put({"cmd": "shutdown"})
-        server.join(timeout=3)
-
-        check("the serve loop unloads a resident pipeline past the idle timeout",
-              bool(released), f"released={released}")
-        events = []
-        while True:
-            try:
-                events.append(w.evt_q.get_nowait())
-            except queue.Empty:
-                break
-        check("the unload event reaches the gateway queue",
-              any(e.get("event") == "idle_unload" for e in events),
-              str([e.get("event") for e in events])[:120])
-    finally:
-        worker_mod.kill_orphan_workers = saved_stop
-        config.IDLE_UNLOAD_TIMEOUT_S = saved_timeout
-
-
 # --------------------------------------------------------------- 11. the worker exits past the long idle (Z-095)
 def test_serve_loop_worker_exit():
     """Z-095: past IDLE_WORKER_EXIT_S the worker process exits so the OS reclaims the HIP-retained
     segments (the runtime view returns to context baseline on unload, but the OS commit stays)."""
-    saved_timeout = config.IDLE_UNLOAD_TIMEOUT_S
     saved_exit = config.IDLE_WORKER_EXIT_S
     saved_stop = worker_mod.kill_orphan_workers
     worker_mod.kill_orphan_workers = lambda exclude_pids=(): []
     try:
         w = _fresh_worker()
         w.describe_gpu = lambda: {"gpu": "probe", "settings": {"memory_profile": 4, "attention": "auto"}}
-        fake = _FakeCache("wan22")
-        fake.release = lambda: setattr(fake, "key", None)
-        w._pipeline_cache = fake
         w._vram_sample = lambda with_shared=False: (3781.7, 0.0)
-        config.IDLE_UNLOAD_TIMEOUT_S = 600
         config.IDLE_WORKER_EXIT_S = 3600
         w._last_active_time = time.monotonic() - 10_000
 
@@ -507,21 +424,18 @@ def test_serve_loop_worker_exit():
             except queue.Empty:
                 break
         kinds = [e.get("event") for e in events]
-        check("the exit carries the full sequence: unload, exit announcement, stop",
-              "idle_unload" in kinds and "worker_idle_exit" in kinds and "worker_stopped" in kinds,
-              str(kinds)[:140])
+        check("the exit carries the sequence: exit announcement, stop",
+              "worker_idle_exit" in kinds and "worker_stopped" in kinds, str(kinds)[:140])
         check("the lock was released and the pid unregistered (no strand)",
-              all(e.get("event") != "worker_stopped" or e.get("pid") for e in events)
-              and w._pipeline_cache.key is None)
+              all(e.get("event") != "worker_stopped" or e.get("pid") for e in events))
     finally:
         worker_mod.kill_orphan_workers = saved_stop
-        config.IDLE_UNLOAD_TIMEOUT_S = saved_timeout
         config.IDLE_WORKER_EXIT_S = saved_exit
 
 
 # --------------------------------------------------------------- 12. post-idle-unload /health contract (Z-105)
 def test_post_unload_health_contract():
-    """After the idle unload the two VRAM views must be reported honestly: the runtime view
+    """After a job the two VRAM views must be reported honestly: the runtime view
     falls to the context baseline (<= 700 MB measured), the OS commit stays where the WDDM
     segments are (~3822 MB observed - an artifact, not a defect), and /health serves the
     effective figure (the larger) with a provenance that says how fresh it is."""
@@ -530,8 +444,8 @@ def test_post_unload_health_contract():
     from app.ws.telemetry import TelemetryHub
     from app import main as gateway
 
-    # Z-662: a stored figure is judged against a live worker. The idle unload releases the pipeline and leaves the worker
-    # up, so this stands one in (a worker that is not running reads its stored figure as released; probe_health_released.py).
+    # Z-662: a stored figure is judged against a live worker. The worker stays up between jobs, so this stands one in
+    # (a worker that is not running reads its stored figure as released; probe_health_released.py).
     class _WorkerUp:
         pid = 0
 
@@ -648,7 +562,6 @@ def main() -> int:
     test_video_profile_policy()
     test_idle_unload_policy()
     test_dedicated_os_guard()
-    test_serve_loop_idle_unload()
     test_serve_loop_worker_exit()
     test_event_mode_stamp()
     test_post_unload_health_contract()

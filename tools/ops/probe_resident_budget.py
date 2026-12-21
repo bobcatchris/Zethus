@@ -650,8 +650,10 @@ def section_mock_core() -> None:
                                                 "reason": "resident budget probe fixture"}], "diagnostic_routes": []}), encoding="utf-8")
     os.environ["ZETHUS_NATIVE_ROUTES"] = str(manifest)
     legacy_calls: list = []
-    original_generate = engine_bridge.generate
-    original_desktop_reader = engine_bridge._bank_desktop_mb
+    # the Python generator is deleted (handoff 2026-12-20): the bridge has no ``generate`` to call. The name is planted as a tripwire all the
+    # same, so every "the legacy generator was never invoked" check below keeps its meaning and a returning call site would trip it.
+    check("E the bridge carries no Python generator (engine_bridge.generate is deleted)", not hasattr(engine_bridge, "generate"))
+    planted = [name for name in ("generate", "_bank_desktop_mb") if not hasattr(engine_bridge, name)]
     engine_bridge.generate = lambda *a, **k: legacy_calls.append(1) or {"legacy": True}
     original_budget = config.NATIVE_RESIDENT_BUDGET_MB
     original_pinned, original_cap = config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB
@@ -757,8 +759,8 @@ def section_mock_core() -> None:
     finally:
         config.NATIVE_RESIDENT_BUDGET_MB = original_budget
         config.NATIVE_RESIDENT_BUDGET_PINNED, config.VRAM_DEDICATED_CAP_MB = original_pinned, original_cap
-        engine_bridge.generate = original_generate
-        engine_bridge._bank_desktop_mb = original_desktop_reader
+        for name in planted:
+            delattr(engine_bridge, name)
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
         mock.stop()
         shutil.rmtree(scratch, ignore_errors=True)

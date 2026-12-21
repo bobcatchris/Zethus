@@ -5,8 +5,9 @@ default for its kind (still image 1, video 4). This probe pins the seams that re
 
   A  config: set, clear (0, -1, None), and the per-kind default that follows a clear
   B  the gateway: PUT accepts 0, refuses 3, hands 0 to the worker, and GET reports the override
-  C  the worker: `_apply_pending_settings` sets, clears and re-clears, releases the resident pipeline
-     only when the user's choice really changed, and reports the effective profile on settings_applied
+  C  the worker: `_apply_pending_settings` sets, clears and re-clears the user's choice and reports the
+     effective profile on settings_applied. No pipeline is resident on the native route, so a change
+     releases nothing (the resident pipeline it released is deleted, handoff 2026-12-20)
   D  the old defects stay fixed: a choice equal to the figure the last job ran under is recorded
   M  mutants: a clear that does nothing, and a worker that never forwards 0, go RED by name
 
@@ -121,19 +122,10 @@ finally:
 
 
 # -- C. the worker ------------------------------------------------------------------------------------
-class Cache:
-    def __init__(self):
-        self.released = 0
-
-    def release(self):
-        self.released += 1
-
-
 def make_worker():
     w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
     w.events = []
     w.emit = lambda event: w.events.append(dict(event))
-    w._pipeline_cache = Cache()
     return w
 
 
@@ -147,22 +139,21 @@ def send(w, **settings):
 reset()
 w = make_worker()
 changed, ev = send(w, memory_profile=2)
-check(changed == {"memory_profile": 2} and config.memory_profile_override() == 2 and w._pipeline_cache.released == 1,
-      "set 2: applied, resident pipeline released once", str(changed))
+check(changed == {"memory_profile": 2} and config.memory_profile_override() == 2 and not hasattr(w, "_pipeline_cache"),
+      "set 2: applied (and the worker holds no pipeline cache to release)", str(changed))
 check(ev and ev[-1]["settings"]["memory_profile"] == 2 and ev[-1]["settings"]["memory_profile_override"] == 2,
       "settings_applied reports 2 and the override", str(ev[-1]["settings"] if ev else None))
 changed, ev = send(w, memory_profile=0)
-check(config.memory_profile_override() is None and changed == {"memory_profile": 4}
-      and w._pipeline_cache.released == 2, "clear (0): the override is gone and the pipeline is released",
-      str(changed))
+check(config.memory_profile_override() is None and changed == {"memory_profile": 4},
+      "clear (0): the override is gone", str(changed))
 check(ev and ev[-1]["settings"]["memory_profile"] == 4 and ev[-1]["settings"]["memory_profile_override"] is None
       and ev[-1]["settings"]["memory_profile_automatic"] == {"image": 1, "video": 4},
       "settings_applied reports the split default afterwards", str(ev[-1]["settings"] if ev else None))
 check(config.set_profile_for_kind("image") == 1 and config.set_profile_for_kind("video") == 4,
       "the next image job runs 1 and the next video job 4")
 changed, ev = send(w, memory_profile=0)
-check(changed == {} and w._pipeline_cache.released == 2 and len(ev) == 1,
-      "clearing when nothing is set changes nothing, releases nothing and still confirms", str(changed))
+check(changed == {} and len(ev) == 1,
+      "clearing when nothing is set changes nothing and still confirms", str(changed))
 # D. the figure the last job ran under is not the user's choice
 config.set_profile_for_kind("video")                 # the last job ran under 4
 changed, ev = send(w, memory_profile=4)

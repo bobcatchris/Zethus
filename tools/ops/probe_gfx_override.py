@@ -19,8 +19,8 @@ override left out takes 8.8 s on the card (encoder load 5.0 s, encode 2.4 s).
   G  mutants: a probe that cannot fail proves nothing; each wrong implementation below must be caught by at least one check above.
   H  ``rocm_flash_supported``: the from-scratch WMMA flash kernel (``hip_flash.py``) is gfx11 code; gfx11 names yes (RDNA3, RDNA3.5, with or
      without the ``:sramecc:xnack`` suffix), gfx12, gfx10, gfx9 and an unreadable name no.
-  I  ``_dense_attention_mode`` on stand-in torch builds: a gfx11 ROCm card starts from "flash", a gfx12 one and a ROCm card that cannot be read
-     from "sdpa" (the engine used to say "flash" on any ROCm card), and no torch keeps the old answer.
+  I  RECORDED, unqualified: the Python engine's dense attention start mode (``_dense_attention_mode``) is deleted with the engine
+     (handoff 2026-12-20). The core picks its own kernels per card; the worker sets no start mode.
   J  ``describe_gpu`` (what the page offers) asks the same rule.
   The environment part of C: a host that does not qualify also gets ``WGP_HIP_FLASH=0``, so the legacy route never asks a gfx12 card for the kernel.
 
@@ -33,7 +33,6 @@ import os
 import shutil
 import subprocess
 import sys
-import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -81,36 +80,6 @@ def props(target: int, name: str = "gpu") -> str:
     return f"cpu_cores_count {0 if target else 8}\nsimd_count {0 if not target else 128}\nname {name}\ngfx_target_version {target}\nvendor_id {4098 if target else 0}\n"
 
 
-def fake_torch(hip: str, arch: str | None = None, raises: bool = False):
-    """A stand-in for ``torch`` that answers what ``_dense_attention_mode`` reads: ``version.hip`` and the device's ``gcnArchName``."""
-    module = types.ModuleType("torch")
-    module.version = types.SimpleNamespace(hip=hip, cuda=None)
-
-    def device_properties(index):
-        if raises:
-            raise RuntimeError("no HIP device")
-        return types.SimpleNamespace(gcnArchName=arch)
-
-    module.cuda = types.SimpleNamespace(get_device_properties=device_properties)
-    return module
-
-
-def mode_with(module) -> str:
-    """``eb._dense_attention_mode()`` with ``module`` standing in for torch (None: torch cannot be imported); sys.modules is put back."""
-    missing = object()
-    saved = sys.modules.get("torch", missing)
-    sys.modules["torch"] = module
-    try:
-        return eb._dense_attention_mode()
-    except Exception as err:
-        return f"raised {type(err).__name__}"
-    finally:
-        if saved is missing:
-            sys.modules.pop("torch", None)
-        else:
-            sys.modules["torch"] = saved
-
-
 def run_checks(prefix: str = "") -> None:
     """Checks A to C and H to J against whatever ``eb`` currently holds (the mutants replace parts of it)."""
     p = (lambda text: prefix + text)
@@ -153,13 +122,8 @@ def run_checks(prefix: str = "") -> None:
         check(eb.rocm_flash_supported(arch) is want, p(f"H: {arch or 'an unreadable name'}: the WMMA flash kernel is {'supported' if want else 'not supported'}"),
               str(eb.rocm_flash_supported(arch)))
 
-    modes = [("a gfx1100 ROCm card", fake_torch("7.2.4", "gfx1100:sramecc-:xnack-"), "flash"), ("a gfx1151 ROCm card", fake_torch("7.2.4", "gfx1151"), "flash"),
-             ("a gfx1201 ROCm card (RX 9070 XT)", fake_torch("7.2.4", "gfx1201:sramecc+:xnack-"), "sdpa"),
-             ("a gfx1030 ROCm card", fake_torch("6.3.3", "gfx1030"), "sdpa"), ("a ROCm card that cannot be read", fake_torch("7.2.4", raises=True), "sdpa"),
-             ("no torch at all", None, "flash")]
-    for label, module, want in modes:
-        got = mode_with(module)
-        check(got == want, p(f"I: {label}: the engine's attention starts from {want!r}"), str(got))
+    check(not hasattr(eb, "_dense_attention_mode"),
+          p("I: no Python attention start mode is left to set (the engine that read it is deleted; the core picks its own kernels)"))
     worker_source = (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
     check("engine_bridge.rocm_flash_supported(" in worker_source and '"gfx11" in str(' not in worker_source,
           p("J: describe_gpu asks the same rule (one source for the page and the engine)"))
@@ -222,10 +186,8 @@ try:
     check("torch" not in sys.modules, "F: the gateway side stays torch-free")
 
     # -- G: mutants -----------------------------------------------------------------------------------------------
-    real = {name: getattr(eb, name) for name in ("gfx_override_applies", "amd_gpu_targets", "rocm_flash_supported", "_dense_attention_mode",
-                                                 "rocm_environment_defaults")}
-    real_applies, real_targets, real_flash, real_mode, real_defaults = (real[k] for k in (
-        "gfx_override_applies", "amd_gpu_targets", "rocm_flash_supported", "_dense_attention_mode", "rocm_environment_defaults"))
+    real = {name: getattr(eb, name) for name in ("gfx_override_applies", "amd_gpu_targets", "rocm_flash_supported", "rocm_environment_defaults")}
+    real_applies, real_targets, real_defaults = (real[k] for k in ("gfx_override_applies", "amd_gpu_targets", "rocm_environment_defaults"))
 
     def targets_with_cpu(nodes=None):
         found = []
@@ -244,19 +206,6 @@ try:
                     found.append(int(value))
                     break
         return found
-
-    def mode_flash_on_any_rocm():
-        import torch
-        return "flash" if getattr(torch.version, "hip", None) else real_mode()
-
-    def mode_unreadable_flash():
-        import torch
-        if getattr(torch.version, "hip", None):
-            try:
-                return "flash" if real_flash(str(torch.cuda.get_device_properties(0).gcnArchName)) else "sdpa"
-            except Exception:
-                return "flash"
-        return real_mode()
 
     def defaults_override_only(targets=None):
         defaults = dict(eb._ROCM_ENV_DEFAULTS)
@@ -279,8 +228,6 @@ try:
         "the WMMA flash kernel is supported on no card": {"rocm_flash_supported": lambda arch: False},
         "the WMMA flash kernel is judged by any gfx1x prefix": {"rocm_flash_supported": lambda arch: str(arch).lower().startswith("gfx1")},
         "the WMMA flash kernel is judged by the name sorting after gfx11": {"rocm_flash_supported": lambda arch: bool(arch) and str(arch).lower() >= "gfx11"},
-        "the engine starts from flash on any ROCm card (the old rule)": {"_dense_attention_mode": mode_flash_on_any_rocm},
-        "a ROCm card that cannot be read starts from flash": {"_dense_attention_mode": mode_unreadable_flash},
         "the host test drops the override but leaves the WMMA kernel on": {"rocm_environment_defaults": defaults_override_only},
     }
     for name, replacements in mutants.items():

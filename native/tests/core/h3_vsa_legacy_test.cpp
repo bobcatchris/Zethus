@@ -1,6 +1,6 @@
 // FastH3's VSA attention (Z-148) held to the engine's own, on the inputs the engine ran it with.
 //
-// native/tools/h3_legacy_probe.py runs the legacy pipeline's first model call on the baseline job (832 x 480, 175 frames, 30 text tokens: 20,904
+// The Python engine's probe (native/tools/h3_legacy_probe.py, retired with that engine on 2026-12-20) ran the legacy pipeline's first model call on the baseline job (832 x 480, 175 frames, 30 text tokens: 20,904
 // packed rows, 214 tiles of 128, 21 kept per video query tile) and records, for layers 0 and 24, what the engine's VSA policy was handed (the
 // query, key, value and gate, [tokens, 56, 128] bfloat16, after the norms and the rotation) and what it returned, and, for more layers, the tile
 // ids its top-k chose. This test reads that file (Temp/golden/h3_fasth3_step0_legacy.safetensors) and asks three things of it:
@@ -103,7 +103,7 @@ const Fixture& fixture() {
     Fixture f;
     const fs::path path = golden_file();
     if (!fs::is_regular_file(path)) {
-      ZT_SKIP("the legacy probe's tensors " + path.string() + " are absent (run native/tools/gateway_session/h3_probe.ps1 under a GPU lease)");
+      ZT_SKIP("the legacy probe's tensors " + path.string() + " are absent (the Python engine that wrote them is deleted; an existing dump is the only source)");
     }
     zethus::Result<zethus::SafetensorsFile> opened = zethus::SafetensorsFile::open(path);
     ZT_REQUIRE_OK(opened);
@@ -140,7 +140,7 @@ const Fixture& fixture() {
 
 const zethus::TensorInfo& tensor_info(const Fixture& f, const std::string& name) {
   const zethus::TensorInfo* info = f.file->index().find(name);
-  if (info == nullptr) ZT_SKIP("the legacy file has no '" + name + "' (re-run native/tools/gateway_session/h3_probe.ps1 with the layer in -VsaIo / -Selection)");
+  if (info == nullptr) ZT_SKIP("the legacy file has no '" + name + "' (it holds only the layers the Python engine's probe recorded, and that probe is retired)");
   return *info;
 }
 

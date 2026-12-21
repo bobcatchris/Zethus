@@ -3,21 +3,19 @@
 Before: ``engine_bridge`` set ``result["attention_resolved"]`` to the core's report, else the pre-stage's wire mode, else
 ``config.attention_for(family)``, which is the Studio's explicit choice for every family. On the hybrid ``ltx25_distilled`` route the core reports none
 and its manifest declares ``sdpa`` only, so a receipt after a Veda pick said ``veda`` (W4: 20261103-085841_w4_g9_attention_veda_ltx_pass.json) and
-the legacy engine's jobs carried no attention at all (Z-426). Now ``attention_that_ran`` takes, in order, the core's report, the wire mode, (a
-legacy job) the engine's own state ``offload.shared_state["_attention"]``, the family manifest's declared modes, and only then the Studio's resolution,
-and every result also names its ``attention_source``.
+the legacy engine's jobs carried no attention at all (Z-426). Now ``attention_that_ran`` takes, in order, the core's report, the wire mode,
+the family manifest's declared modes, and only then the Studio's resolution, and every result also names its ``attention_source``.
+(The Python engine and its own state word are deleted, handoff 2026-12-20: there is no engine source and no legacy job.)
 
-What this proves (CPU, no card, nothing started; the engine module the worker prepares is replaced by a stand-in with a ``shared_state``):
+What this proves (CPU, no card, nothing started):
   A  hybrid LTX (manifest declares sdpa only), the core reporting none: the receipt says sdpa under auto, under a flash pick and under a Veda pick,
      source manifest; a family that declares the pick keeps it (h3_fl2va with flash)
   B  the core's own report wins over everything (a Veda pick, the core says flash: flash, source core); the wire mode wins over the manifest
-  C  a legacy job carries the engine's state on its result: flash while the Studio picked sdpa (the pick did not reach the legacy engine), veda when
-     the loader set veda; with no engine state and no manifest list the Studio's resolution is named as such (source studio)
+  C  a family with no report and no manifest list: the Studio's resolution is named as such (source studio)
   D  the G9 judge (tools/ops/proof_gates/g09_settings_labels.py, run on real fixtures) reads GREEN on the Studio's sdpa pick with a receipt that says
      sdpa, GREEN on auto resolving to sdpa, and RED on a Veda pick whose receipt says sdpa (what was set is not what ran: the honest reading)
   E  stamp_attention_record leaves a result that already carries attention_resolved alone, and the gateway stays torch-free
-  F  mutants turn it red: the old fallback restored (A, D), the core's report ignored (B), the engine state ignored on a legacy job (C), the source
-     not named (A)
+  F  mutants turn it red: the old fallback restored (A, D), the core's report ignored (B), the source not named (A, G)
 
 Run with backend/.venv/Scripts/python.exe.
 """
@@ -55,20 +53,11 @@ def pick(mode: str) -> None:
     config.set_attention_mode(mode)
 
 
-class _Offload:
-    def __init__(self, value):
-        self.shared_state = {"_attention": value} if value is not None else {}
+def ran(family, result=None, staged=None):
+    return eb.attention_that_ran(family, result if result is not None else {}, staged)
 
 
-def with_engine(value):
-    eb._modules["offload"] = _Offload(value)
-
-
-def ran(family, result=None, staged=None, legacy=False):
-    return eb.attention_that_ran(family, result if result is not None else {}, staged, legacy=legacy)
-
-
-def old_fallback(family, result=None, staged=None, *, legacy=False):
+def old_fallback(family, result=None, staged=None):
     """The behaviour before Z-426: the core's report, else the wire mode, else the Studio's resolution."""
     core = (result or {}).get("attention") or {}
     value = (core.get("ran") if isinstance(core, dict) else None) or (staged or {}).get("attention_mode") or config.attention_for(family)
@@ -99,17 +88,9 @@ def section_b(fn, quiet=False) -> bool:
 
 def section_c(fn, quiet=False) -> bool:
     pick("sdpa")
-    with_engine("flash")
-    value, source = fn(LEGACY, {}, None, legacy=True)
-    ok = check(value == "flash" and source == "engine", "C. a legacy job reports the engine's state (flash) though the Studio picked sdpa",
+    value, source = fn(LEGACY, {}, None)
+    ok = check(value == "sdpa" and source == "studio", "C. no report and no manifest list: the Studio's resolution, named as such",
                f"{value} / {source}", quiet)
-    with_engine("veda")
-    value, source = fn(LEGACY, {}, None, legacy=True)
-    ok &= check(value == "veda" and source == "engine", "C. ...and veda when the loader set veda", f"{value} / {source}", quiet)
-    eb._modules.pop("offload", None)
-    value, source = fn(LEGACY, {}, None, legacy=True)
-    ok &= check(value == "sdpa" and source == "studio", "C. no engine state and no manifest list: the Studio's resolution, named as such",
-                f"{value} / {source}", quiet)
     return bool(ok)
 
 
@@ -161,15 +142,11 @@ section_g(eb.job_started_attention)
 
 # -- E ----------------------------------------------------------------------------------------------------
 pick("veda")
-with_engine("flash")
 already = {"attention_resolved": "flash", "attention_source": "core"}
 eb.stamp_attention_record(already, LTX)
 check(already == {"attention_resolved": "flash", "attention_source": "core"}, "E. a result that already carries attention_resolved is left alone", str(already))
 fresh = eb.stamp_attention_record({}, LTX)
 check(fresh == {"attention_resolved": "sdpa", "attention_source": "manifest"}, "E. stamp_attention_record writes the value and its source", str(fresh))
-legacy_result = eb.stamp_attention_record({}, LEGACY, legacy=True)
-check(legacy_result.get("attention_resolved") == "flash" and legacy_result.get("attention_source") == "engine",
-      "E. the seam the worker calls (legacy=True) stamps the engine's state", str(legacy_result))
 check("torch" not in sys.modules, "E. the gateway side stays torch-free")
 
 # -- F ----------------------------------------------------------------------------------------------------
@@ -178,22 +155,15 @@ check(not section_a(old_fallback, quiet=True), "F. MUTANT [the old fallback rest
 check(not section_d(old_fallback, quiet=True), "F. MUTANT [the old fallback restored] turns D red too (the judge reads the false veda as GREEN)")
 
 
-def ignores_core(family, result=None, staged=None, *, legacy=False):
-    return eb.attention_that_ran(family, {}, None, legacy=legacy)
+def ignores_core(family, result=None, staged=None):
+    return eb.attention_that_ran(family, {}, None)
 
 
 check(not section_b(ignores_core, quiet=True), "F. MUTANT [the core's report and the wire mode ignored] turns B red")
 
 
-def ignores_engine(family, result=None, staged=None, *, legacy=False):
-    return eb.attention_that_ran(family, result, staged, legacy=False)
-
-
-check(not section_c(ignores_engine, quiet=True), "F. MUTANT [the engine's state ignored on a legacy job] turns C red")
-
-
-def no_source(family, result=None, staged=None, *, legacy=False):
-    return eb.attention_that_ran(family, result, staged, legacy=legacy)[0], None
+def no_source(family, result=None, staged=None):
+    return eb.attention_that_ran(family, result, staged)[0], None
 
 
 check(not section_a(no_source, quiet=True), "F. MUTANT [the source not named] turns A red")

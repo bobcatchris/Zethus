@@ -7,14 +7,15 @@ ZCode-1's implementation lands:
      the last 80% of the remaining raw deltas, None when nothing remains
   B. no memory-manager stamp: nothing Python loads a model (handoff 2026-12-20), so ``engine_bridge``
      has no ``memory_manager_stamp`` and no worker event carries a ``memory_manager`` block
-  C. the progress event carries the raw delta beside the smoothed mean (``step_time_raw_s`` next to
-     ``step_time_s``), and the generate result carries the per-phase raw series (``raw_step_times_s``)
+  C. per-step timing on the wire is the core's own ``step_time_s`` (a per-step delta in its denoise loops, handed on by the
+     relay); the Python stepper that added a raw delta beside a smoothed mean is deleted (handoff 2026-12-20), so nothing
+     emits ``step_time_raw_s`` any more
   D. the worker resets the runtime device peaks at job start, carries
      ``vram_device_allocated_mb`` / ``vram_device_reserved_mb`` on the terminal event, and stamps no
      memory manager anywhere
   E. the receipt builder derives ``raw_step_times_ms`` / ``steady_step_ms`` / ``first_step_ms`` from the
-     raw events (a smoothed-only event stream still builds: raw fields degrade, never crash), and
-     records no memory-manager block
+     ``step_time_raw_s`` events only (a stream without them still builds: raw fields degrade, never crash), and
+     records no memory-manager block. RECORDED, unqualified: a native run's raw series is therefore empty
 
 Run:  python tools/ops/probe_step_timing.py
 Exit: 0 every check passed; 1 a check failed. Receipt: outputs/receipts/<stamp>_step_timing.json.
@@ -86,19 +87,24 @@ def main() -> int:
           "memory_manager_stamp" not in read(BACKEND / "app" / "engine" / "engine_bridge.py")
           and "memory_manager_stamp" not in read(BACKEND / "app" / "engine" / "worker.py"))
 
-    print("-- C. raw per-step timing on the wire (source pins, engine_bridge)")
+    print("-- C. per-step timing on the wire (the core's own figure; the Python stepper that smoothed it is deleted)")
+    # Z-183's raw delta (``step_time_raw_s``) rode beside the smoothed ``step_time_s`` of the Python stepper, which is deleted
+    # (handoff 2026-12-20). The core reports one figure per step, ``step_time_s``, and in its denoise loops it is that step's own
+    # seconds; the relay hands it on unchanged and nothing smooths it.
     bridge = read(BACKEND / "app" / "engine" / "engine_bridge.py")
-    check("step_progress carries the raw delta beside the smoothed mean",
-          '"step_time_s": round(mean_dt, 4)' in bridge and '"step_time_raw_s": round(state["times"][-1], 4)' in bridge)
-    check("the generate result carries the per-phase raw series, rounded to 4 dp",
-          '"raw_step_times_s"' in bridge and "round(v, 4) for v in times" in bridge)
-    check("finished phases flush into the accumulator before the next phase restarts the counters",
-          bridge.count("_flush_raw_phase()") >= 2 and "raw_step_times.setdefault" in bridge)
-    wired = bridge.count("return _with_raw_steps(")
-    check("the family return paths hand the result through the raw-steps wrapper", wired >= 2, f"{wired} wrapped returns")
-
+    core = read(ROOT / "native" / "core" / "src" / "ipc_engine.cpp")
+    sites = [line.strip() for line in core.splitlines() if "step_time_s = " in line]
+    per_step = [line for line in sites if line.startswith("progress.step_time_s = ") and "step_s" in line]
+    means = [line for line in sites if "per_step" in line]
+    check("every denoise loop reports the step's own seconds (step_time_s takes step_s); the one running mean is the upscale path",
+          len(per_step) >= 4 and means == ["sp.step_time_s = rounded(per_step, 1000.0);"],
+          f"{len(per_step)} per-step sites, {len(means)} running mean: {means}")
+    messages = read(BACKEND / "app" / "engine" / "ipc" / "messages.py")
+    check("the relay hands the core's step_time_s to every client", '("step_time_s", "step_time_s")' in messages)
     print("-- D. worker telemetry (source pins, worker.py)")
     worker = read(BACKEND / "app" / "engine" / "worker.py")
+    check("no Python stepper is left to add a smoothed mean or a raw delta of its own",
+          "step_time_raw_s" not in bridge and "_with_raw_steps" not in bridge and "step_time_raw_s" not in worker)
     check("no worker event carries a memory-manager stamp (the worker names neither the stamp nor the block)",
           "memory_manager_stamp" not in worker and '"memory_manager"' not in worker)
     check("the runtime device peaks reset at every job start",
@@ -141,6 +147,13 @@ def main() -> int:
           '"steady_step_ms": steady_step_ms(raw_ms)' in rgt_src and '"first_step_ms": raw_ms[0] if raw_ms else None' in rgt_src)
     check("the receipt records no memory-manager block (no event carries one)",
           "mm_events" not in rgt_src and '"memory_manager"' not in rgt_src)
+    # RECORDED, not qualified: the builder reads the deleted stepper's field only, so a native run's raw series is empty and its
+    # steady state None although every step event carries the core's own seconds (the newest receipt with a raw series is from
+    # 2026-11-14, the stepper's era). Whether the builder reads step_time_s for the core's events is a ruling on the receipt
+    # contract (the upscale phase reports a running mean under the same name), so it is reported here, not changed.
+    check("RECORDED, unqualified: a native run's raw series stays empty until the receipt builder reads the core's step_time_s "
+          "(the builder names step_time_raw_s only; turn this into the check that it reads the core's figure when that is ruled)",
+          'raw_ms = [round(e["step_time_raw_s"] * 1000.0, 1) for e in steps' in rgt_src)
     on_disk = sorted(RECEIPTS.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[:40] if RECEIPTS.is_dir() else []
     with_raw = 0
     for path in on_disk:

@@ -48,7 +48,6 @@ PROBES = [
     # --- Cursor's release-cells self-test (6d81fb17, swarm/native-core/gfx1100-w4a8-cell) ---
     ("probe_release_cells.py", "green self-test"),
     # --- Argon 23:45: the four reviewed probes join the sweep (23:21 letter: all SAFE) ---
-    ("probe_residency_lifecycle.py", "green (reviewed: mock handles, the CPU-import class)"),
     ("probe_worktree_rm.py", "green (reviewed: scratch repo, fixture junctions)"),
     ("probe_land_junctions.py", "green (reviewed: scratch discipline)"),
     # --- Argon 00:27 item 2: ZCode-1's three join the G3 sweep (ruling 68: stage 16 keeps its five) ---

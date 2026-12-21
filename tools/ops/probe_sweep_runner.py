@@ -78,7 +78,7 @@ def sweep(argv: list[str]) -> tuple[int, str, dict | None]:
 
 # -- A. the tree as it is -------------------------------------------------------------------------------------------
 print("[A] the real tools/ops tree")
-for name in ("probe_manual_unload.py", "probe_prompt_plus_coldstart.py", "probe_int8_kernels.py", "probe_core_live.py"):
+for name in ("probe_manual_unload.py", "probe_prompt_plus_coldstart.py", "probe_core_live.py"):
     check((OPS / name).is_file() and rp.classify(OPS / name) == "gpu", f"{name} is classed gpu, so the sweep skips it")
 
 listed = sorted(rp.ALWAYS_SKIP | rp.HELPERS)

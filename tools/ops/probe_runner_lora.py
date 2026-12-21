@@ -317,7 +317,8 @@ def make_png(path: Path) -> Path:
 def drive(extra_args: list[str], make_result=None, post=(200, b""), model="fake-lora", baseline=0.0, burner=False) -> dict:
     SCRATCH.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="lora_probe_", dir=str(SCRATCH)))
-    png = make_png(work / "outputs" / "videos" / "lora_probe.png")
+    # a still belongs under outputs/images: the runner holds it there (Z-845), so the fixture follows
+    png = make_png(work / "outputs" / "images" / "lora_probe.png")
     job_id = "job-lora-probe-1"
     result = make_result(png) if make_result else {}
     state = {"events": None, "payload": None}
@@ -346,7 +347,7 @@ def drive(extra_args: list[str], make_result=None, post=(200, b""), model="fake-
                 timer.start()
                 timers.append(timer)
             return 200, {}, json.dumps({"job_id": job_id}).encode()
-        if method == "GET" and url.endswith("/outputs/videos/" + png.name):
+        if method == "GET" and url.endswith("/outputs/images/" + png.name):
             data = png.read_bytes()
             if (headers or {}).get("Range"):
                 n = min(1024, len(data))
@@ -413,7 +414,7 @@ def group_e(opts) -> dict:
     def native_result(png, entries=None, applied=None, notes=None):
         entries = entries if entries is not None else [entry("style.safetensors", 0.8), entry("detail.safetensors", -0.5)]
         base = {"family": "ltx25_distilled", "seed": 1, "steps": 2, "frames": 1, "width": 64, "height": 48, "codec": "png", "duration_s": 0.0,
-                "load_s": 0.1, "output_file": str(png), "video_url": f"/outputs/videos/{png.name}", "image_url": f"/outputs/videos/{png.name}",
+                "load_s": 0.1, "output_file": str(png), "video_url": f"/outputs/images/{png.name}", "image_url": f"/outputs/images/{png.name}",
                 "file_size_bytes": png.stat().st_size, "kernels": {}}
         return {**base, **native(entries, applied, notes)}
 

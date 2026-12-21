@@ -133,8 +133,8 @@ def main() -> int:
         it = worker_mod.EngineWorker(_queue.Queue(), _queue.Queue())
         it.describe_gpu = lambda: {"gpu": "probe", "settings": {"memory_profile": 4, "attention": "auto"}}
         it._vram_sample = lambda with_shared=False: (0.0, 0.0)
-        it._pipeline_cache.ensure = lambda *a, **k: (_ for _ in ()).throw(
-            AssertionError("the Python generator must not load a model when a native route failed"))
+        # the Python generator and its loaders are deleted (handoff 2026-12-20): no model load is left to trip, so the
+        # event check below ("never falls back to a Python model load") is the whole of the no-fallback rule
         saved_dispatch = engine_bridge.dispatch_generate
 
         def boom(*_a, **_k):

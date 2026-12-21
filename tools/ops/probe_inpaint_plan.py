@@ -322,24 +322,25 @@ check(eb.FAMILY_SPECS["krea_noct"]["features"]["inpaint"] == "pending" and eb.fa
 check(all("inpaint" in eb.describe_model(name, folder)["features"] for name, folder in
           (("qwen-image-2.1-turbo-int8-convrot", "qwen_2_1"), ("something_new", "qwen_2_1"), ("something_new", "general"))),
       "every shape describe_model returns carries the inpaint feature")
-if "torch" not in sys.modules:
-    sys.modules["torch"] = types.ModuleType("torch")                  # generate() imports it; the refusal comes before it is used
-    stubbed = True
-else:
-    stubbed = False
+# The generator's own refusal (generate() raised "cannot inpaint" for a family without a masked call) went with the generator
+# (handoff 2026-12-20). The route is the door now: a mask on a family whose core route does not define it is a decision the
+# dispatch ends by name, and nothing is staged.
+from app.engine.ipc import routing                              # noqa: E402
+
+_nvidia = {"backend": "cuda", "device": "NVIDIA GeForce RTX 5070 Ti", "gpu": "NVIDIA GeForce RTX 5070 Ti", "arch": "sm_120", "total_vram_mb": 16303}
+_cell = routing.capability_cell
+routing.capability_cell = lambda hardware: _cell(hardware).replace("windows+", "linux+", 1)      # the manifest's rows are the Linux cells'
 try:
-    handle = {"family": "wan22", "pipeline": types.SimpleNamespace(), "offloadobj": None, "interrupt": None}
-    job = {"job_id": "probe", "prompt": "x", "mask_png": good_mask, "base_image_url": good_base, "resolution": "832x480"}
-    try:
-        eb.generate(handle, job, None, lambda event: None, lambda: (0.0, 0.0))
-        check(False, "the engine refuses a mask for a family that cannot repaint")
-    except ValueError as exc:
-        check("cannot inpaint" in str(exc), "the engine refuses a mask for a family that cannot repaint, even past the gateway", str(exc))
-    except Exception as exc:                                  # it got past the refusal and failed further in
-        check(False, "the engine refuses a mask for a family that cannot repaint, even past the gateway", f"{type(exc).__name__}: {exc}")
+    ended = []
+    for family, caps in (("wan22", {"model.wan22": "e2e_verified"}), ("ltx25_distilled", {"model.ltx25_distilled": "e2e_verified"})):
+        decision = routing.route_for(family, family, hardware=_nvidia, core_capabilities=caps,
+                                     inputs=routing.job_inputs({"model_id": family, "mask_png": good_mask, "base_image_url": good_base}))
+        ended.append((family, decision.mode, "mask" in decision.reason))
+    check(all(mode == "legacy" for _family, mode, _named in ended) and all(named for _f, _m, named in ended[1:]),
+          "the native route refuses a mask for a family that cannot repaint, even past the gateway (wan22 has no core route at all; the LTX route names the mask)",
+          str(ended)[:200])
 finally:
-    if stubbed:
-        del sys.modules["torch"]
+    routing.capability_cell = _cell
 
 # -- G. a large picture ---------------------------------------------------------------------------------
 large = [p for p in (config.OUTPUTS_ROOT / "videos").glob("*_up_*.png") if Image.open(p).size == (7680, 5120)]

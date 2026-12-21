@@ -1,17 +1,18 @@
 """Z-673: the uncensored LTX pair (ltx25_uncensored, ltx23_uncensored) takes a last frame.
 
-The trace (msg-529) found that the worker's LTX path takes an end frame for the pair and the bridge already sends it
-(engine_bridge.py L2301, image_end=end). Only two lists kept the last-frame slot shut: the gateway's
+The trace (msg-529) found that the LTX path takes an end frame for the pair and the gateway already sends it. Only two
+lists kept the last-frame slot shut: the gateway's
 CONDITIONING_IMAGE_END (main.py) and the rack's END_FAMILIES (ConditioningRack.tsx). This probe pins that the three
 move together: the pair joins both lists, the rack's START_ONLY_FAMILIES and the Z-667 'not wired' title are gone, and
 the gateway list and the rack mirror are the same set.
 
-It also names the one case the trace flagged: with control-video audio (audio letter "2", ltx2.py L1482) the pipeline
-takes a frozen control video and skips the guiding images, so the end frame is not used. The Studio cannot reach that
-case for the pair today, because the bridge never sends an audio letter; the probe pins that, so a change that starts
-sending it goes red here instead of on the card.
+Section E names what carries the end frame: the core's request spec (native_client._generate_spec, image_end). Until
+2026-12-20 that was the Python LTX pipeline's generate call (engine_bridge, image_end=end), which also owned the one case
+the trace flagged: with control-video audio (audio letter "2") it took a frozen control video and skipped the guiding
+images, so the end frame was not used. The pipeline is deleted; what stays pinned is that neither the gateway nor the
+core's spec builder names an audio letter, so the Studio still cannot reach such a case.
 
-Run: backend\\.venv\\Scripts\\python.exe tools\\ops\\probe_ltx_pair_end_frame.py   (exit 0 = ALL PASS)
+Run:  python tools/ops/probe_ltx_pair_end_frame.py   (exit 0 = ALL PASS)
 """
 from __future__ import annotations
 
@@ -47,8 +48,6 @@ def main() -> int:
     main_py = read("backend/app/main.py")
     rack = read("frontend/src/components/inspector/ConditioningRack.tsx")
     bridge = read("backend/app/engine/engine_bridge.py")
-    ltx2 = read("backend/engine/models/ltx2/ltx2.py")
-    distilled = read("backend/engine/models/ltx2/ltx_pipelines/distilled.py")
 
     print("section A: the gateway list (main.py CONDITIONING_IMAGE_END)")
     gate = quoted_set(main_py, "CONDITIONING_IMAGE_END = {")
@@ -70,18 +69,15 @@ def main() -> int:
           "C CONDITIONING_IMAGE_END == END_FAMILIES", f"gateway-only={sorted((gate or set()) - (ends or set()))} "
           f"rack-only={sorted((ends or set()) - (gate or set()))}")
 
-    print("section D: the control-audio case, named (msg-529 caution)")
-    check('audio_from_control_video = "2" in audio_prompt_type' in ltx2,
-          "D the control-audio switch is the letter '2' (ltx2.py)")
-    check("frozen_video_conditioning is None and guiding_images" in distilled,
-          "D with a frozen control video the guiding images (the end frame) are skipped (distilled.py)")
-    check("audio_prompt_type" not in bridge,
-          "D the bridge never sends an audio letter, so the Studio cannot reach the frozen case for the pair")
+    print("section D: no audio letter leaves the gateway (msg-529 caution)")
+    spec_builder = read("backend/app/engine/ipc/native_client.py")
+    check("audio_prompt_type" not in bridge and "audio_prompt_type" not in spec_builder,
+          "D neither the bridge nor the core's spec builder names an audio letter")
 
-    print("section E: the bridge already sends the end frame on the LTX path")
-    check("end, control = _conditioning_tensors(end_image, guide_frames, width, height, guide_stride=_guide_clip.LTX_STRIDE)"
-          in bridge and "input_prompt=prompt, n_prompt=negative, image_start=start, image_end=end," in bridge,
-          "E the LTX generate call carries image_end=end")
+    print("section E: the core's request spec carries the end frame")
+    check('spec["image_end"] = {"inline_bytes": _b64_to_bytes(job["image_end_b64"])}' in spec_builder
+          and 'spec["image_end"] = {"path": job["image_end_path"]}' in spec_builder,
+          "E _generate_spec puts the job's last picture on the spec as image_end (bytes or path)")
 
     print()
     if FAILS:

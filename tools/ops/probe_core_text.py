@@ -159,13 +159,14 @@ def section_who() -> None:
         check("the default is for the uncensored LTX family too", bridge.core_text_wanted("ltx25_uncensored", text_only, claimed))
         check("a family that is not LTX never gets ids by default", not bridge.core_text_wanted("h3_fl2va", text_only, claimed) and not bridge.core_text_wanted("h3_fasth3_omni", text_only, claimed))
         check("a core that did not advertise the stage is sent the staged states by default", not bridge.core_text_wanted("ltx25_distilled", text_only, {"model.ltx25_distilled": "e2e_verified"}))
-        check("core_text_requested is the word 'on' and nothing else", not bridge.core_text_requested() and bridge.core_text_setting() is None)
+        check("no word: the setting says nothing and the default decides (the word 'on' is core_text_setting's to read)",
+              bridge.core_text_setting() is None)
     for word in ("0", "false", "no", "OFF", " off "):
         with _Env(word):
             check(f"ZETHUS_GEMMA_CORE={word!r} is off, even for a core that claims the stage", not bridge.core_text_wanted("ltx25_distilled", text_only, claimed) and bridge.core_text_setting() == "off")
     for word in ("1", "true", "Yes", "ON"):
         with _Env(word):
-            check(f"ZETHUS_GEMMA_CORE={word!r} is on", bridge.core_text_wanted("ltx25_distilled", text_only, caps) and bridge.core_text_requested() and bridge.core_text_setting() == "on")
+            check(f"ZETHUS_GEMMA_CORE={word!r} is on", bridge.core_text_wanted("ltx25_distilled", text_only, caps) and bridge.core_text_setting() == "on")
     with _Env("maybe"):
         check("a word that is neither says nothing: the default decides", bridge.core_text_setting() is None and not bridge.core_text_wanted("ltx25_distilled", text_only, caps)
               and bridge.core_text_wanted("ltx25_distilled", text_only, claimed))

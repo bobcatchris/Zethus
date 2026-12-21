@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The tiles the native VSA kept at step 0, set beside the engine's own (Z-148).
 
-The engine's step-0 probe (native/tools/h3_legacy_probe.py, run by h3_probe.ps1) records, for some blocks, the key tiles each video query tile
+The Python engine's step-0 probe (native/tools/h3_legacy_probe.py, retired with that engine on 2026-12-20) recorded, for some blocks, the key tiles each video query tile
 attends: `vsa_top.<block>.<first head>`, int16 [heads, video tiles, kept], absolute tile ids (the prefix tiles come first), in score order. The
 native core writes its own at step 0 when ZETHUS_VSA_TAP_DIR (and ZETHUS_VSA_TAP_LAYERS) are set (native/core/src/h3_vsa.cpp, the selection tap):
 `vsa.<layer>.<first head>.{scores.f32,index.i32,count.i32,json}`. This tool compares the two as sets, row by row, for every layer both have.

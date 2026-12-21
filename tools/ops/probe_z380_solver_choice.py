@@ -1,20 +1,21 @@
-"""Z-380, the gateway half: the sampler is choosable on the legacy route, and a name the family does not list is a 422.
+"""Z-380, the sampler-choice door on a build whose only executor is the core (CPU-only, no torch).
 
-The contract is the Studio half's (its plan, section 2): a family row of GET /api/v1/families publishes defaults.solvers, a list of
-{value, label}, beside the family's own defaults.solver; POST /api/v1/generate takes the key solver (absent = the family's own); the legacy
-pipelines receive the word as sample_solver. A native or hybrid route runs the family's own sampler, so a job that names one there is refused.
+Z-380 made the sampler choosable on the legacy Python route. That route is deleted (handoff 2026-12-20): every job now runs on the
+core with its family's own sampler, the Studio offers the control on a legacy route only (samplingChoice.ts gives a core route an
+empty list), and a job that names a sampler is refused at the dispatch, before anything is staged. What stays here is the door, the
+refusal and the record. The legacy halves of this probe are deleted with the route: the handlers' rows the lists were read against,
+the four pipeline calls that took the sampler, the ``_solver_for`` helper, and the legacy route letting the choice through.
 
-  A  the table: the families that can run two or more names publish a list, exactly those; the family's own sampler leads it; every
-     (value, label) pair is a row the engine's own handler lists (read with ast, no torch); the row carries {value, label} and the
-     catalogue still carries defaults.solver
+  A  the catalogue still publishes defaults.solvers: exactly these families; the family's own sampler leads each list; every row is
+     {value, label} and the catalogue still carries defaults.solver. RECORDED, unqualified: no route honours a choice
   B  the gate (torch-free import): an absent solver is accepted for every family; every listed name is accepted for its family; an unlisted
      name, another letter case, an empty word and any name for a family with no list are a 422 that names the list; the type bounds the length
   C  the job: a request without the key makes the job dict it always made; one with the key adds only solver; the gate runs before the worker
-  D  the worker: the four legacy pipeline calls take the job's sampler; the helper prefers the job and falls back to the family's own; a job
-     that names a sampler on a hybrid route is refused before anything is staged, and a legacy route lets it through
-  E  the receipt (ruling 779, Q3): stamp_solver_record puts the sampler the job named on its result as solver (None when it named none, an empty
-     word counting as none), leaves a result that is not a dict as it was and does not raise on a job that is not a dict; the worker calls it once,
-     at the seam both routes pass, between the preset stamp and the attention stamp
+  D  the dispatch: a job that names a sampler on a core route is refused by name (the sampler, the route's mode, "leave solver out") once
+     the route is selected and before anything is staged; a legacy decision ends the job there too, whatever it names
+  E  the receipt (ruling 779, Q3): stamp_solver_record puts the sampler the job named on its result as solver (None when it named none, an
+     empty word counting as none), leaves a result that is not a dict as it was and does not raise on a job that is not a dict; the worker
+     calls it once, at the seam every result passes, between the preset stamp and the attention stamp
   F  mutants of the patched text (nothing is written): each must turn its named check red
 
     python tools/ops/probe_z380_solver_choice.py
@@ -33,19 +34,21 @@ sys.path.insert(0, str(ROOT / "backend"))
 from pydantic import ValidationError                         # noqa: E402
 from app import main as gateway                              # noqa: E402
 from app.engine import engine_bridge                         # noqa: E402
+from app.engine.ipc.protocol import NativeCoreUnavailable    # noqa: E402
 
 assert "torch" not in sys.modules, "the gateway side must stay torch-free"
+
+# the staging entry points the dispatch calls once a job is past its guards; each is replaced by a tripwire in the dispatch check
+STAGING_ENTRY_POINTS = ("_native_wan22_prestage", "native_dit2d_prestage", "core_text_prestage", "hybrid_prestage",
+                        "first_frame_pixels_prestage", "last_frame_pixels_prestage")
 
 MAIN_SRC = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
 BRIDGE_SRC = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
 WORKER_SRC = (ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
-MODELS = ROOT / "backend" / "engine" / "models"
-HANDLERS = {"wan": MODELS / "wan" / "wan_handler.py", "h3": MODELS / "minimax_h3" / "minimax_h3_handler.py",
-            "qwen21": MODELS / "qwen21" / "qwen21_handler.py"}
-# Z-380: the families on this tree that run two or more named samplers on the legacy route, and the engine handler whose
-# own `sample_solvers` rows the names must come from. `h3_fl2va_w4a8` is not a key of `engine_bridge.FAMILY_SPECS` here (the
-# w4a8 checkpoint is served by its own family row only where the tree defines one), so it publishes no list.
-EXPECTED = {"wan22": "wan", "h3_fl2va": "h3", "h3_eros": "h3", "qwen21_base": "qwen21"}
+# Z-380: the families that publish a sampler list (engine_bridge.FAMILY_SOLVERS). `h3_fl2va_w4a8` is not a key of
+# `engine_bridge.FAMILY_SPECS` here (the w4a8 checkpoint is served by its own family row only where the tree defines one), so it
+# publishes no list.
+EXPECTED = ("wan22", "h3_fl2va", "h3_eros", "qwen21_base", "qwen21_noctq")
 FAMILIES = list(engine_bridge.FAMILY_SPECS)
 
 
@@ -53,8 +56,18 @@ class Stop(Exception):
     """Raised by a stand-in the moment a dispatch goes past the line under test."""
 
 
+def tripwire(name: str):
+    """A stand-in for a staging entry point: reached, it stops the dispatch and names itself."""
+    def stop(*args, **kw):
+        raise Stop(f"the dispatch reached the staging entry point {name}")
+    return stop
+
+
+
 class Hybrid:
     mode = "hybrid"
+    reason = "z380 probe"
+    camera_motion = False
 
     def as_dict(self):
         return {"mode": self.mode, "reason": "z380 probe"}
@@ -66,19 +79,12 @@ class Hybrid:
 
 class Legacy:
     mode = "legacy"
+    reason = "z380 probe"
+    camera_motion = False
     hybrid_components = ()
 
     def as_dict(self):
         return {"mode": self.mode, "reason": "z380 probe"}
-
-
-def handler_pairs(path: Path) -> set:
-    """Every (label, value) pair of two string literals in a handler's source: the rows of its sample_solvers lists are among them."""
-    pairs = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Tuple) and len(node.elts) == 2 and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
-            pairs.add((node.elts[0].value, node.elts[1].value))
-    return pairs
 
 
 def top_level(src: str, names: tuple) -> str:
@@ -126,7 +132,7 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
         out[name] = (bool(ok), detail)
 
     bridge = dict(engine_bridge.__dict__)
-    exec(compile(top_level(bridge_src, ("_H3_SOLVERS", "FAMILY_SOLVERS", "solver_choices", "_solver_for", "stamp_solver_record", "family_catalog",
+    exec(compile(top_level(bridge_src, ("_H3_SOLVERS", "FAMILY_SOLVERS", "solver_choices", "stamp_solver_record", "family_catalog",
                                    "_dispatch_generate")),
                  "engine_bridge(z380)", "exec"), bridge)
     gate_ns = dict(gateway.__dict__)
@@ -136,12 +142,11 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
     def catalogue():
         return {row["family"]: row for row in bridge["family_catalog"]()}
 
-    def a_names():
-        pairs = {kind: handler_pairs(path) for kind, path in HANDLERS.items()}
-        bad = [f"{family} {value!r}/{label!r}" for family, kind in EXPECTED.items() for value, label in table.get(family, ())
-               if (label, value) not in pairs[kind]]
-        rows = sum(len(table.get(family, ())) for family in EXPECTED)
-        return rows > 0 and not bad, (f"{rows} rows, each one the handler lists" if not bad else "not in the handler: " + "; ".join(bad))
+    def a_recorded():
+        # RECORDED, unqualified (handoff 2026-12-20): a list names what the legacy Python route could run. No route honours a choice
+        # now (D) and the Studio hides the list on a core route (samplingChoice.ts). Published still; not a feature.
+        listed = sorted(family for family, row in catalogue().items() if row["defaults"].get("solvers"))
+        return True, f"defaults.solvers still published for {listed}; no route runs a sampler choice"
 
     def a_own_first():
         bad = []
@@ -227,25 +232,13 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
         at, worker = text.find("check_solver(req, entry)"), text.find("state.ensure_worker()")
         return at != -1 and worker != -1 and at < worker, f"check_solver at {at}, ensure_worker at {worker} in generate()"
 
-    def d_sites():
-        fn = function_node(bridge_src, "_generate_family")
-        sites = [kw for call in ast.walk(fn) if isinstance(call, ast.Call) for kw in call.keywords if kw.arg == "sample_solver"]
-        good = [kw for kw in sites if isinstance(kw.value, ast.Call) and isinstance(kw.value.func, ast.Name) and kw.value.func.id == "_solver_for"
-                and [getattr(arg, "id", None) for arg in kw.value.args] == ["job", "defaults"]]
-        return len(sites) == 4 and len(good) == 4, f"{len(good)} of {len(sites)} sample_solver arguments read the job's sampler"
-
-    def d_helper():
-        pick = bridge["_solver_for"]
-        cases = [pick({"solver": "a"}, {"solver": "b"}) == "a", pick({}, {"solver": "b"}) == "b",
-                 pick({"solver": None}, {"solver": "b"}) == "b", pick({"solver": ""}, {"solver": "b"}) == "b"]
-        return all(cases), f"job first, then the family's own: {cases}"
-
     def dispatch(decision, **job_kw):
         events = []
         bridge["route_for"] = lambda *args, **kw: decision
         bridge["_job_shape"] = lambda job, family: {}
         bridge["_job_inputs"] = lambda job: {}
-        bridge["_ltx_outpaint_adapter"] = lambda job, family: []
+        for name in STAGING_ENTRY_POINTS:
+            bridge[name] = tripwire(name)
         job = {"job_id": "j380", "model_id": "10eros_max_h3_fl2va-nvfp4-hq", "resolution": "640x384", **job_kw}
         try:
             return "returned", bridge["_dispatch_generate"](job, emit=events.append, core_capabilities={}), events
@@ -253,14 +246,20 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
             return "went past the guard", str(exc), events
         except ValueError as exc:
             return "refused", str(exc), events
+        except NativeCoreUnavailable as exc:      # a legacy decision ends the job here with the route's own reason
+            return "ended", f"{type(exc).__name__}: {exc}", events
 
     def d_guard():
         how, text, events = dispatch(Hybrid(), solver="res_multistep")
-        legacy, legacy_result, _ = dispatch(Legacy(), solver="res_multistep")
-        plain, plain_result, _ = dispatch(Legacy())
-        ok = (how == "refused" and "solver" in text and "hybrid" in text and [e["event"] for e in events] == ["route_selected"]
-              and legacy == "returned" and legacy_result is None and plain == "returned" and plain_result is None)
-        return ok, f"hybrid + solver: {how}; legacy + solver: {legacy}; legacy, none named: {plain}"
+        core = (how == "refused" and "'res_multistep'" in text and "hybrid" in text and "leave solver out" in text
+                and [e["event"] for e in events] == ["route_selected"])
+        detail = f"core route + a named sampler: {how}; {text!r}"
+        legacy = []
+        for named in ({}, {"solver": "res_multistep"}):
+            how, text, events = dispatch(Legacy(), **named)
+            legacy.append(how == "ended" and text == "NativeCoreUnavailable: z380 probe"
+                          and [e["event"] for e in events] == ["route_selected"])
+        return core and all(legacy), detail + f"; a legacy decision ends the job, none named / a name: {legacy}"
 
     def e_stamp_values():
         stamp = bridge["stamp_solver_record"]
@@ -286,7 +285,7 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
               and names.index("stamp_preset_record") < names.index("stamp_solver_record") < names.index("stamp_attention_record"))
         return ok, f"the worker's stamp calls in file order: {names}"
 
-    record("a_names_are_the_handlers_own", a_names)
+    record("a_recorded_unqualified", a_recorded)
     record("a_own_sampler_first", a_own_first)
     record("a_exactly_these_families", a_exact)
     record("a_row_shape", a_shape)
@@ -298,9 +297,7 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
     record("b_length_is_bounded", b_length)
     record("c_job_dict", c_job)
     record("c_gate_before_the_worker", c_gate_first)
-    record("d_four_sites", d_sites)
-    record("d_helper", d_helper)
-    record("d_sampler_guard", d_guard)
+    record("d_refused_before_staging", d_guard)
     record("e_stamp_values", e_stamp_values)
     record("e_stamp_leaves_what_is_not_a_dict", e_stamp_not_a_dict)
     record("e_worker_stamps_at_the_seam", e_seam)
@@ -310,12 +307,9 @@ def evaluate(main_src: str, bridge_src: str, worker_src: str | None = None) -> d
 MUTANTS = [
     # name, text, anchor (must occur once), replacement, the check that must turn red
     ("gate_not_called", "main", "check_solver(req, entry)", "(req, entry)", "c_gate_before_the_worker"),
-    ("invented_name", "bridge", '("dpm++", "dpm++")),', '("dpm++", "dpm++"), ("midpoint", "Midpoint")),', "a_names_are_the_handlers_own"),
     ("job_always_carries_solver", "main", '**({"solver": req.solver} if req.solver else {}),', '"solver": req.solver,', "c_job_dict"),
-    ("site_on_the_family_default", "bridge", 'sample_solver=_solver_for(job, defaults), guide_phases=defaults["guide_phases"],',
-     'sample_solver=defaults["solver"], guide_phases=defaults["guide_phases"],', "d_four_sites"),
     ("case_insensitive_gate", "main", "if req.solver not in offered:", "if req.solver.lower() not in offered:", "b_exact_words"),
-    ("guard_removed", "bridge", 'if job.get("solver"):', "if False:", "d_sampler_guard"),
+    ("guard_removed", "bridge", 'if job.get("solver"):', "if False:", "d_refused_before_staging"),
     ("extra_family_lists", "bridge", '"h3_fl2va": _H3_SOLVERS,', '"ltx25_distilled": _H3_SOLVERS, "h3_fl2va": _H3_SOLVERS,', "a_exactly_these_families"),
     ("own_sampler_not_first", "bridge", '"wan22": (("unipc", "unipc"), ("euler", "euler"),', '"wan22": (("euler", "euler"), ("unipc", "unipc"),',
      "a_own_sampler_first"),

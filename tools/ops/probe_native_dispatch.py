@@ -253,7 +253,9 @@ def main() -> int:
     job = {"job_id": "dispatch_1", "model_id": MODEL_ID, "prompt": "p",
            "resolution": "640x384", "steps": 3}
     legacy_calls: list = []
-    original_generate = engine_bridge.generate
+    # the Python generator is deleted (handoff 2026-12-20): the bridge has no ``generate`` to call. The name is planted as a tripwire all the
+    # same, so every "the legacy generator was never invoked" check below keeps its meaning and a returning call site would trip it.
+    check("the bridge carries no Python generator (engine_bridge.generate is deleted)", not hasattr(engine_bridge, "generate"))
     engine_bridge.generate = lambda *a, **k: legacy_calls.append(1) or {"legacy": True}
 
     try:
@@ -428,7 +430,7 @@ def main() -> int:
               summary.get("manifest") == in_force, f"{summary.get('manifest')} vs {in_force}")
         wan22_staging_probe()
     finally:
-        engine_bridge.generate = original_generate
+        del engine_bridge.generate
         os.environ.pop("ZETHUS_NATIVE_ROUTES", None)
         manifest.unlink(missing_ok=True)
 

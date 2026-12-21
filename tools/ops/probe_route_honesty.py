@@ -8,8 +8,8 @@
      rewrites the prompt before the text stage), and nothing about it moves a job off the core
   C  with no core connected the decision is the one the core cannot take, and the reason says only that - no worker runs it,
      and the source carries no worker wording
-  D  source pins: the pipeline rule the gateway mirrors, the H3 branch passes its guide clip without a stride, and the
-     no-core wording is the one checked above
+  D  source pins: the gateway's 5 + 17n count rule itself (the Python pipeline it mirrored, and the bridge's H3 branch that
+     handed a guide clip to it, are deleted, handoff 2026-12-20), and the no-core wording is the one checked above
 
 CPU and torch-free: it calls app.main's check_conditioning and routing.route_for with the manifest on disk. Nothing is
 dispatched, no lease, no worker, no GPU. Each mutant is run in process and must go RED.
@@ -165,12 +165,11 @@ def run_suite() -> int:
     check(no_core_wording_ok(routing_source()), "C the routing source carries the no-core wording and no worker wording")
 
     # -- D. source pins the gateway and the route depend on ---------------------------------------------------
-    pipe = pipeline_source()
-    check("if video.shape[1] < 5 or (video.shape[1] - 5) % 17:" in pipe,
-          "D pipeline.py _add_video_reference still refuses unless 5 + 17n frames (the rule the gateway mirrors)")
-    bridge = bridge_source()
-    check(bridge.count("end, control = _conditioning_tensors(end_image, guide_frames, width, height, placement=placement)") == 1,
-          "D engine_bridge H3 branch passes its guide clip with no stride (one picture per pipeline frame)")
+    main_src = (ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8")
+    check("return count >= 5 and (count - 5) % 17 == 0" in main_src,
+          "D the gateway's own count rule is 5 + 17n, at least five pictures (the rule section A exercises)")
+    check("def _conditioning_tensors(" not in bridge_source(),
+          "D no Python conditioning tensors are built for a control clip any more (the core takes the pictures)")
 
     return failed
 

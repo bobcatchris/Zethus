@@ -350,7 +350,7 @@ ZT_TEST(hip_w8a8, the_device_quantizer_against_the_engines_kernel_small_golden) 
 ZT_TEST(hip_w8a8, the_device_quantizer_against_the_engines_kernel_big_golden) {
   if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
   const fs::path path = repo_file("Temp", "golden", "h3_w8a8_big.safetensors");
-  if (!fs::exists(path)) ZT_SKIP(path.string() + " is absent (native/tools/h3_quant_probe.py writes it)");
+  if (!fs::exists(path)) ZT_SKIP(path.string() + " is absent (committed; its writer, the Python engine's quant probe, is retired)");
   const Golden golden(path);
   std::size_t total = 0, differ = 0, scales = 0, rows_total = 0, off_by_more = 0, host_differ = 0;
   for (const std::int64_t width : kWidths) {

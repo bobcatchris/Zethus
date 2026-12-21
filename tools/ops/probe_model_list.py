@@ -40,6 +40,7 @@ from fastapi import HTTPException                       # noqa: E402
 
 from app import main as gateway                         # noqa: E402
 from app.engine import engine_bridge as eb              # noqa: E402
+from app.engine.ipc import routing                       # noqa: E402
 
 assert "torch" not in sys.modules, "the gateway side must stay torch-free"
 
@@ -139,11 +140,20 @@ for family, spec in eb.FAMILY_SPECS.items():
         if eb.describe_model(stem, "support")["role"] != eb.ROLE_RAW:
             leaks.append(f"{family}.{job}: {stem}")
 check(not leaks, "no file a pipeline names for another job (encoder, VAE, vocoder, expert, ...) is a checkpoint", str(leaks))
+# a family is runnable when the route table has a row for it (no Python loader exists any more, handoff 2026-12-20): its main
+# file is its checkpoint. A family without a row (h3_ref2va, the int8 export: only its W4A8 sibling has native rows) keeps the id
+# known and answers not runnable, as a model that never had a runner always did.
+_with_rows = {r["family"] for r in routing.load_manifest().get("routes", []) if r.get("mode") in ("native", "hybrid")}
 for family, spec in eb.FAMILY_SPECS.items():
     stem = Path(main_file(spec)).stem
     got = eb.describe_model(stem, "x")
-    check(got["role"] == eb.ROLE_CHECKPOINT and got["runnable"] and got["engine_family"] == family,
-          f"{family}: {stem} is its checkpoint", str(got["role"]))
+    if family in _with_rows:
+        check(got["role"] == eb.ROLE_CHECKPOINT and got["runnable"] and got["engine_family"] == family,
+              f"{family}: {stem} is its checkpoint", str(got["role"]))
+    else:
+        check(got["engine_family"] == family and not got["runnable"],
+              f"{family}: {stem} has no core route on any cell: the id stays known and the model says not runnable (it ran on the Python worker)",
+              f"runnable={got['runnable']} role={got['role']}")
 
 # -- C. describe_model on made-up names ---------------------------------------------------------------
 loud = eb.describe_model("WAN2.2_IMAGE2VIDEO_14B_HIGH_QUANTO_MBF16_INT8", "wan_2_2")

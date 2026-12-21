@@ -5,11 +5,14 @@ pointing at the wrong folder, a black first frame) was visible in the specs or i
 and each cost a model load to find. This probe keeps them findable in seconds:
 
   1. ``checkpoint_search_roots``: the workspace weight store first, then the engine's own, no duplicates;
-  2. ``fill_conditioning_frame``: the black conditioning frame of a text-only Wan clip is replaced and
-     nothing else changes;
   3. the LTX families each name a latent upscaler of their own generation (2.3 vs 2.5);
-  4. every file a live-tested family names resolves on disk, and the Wan config the loader hands to the
-     engine exists.
+  4. every file a live-tested family names resolves on disk;
+  5. the Qwen Image 2.1 catalogue rows, specs and the feature report;
+  7. the Prompt+ cut-out paragraph; 8. the attention label; 9. the served sizes.
+
+The Python engine's own helpers this probe once ran (the conditioning frame, the RGBA prompt and plane helpers,
+the latent previews, the cancel guard around ``pipeline.generate``, the loader keyword) are deleted with the
+engine (handoff 2026-12-20) and went with their sections.
 
     python tools/ops/probe_engine_helpers.py
 """
@@ -50,16 +53,6 @@ try:
 finally:
     config.CKPTS_DIR = saved
 
-# -- 2. the conditioning frame ----------------------------------------------------------------------
-frames = [f"f{i}" for i in range(33)]
-filled = eb.fill_conditioning_frame(frames)
-check(len(filled) == 33, "frame count is unchanged", str(len(filled)))
-check(filled[0] == frames[1], "frame 0 is replaced by the first real frame")
-check(filled[1:] == frames[1:], "every other frame is untouched")
-check(frames[0] == "f0", "the input list is not modified")
-check(eb.fill_conditioning_frame([]) == [] and eb.fill_conditioning_frame(["only"]) == ["only"],
-      "empty and single-frame clips pass through")
-
 # -- 3. the LTX families name upscalers of their own generation -------------------------------------
 expect = {"ltx25_distilled": "2.5", "ltx23_distilled": "2.3", "sulphur": "2.3"}
 for family, tag in expect.items():
@@ -92,7 +85,6 @@ for family in others:
     print(f"[NOTE] {family}: not live-tested yet; " + (f"{len(absent)} named file(s) absent: {absent}" if absent else "all named files resolve"))
 
 # -- 5. Qwen Image 2.1: catalogue, RGBA prompt, output planes, feature report ---------------------------
-import numpy as np                                      # noqa: E402  (numpy only: the probe stays torch-free)
 
 for model_id, family in (("qwen-image-2.1-turbo-int8-convrot", "qwen21_turbo"),
                          ("qwen_image_21_7B_int8_convrot", "qwen21_base")):
@@ -113,47 +105,6 @@ for fam in ("qwen21_turbo", "qwen21_base"):
 check(eb.FAMILY_SPECS["qwen21_base"]["steps"] == 40 and eb.FAMILY_SPECS["qwen21_base"]["gen_defaults"]["guide_scale"] == 4.0,
       "base: 40 steps at guidance 4")
 
-wrapped = eb.rgba_prompt("A cartoon dragon sticker")
-check(wrapped == "This is an RGBA image with transparency. A cartoon dragon sticker. The image has alpha channel and the background is transparent.",
-      "RGBA prompt: lead line, subject with a full stop, closing line", wrapped)
-check(eb.rgba_prompt("A cat.") == "This is an RGBA image with transparency. A cat. The image has alpha channel and the background is transparent.",
-      "RGBA prompt: no doubled full stop")
-check(eb.rgba_prompt(wrapped) == wrapped, "RGBA prompt: a request already in the trained words is left alone (idempotent)")
-check(eb.rgba_prompt("") == "This is an RGBA image with transparency. The image has alpha channel and the background is transparent.",
-      "RGBA prompt: an empty prompt still asks for transparency")
-# a Prompt+ rewrite that says "RGBA", "alpha channel" and "transparent" in its own words is NOT the trained request
-# (measured: such a rewrite described a cafe and the picture came out 97 % opaque), so it gets the trained lines
-paraphrase = "A fox sits on a rock. The scene is rendered as an RGBA image with a fully transparent alpha channel."
-check(eb.rgba_prompt(paraphrase) == f"{eb.RGBA_LEAD} {paraphrase} {eb.RGBA_TAIL}",
-      "RGBA prompt: a paraphrase of the request is wrapped in the trained lines, not trusted")
-check(eb.rgba_prompt(f"{eb.RGBA_LEAD} A fox.") == f"{eb.RGBA_LEAD} A fox. {eb.RGBA_TAIL}"
-      and eb.rgba_prompt(f"A fox. {eb.RGBA_TAIL}") == f"{eb.RGBA_LEAD} A fox. {eb.RGBA_TAIL}",
-      "RGBA prompt: a lead or a closing line already there is not doubled")
-check(eb.rgba_prompt(eb.rgba_prompt(paraphrase)) == eb.rgba_prompt(paraphrase), "RGBA prompt: wrapping twice changes nothing")
-
-half = np.zeros((10, 10, 4), dtype=np.uint8); half[..., 3] = 255; half[:5, :, 3] = 0
-solid = np.full((10, 10, 4), 255, dtype=np.uint8)
-speck = np.full((200, 200, 4), 255, dtype=np.uint8); speck[0, :40, 3] = 0           # 40 of 40 000 pixels: 0.1 %
-margin = np.full((200, 200, 4), 255, dtype=np.uint8); margin[:2, :, 3] = 0           # 400 of 40 000 pixels: 1 %
-check(eb.has_transparency(half) and not eb.has_transparency(solid), "transparency check: half clear passes, solid alpha does not")
-check(not eb.has_transparency(speck) and eb.has_transparency(margin),
-      "transparency check: a 0.1 % speck is an opaque picture, a 1 % clear margin is a cut-out")
-check(not eb.has_transparency(np.zeros((8, 8, 3), dtype=np.uint8)), "transparency check: an RGB picture has none")
-
-rgb_planes = np.arange(3 * 1 * 4 * 5, dtype=np.uint8).reshape(3, 1, 4, 5)
-rgb_frames = eb.image_planes_to_frames(rgb_planes)
-check(len(rgb_frames) == 1 and rgb_frames[0].shape == (4, 5, 3) and rgb_frames[0].dtype == np.uint8
-      and rgb_frames[0][2, 3, 1] == rgb_planes[1, 0, 2, 3], "RGB planes (3, 1, H, W) -> one (H, W, 3) image")
-rgba_planes = np.arange(4 * 2 * 4 * 5, dtype=np.uint8).reshape(4, 2, 4, 5)
-rgba_frames = eb.image_planes_to_frames(rgba_planes)
-check(len(rgba_frames) == 2 and rgba_frames[1].shape == (4, 5, 4) and rgba_frames[1][1, 2, 3] == rgba_planes[3, 1, 1, 2],
-      "RGBA planes (4, 2, H, W) -> two (H, W, 4) images, alpha last")
-try:
-    eb.image_planes_to_frames(np.zeros((5, 1, 2, 2), dtype=np.uint8))
-    check(False, "five channels are refused")
-except ValueError:
-    check(True, "five channels are refused")
-
 outcome = eb.feature_outcome("qwen21_turbo", {"prompt_enhancer": "T", "rgba": True},
                              {"prompt_enhancer_applied": True, "rgba_applied": True, "prompt_used": "a long prompt",
                               "prompt_enhancer_seconds": 12.5, "notes": []})
@@ -165,105 +116,11 @@ check(not outcome["prompt_enhancer_applied"] and not outcome["rgba_applied"] and
 outcome = eb.feature_outcome("qwen21_turbo", {"prompt_enhancer": "T"}, {"notes": ["Prompt+ could not run (x); the original prompt was used"]})
 check(not outcome["prompt_enhancer_applied"] and len(outcome["notes"]) == 1, "feature report: a failed Prompt+ keeps its own reason, no second note")
 
-# -- 6. latent previews: every family with a channel map projects a latent to colour ---------------
-eb.set_environment_defaults()                          # puts the engine on sys.path (its factor tables are plain lists)
-for family, channels in (("qwen21_turbo", 64), ("qwen21_base", 64), ("wan22", 16), ("ltx25_distilled", 128), ("krea_noct", 16)):
-    factors = eb._preview_factors(family)
-    check(factors is not None and factors[0].shape == (channels, 3) and factors[1].shape == (3,),
-          f"{family}: a {channels}-channel map to RGB", "none" if factors is None else str(factors[0].shape))
-factors = eb._preview_factors("qwen21_turbo")
-rng = np.random.default_rng(3)
-still = rng.normal(size=(64, 1, 8, 6)).astype(np.float32)               # (C, B=1, h, w) as the Qwen callback hands it over
-picture = eb._project_latent(still, factors)
-check(picture is not None and picture.shape == (8, 6, 3) and picture.dtype == np.uint8, "a Qwen latent projects to an (h, w, 3) picture")
-clip = rng.normal(size=(16, 5, 8, 6)).astype(np.float32)                # (C, T, h, w): the middle latent frame is shown
-wan_picture = eb._project_latent(clip, eb._preview_factors("wan22"))
-check(wan_picture is not None and wan_picture.shape == (8, 6, 3), "a Wan clip latent projects at its middle frame")
-check(eb._project_latent(clip, factors) is None, "a latent whose channel count does not fit the map falls back (None)")
-flat = np.zeros((64, 1, 4, 4), dtype=np.float32)
-grey = eb._project_latent(flat, factors)
-check(grey is not None and float(grey.reshape(-1, 3).std(axis=0).max()) == 0.0, "a constant latent projects to a flat picture (every channel constant)")
-check(eb._preview_factors("no_such_family") is None, "an unknown family has no map")
-
 # -- 7. Prompt+ reference text (the rewrite is the core's own: probe_native_only_generate case P drives the inline branch) ------
 from app.engine import prompt_plus                      # noqa: E402  (pure Python)
 
-check("CUT-OUT" in prompt_plus.CUTOUT_TARGET and "no room" in prompt_plus.CUTOUT_TARGET
-      and eb.RGBA_LEAD in prompt_plus.CUTOUT_TARGET and eb.RGBA_TAIL in prompt_plus.CUTOUT_TARGET,
-      "Prompt+: the cut-out paragraph forbids an invented setting and asks for the trained opening and closing lines")
-
-# -- 7. a cancelled pipeline is a cancelled job (the legacy route) -----------------------------------------------------
-# A Cancel on an FL2VA job at step 5 of 20 ended in "TypeError: float() argument must be a string or a real number, not
-# 'NoneType'" out of _to_frame_list: the H3 pipeline answers None when it stops at the flag, and only the Wan and Qwen
-# branches of _generate_family turned that into GenerationCancelled. The LTX pipeline and Krea answer None the same way.
-import ast  # noqa: E402
-
-
-def raises(exc_type, fn, *args) -> bool:
-    try:
-        fn(*args)
-    except exc_type:
-        return True
-    except Exception:
-        return False
-    return False
-
-
-check(raises(eb.GenerationCancelled, eb.pipeline_output, None), "pipeline_output: a pipeline that answered None is a cancelled job")
-check(raises(eb.GenerationCancelled, eb.pipeline_output, None, True), "pipeline_output: ...whether or not the flag is read")
-check(eb.pipeline_output({"x": "video", "audio": "sound"}) == ("video", "sound"), "pipeline_output: a dict gives its video and its soundtrack")
-check(eb.pipeline_output({"x": "video"}) == ("video", None), "pipeline_output: a dict without a soundtrack gives None for it")
-check(eb.pipeline_output("a bare array") == ("a bare array", None), "pipeline_output: an answer that is not a dict is the video itself")
-check(raises(eb.GenerationCancelled, eb.pipeline_output, {"x": None, "audio": None}, True),
-      "pipeline_output: a dict with no video is a cancel when the cancel flag is set")
-check(raises(RuntimeError, eb.pipeline_output, {"x": None}, False),
-      "pipeline_output: a dict with no video and no cancel is an error that says so (not a TypeError out of the frame conversion)")
-check(not raises(eb.GenerationCancelled, eb.pipeline_output, {"x": 0}, True), "pipeline_output: a video that is falsy but present is not mistaken for a cancel")
-
-
-def unguarded_generate_calls(source: str) -> tuple[int, list[int]]:
-    """(calls of ``pipeline.generate`` in ``_generate_family``, line numbers of those whose answer is used unguarded).
-
-    Guarded: the next statement of the same block is ``if result is None: raise GenerationCancelled()`` or one that calls
-    ``pipeline_output`` on it."""
-    tree = ast.parse(source)
-    func = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "_generate_family")
-    calls, bad = 0, []
-
-    def is_generate(node: ast.stmt) -> bool:
-        return (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-                and node.value.func.attr == "generate" and isinstance(node.value.func.value, ast.Name)
-                and node.value.func.value.id == "pipeline")
-
-    def guards(stmt: ast.stmt) -> bool:
-        if isinstance(stmt, ast.If) and isinstance(stmt.test, ast.Compare) and isinstance(stmt.test.left, ast.Name) \
-                and stmt.test.left.id == "result" and isinstance(stmt.test.ops[0], ast.Is) \
-                and isinstance(stmt.test.comparators[0], ast.Constant) and stmt.test.comparators[0].value is None:
-            return any(isinstance(s, ast.Raise) and "GenerationCancelled" in ast.dump(s) for s in stmt.body)
-        return any(isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "pipeline_output" for n in ast.walk(stmt))
-
-    for block_owner in ast.walk(func):
-        for field in ("body", "orelse", "finalbody"):
-            block = getattr(block_owner, field, None)
-            if not isinstance(block, list):
-                continue
-            for i, stmt in enumerate(block):
-                if is_generate(stmt):
-                    calls += 1
-                    if not (i + 1 < len(block) and guards(block[i + 1])):
-                        bad.append(stmt.lineno)
-    return calls, bad
-
-
-bridge_source = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
-calls, bad = unguarded_generate_calls(bridge_source)
-check(calls >= 5 and not bad, "_generate_family: every family's pipeline.generate answer goes through a cancel guard",
-      f"{calls} calls, unguarded at lines {bad}")
-mutant = bridge_source.replace("x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())",
-                               'x = result.get("x") if isinstance(result, dict) else result\n            audio = None', 1)
-m_calls, m_bad = unguarded_generate_calls(mutant)
-check(mutant != bridge_source and len(m_bad) == 1, "the guard check catches a family branch that uses the answer unguarded (planted: the H3 branch)",
-      str(m_bad))
+check("CUT-OUT" in prompt_plus.CUTOUT_TARGET and "no room" in prompt_plus.CUTOUT_TARGET,
+      "Prompt+: the cut-out paragraph forbids an invented setting")
 
 # -- 8. the attention label names what ran, not the chip that was lit ---------------------------------------------------
 saved_mode, saved_platform = config.attention_mode(), config._PLATFORM_ATTENTION
@@ -312,7 +169,6 @@ config.set_platform_attention(saved_platform)
 # latent rows, and the transformer packs 2x2 patches, so the grid must be even. The worker route floored sizes to the spec's 16 px size_snap and
 # 720 passed; the core route rounds the same families UP to 32 (CORE_SIZE_SNAP). One rule now: served_size.
 import importlib.util  # noqa: E402
-import inspect         # noqa: E402
 import math            # noqa: E402
 import os              # noqa: E402
 import subprocess      # noqa: E402
@@ -334,7 +190,7 @@ def old_floor(spec, w, h):
 
 SWEEP = [(w, h) for w in (33, 64, 100, 480, 640, 720, 832, 1000, 1080, 1280, 1344, 1920) for h in (33, 64, 100, 480, 704, 720, 768, 1000, 1080, 1280)]
 # The LTX families are the one other rule (Z-433: rounded UP to a multiple of 64 after the floor, probe_ltx_stage_grid); every other family is unmoved.
-moved = [(f, size) for f, spec in eb.FAMILY_SPECS.items() if "size_grid" not in spec and f not in eb._LTX_VARIANTS
+moved = [(f, size) for f, spec in eb.FAMILY_SPECS.items() if "size_grid" not in spec and f not in eb.NATIVE_LTX_FAMILIES
          for size in SWEEP if eb.served_size(f, *size) != old_floor(spec, *size)]
 check(not moved, f"every family that is neither H3 nor LTX serves {len(SWEEP)} sizes exactly as before (the floor to size_snap)", str(moved[:3]))
 dense = [(w, h) for w in range(33, 2049, 7) for h in range(33, 2049, 11)]
@@ -346,9 +202,9 @@ differ = [(f, size) for f in ("h3_fl2va", "h3_fasth3_omni") for size in dense
 check(not differ, "the worker route and the core route serve the same H3 request the same size (core_geometry, Z-272)", str(differ[:3]))
 old_rule_rows = math.ceil(old_floor(eb.FAMILY_SPECS["h3_eros"], 1280, 720)[1] / 16)
 check(old_rule_rows == 45, "the property has teeth: the old rule (no size_grid) serves 1280x720 as 720, which is 45 latent rows")
-source = inspect.getsource(eb._generate_family)
-check('served_size(handle["family"], width, height)' in source and '_snap(width, spec["size_snap"]' not in source,
-      "_generate_family sizes every worker-route job through served_size")
+source = (ROOT / "backend" / "app" / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
+check("width, height = served_size(family, *selected)" in source and "served_width, served_height = served_size(family, width, height)" in source,
+      "the native dispatch sizes its jobs through served_size (the picture stage and the LTX branch)")
 
 def pack_error(rows: int, cols: int) -> str | None:
     """What packing a 1-frame H3 latent of that grid says (a child process, so this probe stays torch-free): None when it packs."""
@@ -376,39 +232,6 @@ else:
           "root cause reproduced on CPU: the 1280x720 start picture's 45 x 80 latent cannot be packed, with the owner's exact message", str(unserved))
     served_w, served_h = eb.served_size("h3_eros", 1280, 720)
     check(pack_error(math.ceil(served_h / 16), math.ceil(served_w / 16)) is None, f"and the served size {served_w}x{served_h} packs")
-
-# -- 10. the loader keyword behind the LTX latent upscalers (found on the 9070 XT 2026-11-06) ------------------------------------
-# This section was built for two defects in the Python LTX latent upscalers: (a) a load_model_data call that passed a `postprocess=` the
-# engine's loader does not take (its keyword is `postprocess_sd`); (b) a uint8 clip handed to the engine's encode_video with no dtype, which
-# _encoder_input turns into floats with an in-place divide that cannot be cast back to Byte. The upscalers are deleted (handoff 2026-12-20)
-# and (b) has no subject: its source check, its mutant and the CPU reproduction of the cause went with them. (a) is a rule about every
-# load_model_data call the bridge makes, and one is left, in the picture encode path. Checked on the source (no torch), with a planted mutant.
-def call_keywords(source: str, matches) -> list[tuple[int, list[str]]]:
-    """(line, keyword names) of every call whose callee ``matches`` says it is the one asked about."""
-    return [(n.lineno, [k.arg for k in n.keywords if k.arg]) for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and matches(n.func)]
-
-
-def is_load_model_data(func) -> bool:
-    return isinstance(func, ast.Attribute) and func.attr == "load_model_data"
-
-
-def loader_defects(source: str) -> list[str]:
-    """What is wrong with the bridge's load_model_data calls, in words (empty when they are right)."""
-    return [f"line {line}: load_model_data takes no `postprocess` (the engine's keyword is postprocess_sd)"
-            for line, names in call_keywords(source, is_load_model_data) if "postprocess" in names]
-
-
-engine_ltx2 = (ROOT / "backend" / "engine" / "models" / "ltx2" / "ltx2.py").read_text(encoding="utf-8")
-engine_keywords = {name for _, names in call_keywords(engine_ltx2, is_load_model_data) for name in names if name.startswith("postprocess")}
-check(engine_keywords == {"postprocess_sd"}, "the engine's own load_model_data calls (ltx2.py) pass a post-processor as postprocess_sd and as nothing else", str(engine_keywords))
-bridge_calls = call_keywords(bridge_source, is_load_model_data)
-check(bool(bridge_calls) and not loader_defects(bridge_source),
-      "every load_model_data call the bridge still makes (the picture encode path's) passes no `postprocess`", "; ".join(loader_defects(bridge_source)))
-planted_keyword = bridge_source.replace('postprocess_sd=_make_vae_postprocess("vae."), default_dtype=torch.bfloat16,',
-                                        'postprocess=_make_vae_postprocess("vae."), default_dtype=torch.bfloat16,', 1)
-check(planted_keyword != bridge_source and any("postprocess" in w for w in loader_defects(planted_keyword)),
-      "the check catches the keyword defect planted back (the picture encode path's load call)")
-
 
 assert "torch" not in sys.modules, "config and the bridge's catalogue half must stay torch-free"
 

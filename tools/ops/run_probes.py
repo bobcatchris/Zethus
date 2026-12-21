@@ -10,8 +10,8 @@ leaves no durable evidence, so this runner selects them, runs each in its own pr
     python tools/ops/run_probes.py --include-torch # also probes that import torch (CPU-side)
     python tools/ops/run_probes.py --node          # also the .mjs studio probes
 
-No GPU context is opened: a probe that imports torch is skipped by default, and ``probe_int8_kernels`` is
-always skipped because it launches HIP kernels (so are the two that start the engine's real worker). A
+No GPU context is opened: a probe that imports torch is skipped by default (so are the two that start the
+engine's real worker). A
 ``probe_*.mjs`` that is only the helper of a python probe is skipped as a helper. The receipt's ``skipped`` list
 names each one with its reason. The runner never edits anything; a red probe is reported, not repaired.
 
@@ -55,7 +55,7 @@ except ImportError:                             # a checkout whose sibling is no
 # real worker, which opens a device context: probe_manual_unload and probe_prompt_plus_coldstart assert the worker is ready and
 # die on a host with no card, Z-240), or require a live interactive GUI window (probe_desktop_window.mjs requires a running
 # WebView2 on port 9333).
-ALWAYS_SKIP = {"probe_int8_kernels.py", "probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs",
+ALWAYS_SKIP = {"probe_core_live.py", "probe_desktop_window.mjs", "probe_clip_length.mjs",
                "probe_manual_unload.py", "probe_prompt_plus_coldstart.py"}
 
 # Files named probe_*.mjs that are not probes: a helper a python probe runs with an argument (a catalogue handoff, a request) and that
@@ -73,8 +73,6 @@ REAL_WORKER = re.compile(r"\bawait\s+state\.ensure_worker\(")
 # Evidence run of 2026-11-09 (OpenCode, scratch tree, CPU only): the names below ran green with CUDA_VISIBLE_DEVICES and HIP_VISIBLE_DEVICES
 # both set to -1 (and also to the empty string; a PowerShell assignment of an empty string DELETES the variable, so set them through the process
 # environment). probe_upscale_plumbing.py reads the upscaler weights from ckpts read-only and needs ZETHUS_CKPTS_DIR when run from a scratch tree.
-# probe_guide_conditioning.py and probe_ltx_dtype.py are NOT CPU only: both import backend/engine/shared/attention.py, whose line 25 calls
-# torch.cuda.get_device_capability(None) at import, so they need the card visible and stay out of this set.
 # probe_z642_first_block.py joins only in a tree that has 2e8245a3 (its H pin and G8 anchor were stale before).
 CPU_ONLY_TORCH = {"probe_ltx_rope.py", "probe_hip_precision.py", "probe_upscale_plumbing.py"}
 

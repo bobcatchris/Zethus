@@ -1,11 +1,14 @@
 """Unit probe for image conditioning across Prompt+ and generation (Z-168).
 
 Verifies:
-1. the inline Prompt+ branch (the core's enhancer, before tokenization) hands the core the job's picture
+1. the inline Prompt+ branch (the core's enhancer, before tokenization) hands the core its job's picture
 2. the inline Prompt+ branch retains already structured Prompt+ prompts (e.g. integrated_multimodal_description) without re-running
-3. engine_bridge.generate passes input_ref_images for qwen21 when image is present
-4. the core's enhancer is handed the job's picture (native_client.run_enhance_prompt: a data URL or a path rides as a PayloadRef)
-5. InspectorDeck.tsx wires imageStartUrl in both imageMode and video handleGenerate paths
+3. the core's enhancer is handed the job's picture (native_client.run_enhance_prompt: a data URL or a path rides as a PayloadRef)
+4. InspectorDeck.tsx wires imageStartUrl in both imageMode and video handleGenerate paths, and the Images block tells a reference photo
+   from a start frame
+
+The Python generator's own conditioning (Qwen 2.1 reference images and the Krea 2 img2img / Edit-LoRA split handed to the vendored
+pipelines) was checks 3 and 5 here; it is deleted with the engine (handoff 2026-12-20) and the core stages a job's pictures itself.
 """
 import io
 import re
@@ -36,12 +39,7 @@ check("the inline Prompt+ branch respects already structured prompts without re-
       '_stripped.startswith(("integrated_multimodal_description:", "overall_soundscape:", "<Picture 1>"))' in inline
       and "Using accepted Prompt+ rewrite" in inline)
 
-# 2. Inspect qwen21 input_ref_images in generate()
-check("engine_bridge passes input_ref_images for qwen21 when image is present",
-      "elif image is not None:\n                masked = {\"input_ref_images\": [image]}" in eb_src or
-      "\"input_ref_images\": [image]" in eb_src)
-
-# 3. The core's enhancer reads the picture itself: the client hands it over as a PayloadRef (a data URL inline, a path as a path)
+# 2. The core's enhancer reads the picture itself: the client hands it over as a PayloadRef (a data URL inline, a path as a path)
 client_src = (REPO_ROOT / "backend" / "app" / "engine" / "ipc" / "native_client.py").read_text(encoding="utf-8")
 worker_src = (REPO_ROOT / "backend" / "app" / "engine" / "worker.py").read_text(encoding="utf-8")
 
@@ -49,7 +47,7 @@ check("the core's enhancer is handed the job's picture, as a data URL or a path"
       "if image_value.startswith(\"data:\"):" in client_src and "image_ref = {\"path\": image_value}" in client_src
       and "\"image\": image_ref" in client_src and "client.run_enhance_prompt(job" in worker_src)
 
-# 4. Inspect frontend InspectorDeck.tsx
+# 3. Inspect frontend InspectorDeck.tsx
 deck_path = REPO_ROOT / "frontend" / "src" / "components" / "inspector" / "InspectorDeck.tsx"
 deck_src = deck_path.read_text(encoding="utf-8")
 
@@ -76,16 +74,4 @@ check("the images block distinguishes a reference photo (a still checkpoint) fro
       "First image comes from the stage's still" in rack_src and "The first image comes from the stage's still" in rack_src and
       "<ConditioningRack" in deck_src and "imageMode={imageMode}" in deck_src)
 
-# 5. Inspect Krea 2 image conditioning (img2img without Edit LoRA vs reference tokens with Edit LoRA) and vision tower loading
-krea_path = REPO_ROOT / "backend" / "engine" / "models" / "krea2" / "krea2_main.py"
-krea_src = krea_path.read_text(encoding="utf-8")
-check("engine_bridge separates Krea 2 img2img (input_frames + denoising_strength) from Edit-LoRA input_ref_images",
-      '"input_frames": image' in eb_src and
-      '"denoising_strength": effective_denoise' in eb_src and
-      "has_edit_lora" in eb_src)
-check("krea2_main loads vision tower when vision weights exist even for non-edit base_model_type",
-      "with_vision = edit or (vision_filename is not None)" in krea_src and
-      "Qwen3-VL-4B-Instruct_vision_bf16.safetensors" in krea_src and
-      "_resolve_vision_source" in krea_src)
-
-print("\nALL 10 IMAGE CONDITIONING TESTS PASSED.")
+print("\nALL 7 IMAGE CONDITIONING TESTS PASSED.")

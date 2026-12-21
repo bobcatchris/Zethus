@@ -7,7 +7,7 @@ Code: `native/backends/hip/` (the plugin's runners), `backend/app/kernels/src/ze
 (the tile-order and scoring kernels), `backend/app/kernels/src/veda_sparse_rdna3.hip` + `flash_rdna3.hip` + `zethus_attn_entry.hip`
 (the attention kernels for gfx11; `veda_sparse_rdna4.hip` + `flash_rdna4.hip` are their gfx12 twins, see the section below),
 `native/core/src/h3_veda.cpp` and `h3_vsa.cpp` (the two providers), and the golden tools in `native/tools/`. Measurements: `hip_veda_test` (Veda + the tile-order family), `h3_vsa_test` / `h3_vsa_pipeline_test`
-(the provider), `native/tools/h3_veda_layer_golden.py` + `native/tools/gateway_session/h3_veda_features.ps1` (the goldens).
+(the provider), `native/tools/h3_veda_layer_golden.py` (the goldens; its features dump came from the Python engine's probe `h3_veda_features.ps1`, retired with that engine on 2026-12-20).
 
 ## The two paths, and why they are different operations
 

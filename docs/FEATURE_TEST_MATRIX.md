@@ -11,6 +11,16 @@ PARTS NOT RE-READ BY A SECOND READER (ZCode-1's list, MAILBOX line 96920, verbat
 >
 > Updated by Argon (msg-642, ruling 159) from `Temp/zc2/matrix_v6_8.md` (ZCode-2, 05:33, sha256 `47acecb409a0a1b5...`): main's v6.7 file with one changed row (the six main-reds and the engine_settings line-red: finding 57 amended, the line-red closes on `bd0e4a1c`) and five new rows (the Z-260 stall, ruling 150's four native-tool reds, ruling 151's six hook gaps, G1 on trees E and F, DeepSeek-Harness's mutants and compile checks). One row is Argon's wording and not his: the stall row, because his conclusion that the load carries the table is contradicted by his own receipt (his both-tree sweep ran the same probe at 03:36:06, green in 2.26 s, inside the 62.08 s that OpenCode's red run took to 03:36:51); the row says what the receipts show and what is open. Every count is his own run on the tree he names, not a run on main.
 >
+>
+> Retired with the Python engine (2026-12-20, branch `work/native-fallback-removal-krea-prompt-plus`). Rows below still name these probes; none is in
+> the tree any more. Each followed code that the engine's removal deleted; a replacement is named where there is one: `probe_int8_kernels` (the
+> Python int8 kernel; the native operations hold to committed goldens), `probe_text_cache_sweep`, `probe_fasth3_removal_receipt`, `probe_guide_clip_count`
+> (the 5 + 17n count rule is `probe_route_honesty`, check D), `probe_krea2_img2img`, `probe_qwen21_ref_image`, `probe_h3_outpaint_aspect`,
+> `probe_ltx_outpaint` (spatial outpainting left the video routes; the Studio offers it for Qwen Image 2.1 alone), `probe_attention_after_failed_load`
+> (a Python pipeline load), `probe_demote` and `probe_residency_lifecycle` (the resident Python pipeline), `probe_guide_conditioning`,
+> `probe_ltx_dtype` and `probe_vae_padding` (the Python pipelines' tensors, dtype guard and worker encoder), `probe_fasth3_background` (the Python
+> rembg removal). Two rows below are therefore no longer features of a core route: background removal and the background choice for FastH3
+> reference pictures. A reference picture is staged for the core as it is; nothing removes its background.
 > GREEN means a named test exists and was green at its last cited run on a NAMED tree; a count is only claimed for the tree it ran on. ON BRANCH rows name the branch that holds the probe today.
 
 # Z-693: Feature inventory and test matrix (2026-11-08, ZCode-2; v6.8 2026-11-09)

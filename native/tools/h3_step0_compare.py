@@ -2,7 +2,8 @@
 """The native core's first FastH3 model call held against the engine's own, tensor by tensor.
 
 Inputs
-  --legacy   the file native/tools/h3_legacy_probe.py wrote (the engine's forward on the anchor job, one call);
+  --legacy   the file the Python engine's probe wrote (native/tools/h3_legacy_probe.py, retired with that engine on 2026-12-20:
+             its forward on the anchor job, one call);
   --native   the directory the core wrote with ZETHUS_H3_TAPS (gateway_session/h3_session.ps1 -Taps ... -CancelAfterSteps 1),
              both on the same staged inputs (-ReuseText Temp\\ipc_staging\\h3-e2e is how the native side reads the legacy's text).
 

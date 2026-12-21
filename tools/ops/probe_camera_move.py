@@ -8,34 +8,68 @@ what was typed and what was encoded on the result (``camera_move``). This probe 
 
   A. the core's source: its validators still refuse a move (the safety net behind the fold), the words are the worker's own, the route-input order still
      names the move for the routes that do not take it;
-  B. the route decision: the two LTX entries of the 5070 Ti cell take a move (and a move with a first picture), publish it, and no other entry does; a route
-     that does not declare it refuses by name exactly as before; "static" is no move on any route;
+  B. the route decision: the two LTX entries of the 5070 Ti cell take a move (and a move with a first picture) and publish it; the H3 entries take the
+     move without publishing it (M1-060: their pre-stage folds it); an entry that declares nothing refuses it by name; "static" is no move on any
+     route. The fake cards are judged on the Linux cells whatever host runs the probe;
   C. the fold: the words are appended after what the user wrote, once; an unknown id is dropped and cleared; nothing is changed when there is no move; the
      caller's job is not touched;
   D. the spec: a folded job's spec carries no camera_motion, a job with the still camera carries "static" as before;
-  E. the dispatch through a mock core: the text stage is handed the prompt WITH the words, the core is handed no move, the receipt carries the record, a job with
-     the move chosen and a job with the same words typed in the prompt give the core the same spec, and a route that does not take the move is untouched;
+  E. the token stage and the dispatch's seams: the dispatch folds the move before any pre-stage reads the prompt and returns its
+     result through the record's stamp; the core's own text stage tokenises the folded prompt, once, and its receipt names the words
+     that were encoded. (The dispatch half that injected the worker's text encoder into the hybrid pre-stage is gone with that
+     encoder, handoff 2026-12-20: the worker tokenises, the core encodes.)
   F. mutants: each guard removed turns a check red.
 
-Run:  python tools/ops/probe_camera_move.py        (stdlib + numpy)
+Run:  python tools/ops/probe_camera_move.py        (stdlib only)
 Exit: 0 every check passed, 1 one failed.
 """
 from __future__ import annotations
 
+import base64
 import json
+import os
 import re
 import shutil
 import sys
 import tempfile
-import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import probe_first_frame as ff                                      # noqa: E402  (its helpers; importing it clears the route words and sets the mock core's endpoints)
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
 
-ROOT, routing, bridge, native_client = ff.ROOT, ff.routing, ff.bridge, ff.native_client
-NVIDIA, LTX_ID, B64 = ff.NVIDIA, ff.LTX_ID, ff.B64
-check, read, decide = ff.check, ff.read, ff.decide
+for name in ("ZETHUS_FORCE_ROUTE", "ZETHUS_NATIVE_ROUTES", "ZETHUS_FIRST_FRAME_CORE", "ZETHUS_TEXT_CACHE", "ZETHUS_TEXT_CACHE_MB", "ZETHUS_GEMMA_CORE"):
+    os.environ.pop(name, None)
+os.environ["ZETHUS_CORE_PIPE_BASE"] = f"zethus-cameramove-{os.getpid()}"       # never the live core's endpoints
+
+from app.engine import engine_bridge as bridge                       # noqa: E402
+from app.engine.ipc import native_client, routing                   # noqa: E402
+
+assert "torch" not in sys.modules, "the gateway side must stay torch-free"
+
+CHECKS = {"pass": 0, "fail": 0}
+LTX_ID = "ltx-2.5-22b-distilled_diffusion_model_int8_convrot"       # resolve_family() takes the checkpoint's id, not the family's
+NVIDIA = {"backend": "cuda", "device": "NVIDIA GeForce RTX 5070 Ti", "gpu": "NVIDIA GeForce RTX 5070 Ti", "arch": "sm_120", "total_vram_mb": 16303}
+B64 = base64.b64encode(b"\x89PNG-probe").decode()
+
+
+# The probe's fake cards are judged on the Linux cells their manifest rows are written for, whatever host runs the probe: a Windows host
+# would look for windows+ rows, which the table does not have, and every route check below would be an environment red.
+_real_cell = routing.capability_cell
+routing.capability_cell = lambda hardware: _real_cell(hardware).replace("windows+", "linux+", 1)
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    CHECKS["pass" if ok else "fail"] += 1
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f"  -- {detail}" if detail and not ok else ""))
+
+
+def read(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def decide(inputs: dict | None, caps: dict, family: str = "ltx25_distilled", hardware: dict = NVIDIA, shape: dict | None = None):
+    return routing.route_for(family, family, hardware=hardware, core_capabilities=caps, shape=shape,
+                             inputs=None if inputs is None else routing.job_inputs(inputs))
 
 LTX_CAPS = {"model.ltx25_distilled": "e2e_verified", "model.ltx25_uncensored": "e2e_verified"}
 H3_CAPS = {"model.h3_eros": "e2e_verified", "model.h3_fl2va_w4a8": "e2e_verified"}
@@ -95,19 +129,22 @@ def section_route() -> None:
         for still in ({}, {"camera_motion": "static"}, {"camera_motion": ""}, {"camera_motion": " Static "}):
             check(f"{family}: no move ({still}) is decided as before and still publishes the flag", decide(still, LTX_CAPS, family=family).mode == "hybrid")
     with_picture = {**move, "image_b64": B64}
-    claimed = {**LTX_CAPS, routing.FIRST_FRAME_CAPABILITY: "e2e_verified"}
+    # a first picture is taken through the core's own picture stage (ltx.picture_encode); ltx.first_frame alone only means the core consumes a
+    # latent something else encoded, which nothing does now (handoff section 1B)
+    claimed = {**LTX_CAPS, routing.PICTURE_ENCODE_CAPABILITY: "e2e_verified"}
     held = decide(with_picture, claimed)
     check("a move with a first picture the core holds stays on the engine (the Director's row is drawn once a picture is there)",
           held.mode == "hybrid" and held.first_frame is True and held.camera_motion is True, held.reason[:200])
     unheld = decide(with_picture, LTX_CAPS)
-    check("...and a first picture the core does not hold still goes to the worker, naming the picture (the move is not the reason)",
+    check("...and a first picture the core does not hold is refused, naming the picture (the move is not the reason)",
           unheld.mode == "legacy" and "first frame" in unheld.reason and "camera" not in unheld.reason, unheld.reason[:200])
 
-    # a route that does not declare it refuses the move by name, exactly as before
+    # the H3 entries declare no camera flag: their pre-stage folds the move into the prompt the ids are made from (M1-060), so the route takes
+    # the job and publishes nothing for the page
     for family, caps in (("h3_eros", H3_CAPS), ("h3_fl2va_w4a8", H3_CAPS)):
-        refused = decide(move, caps, family=family)
-        check(f"{family}: the H3 route still sends a camera move to the worker and names it", refused.mode == "legacy" and "the camera move 'zoom_in'" in refused.reason
-              and "is not defined by this route" in refused.reason and refused.camera_motion is False and "camera_motion" not in refused.as_dict(), refused.reason[:200])
+        taken = decide(move, caps, family=family)
+        check(f"{family}: the H3 route takes a camera move and publishes no camera flag", taken.mode == "hybrid" and taken.camera_motion is False
+              and "camera_motion" not in taken.as_dict(), taken.reason[:200])
         check(f"{family}: no move is decided as before", decide({}, caps, family=family).mode == "hybrid" and decide({"camera_motion": "static"}, caps, family=family).mode == "hybrid")
     entry = dict(entry_of("ltx25_distilled", "linux+sm120+single"))
     without = {**entry, "accepts": {k: v for k, v in entry["accepts"].items() if k != "camera_motion"}}
@@ -116,7 +153,7 @@ def section_route() -> None:
                                    inputs=routing.job_inputs(move))
         absent_static = routing.route_for("ltx25_distilled", "ltx25_distilled", hardware=NVIDIA, core_capabilities=LTX_CAPS, manifest_path=path,
                                           inputs=routing.job_inputs({"camera_motion": "static"}))
-    check("an LTX entry that does not declare the move sends it to the worker with the core's own sentence, and publishes nothing",
+    check("an LTX entry that does not declare the move is refused with the core's own sentence (the job ends at the dispatch), and publishes nothing",
           absent.mode == "legacy" and "the camera move 'zoom_in' is not defined by this route" in absent.reason and absent.camera_motion is False
           and "camera_motion" not in absent.as_dict(), absent.reason[:240])
     check("...and the still camera is no move on a route that does not declare it", absent_static.mode == "hybrid")
@@ -175,128 +212,51 @@ def section_spec() -> None:
           spec_of({"camera_motion": "zoom_in"}).get("camera_motion") == "zoom_in")
 
 
-# ------------------------------------------------------------------------------------------------ E. the dispatch, through a mock core
-EROS_ID = "10Eros_Max_H3_FL2VA-NVFP4-HQ"                           # resolve_family() takes the checkpoint's id: this one is the H3 Eros family's
-
-
-class _Dispatch:
-    """The dispatch through a live mock core, with the text stage's encoder injected: ``run(job)`` is one job through ``dispatch_generate`` and ``seen`` is what the
-    text stage was handed (the prompt it would tokenise or encode, and the move still on the job)."""
-
-    def __enter__(self):
-        from app.engine.ipc import mock_core, protocol as P
-        self.mock_core, self.P = mock_core, P
-        self.root = Path(tempfile.mkdtemp(prefix="camera_move_dispatch_"))
-        self.seen: list[dict] = []
-        self.ended: list[str] = []
-        self.real_text, self.real_flush = bridge.hybrid_prestage, bridge._flush_worker_vram
-
-        def text_encode(job, note=None):
-            self.seen.append({"job_id": job.get("job_id"), "prompt": job.get("prompt"), "camera_motion": job.get("camera_motion")})
-            return {"text_hidden_states": ff.np.ones((1, 4, 8), dtype="<f4"), "negative_text_hidden_states": ff.np.zeros((1, 4, 8), dtype="<f4"),
-                    "prompt": job.get("prompt"), "family": "ltx25_distilled"}
-
-        bridge.hybrid_prestage = lambda job, *, emit, **_k: self.real_text(job, emit=emit, encode=text_encode, flush=lambda note=None: {"policy": "injected"}, staging_root=self.root)
-        routing.connected_core_capabilities(refresh=True)
-        return self
-
-    def __exit__(self, *exc) -> None:
-        bridge.hybrid_prestage, bridge._flush_worker_vram = self.real_text, self.real_flush
-        shutil.rmtree(self.root, ignore_errors=True)
-
-    def run(self, job: dict, caps: dict = LTX_CAPS, hardware: dict = NVIDIA):
-        """(result, the route the job was granted, events, the specs the core received, the job as the caller gave it)."""
-        mock = self.mock_core.MockZethusCore(self.P.control_endpoint(), self.P.event_endpoint(), capabilities=caps, steps=2, step_seconds=0.03)
-        mock.start()
-        time.sleep(0.2)
-        routing.connected_core_capabilities(refresh=True)
-        try:
-            events: list = []
-            given = dict(job)
-            try:
-                result = bridge.dispatch_generate(given, emit=events.append, hardware=hardware)
-            except self.P.NativeCoreUnavailable as exc:
-                # the core is the only executor: a decision it cannot take ends the job inside the dispatch, by the route's own reason
-                result = None
-                self.ended.append(str(exc))
-            route = next((e for e in events if e.get("event") == "route_selected"), {}).get("route", {})
-            return result, route, events, list(mock.received_specs), given
-        finally:
-            mock.stop()
-
-
+# ------------------------------------------------------------------------------------------------ E. the token stage and the dispatch's seams
 BASE = {"model_id": LTX_ID, "prompt": "a lighthouse in fog", "resolution": "640x384", "steps": 2, "seed": 11}
+BRIDGE_SRC = ROOT / "backend" / "app" / "engine" / "engine_bridge.py"
+
+
+def stage(job: dict) -> dict:
+    """What the dispatch's text stage makes of a job: the folded job through the core's own pre-stage, the tokenizer stubbed to record its prompt."""
+    from app.engine import gemma_tokens
+    calls: list = []
+    real_tokens = gemma_tokens.prompt_token_ids
+    gemma_tokens.prompt_token_ids = lambda encoder, prompt, window=gemma_tokens.WINDOW: (calls.append(prompt) or [2, 11, 12])
+    try:
+        staged = bridge.core_text_prestage(bridge.fold_camera_move(job), emit=None, flush=lambda note: {"policy": "injected"}, encoder_file="enc.safetensors")
+    finally:
+        gemma_tokens.prompt_token_ids = real_tokens
+    staged["_tokenizer_saw"] = calls
+    return staged
+
+
+def seams(src: str) -> tuple[bool, bool]:
+    """(the fold precedes both pre-stage calls exactly once, the result returns through the record's stamp) in a copy of the dispatch's source."""
+    body = src[src.index("def _dispatch_generate("):]
+    folds = [m.start() for m in re.finditer(r"^\s*job = fold_camera_move\(job\)\s*$", body, re.M)]
+    stages = [body.index(s) for s in ("core_text_prestage(job, emit=emit)", "hybrid_prestage(job, emit=emit") if s in body]
+    return (len(folds) == 1 and len(stages) == 2 and all(s > folds[0] for s in stages)), "return stamp_camera_record(" in body
 
 
 def section_dispatch() -> None:
-    with _Dispatch() as d:
-        # the move chosen in the Studio
-        result, route, events, specs, given = d.run({**BASE, "job_id": "cm_1", "camera_motion": "zoom_in"})
-        spec = specs[0] if specs else {}
-        check("a job with a move runs on the engine and the route it was granted says it takes the move",
-              result is not None and route.get("mode") == "hybrid" and route.get("camera_motion") is True and len(specs) == 1, json.dumps(route)[:240])
-        check("the text stage is handed the prompt with the words in it and no move (what it tokenises or encodes is what the worker's encoder would read)",
-              d.seen and d.seen[-1]["prompt"] == "a lighthouse in fog, camera pushes in" and d.seen[-1]["camera_motion"] == "", str(d.seen[-1:]))
-        check("the core is handed the move in no field (it would refuse one), and the prompt that was encoded",
-              "camera_motion" not in spec and spec.get("prompt") == "a lighthouse in fog, camera pushes in", str(sorted(spec)))
-        record = (result or {}).get("camera_move") or {}
-        check("the result carries what was typed, what was encoded and the words (the receipt's camera_move)",
-              record.get("move") == "zoom_in" and record.get("prompt_typed") == "a lighthouse in fog" and record.get("prompt_encoded") == "a lighthouse in fog, camera pushes in"
-              and record.get("words") == "camera pushes in" and record.get("applied") is True, str(record))
-        check("the caller's own job still says what the user asked (the dispatch worked on a copy)", given.get("camera_motion") == "zoom_in" and given.get("prompt") == "a lighthouse in fog")
+    src = read(BRIDGE_SRC)
+    fold_first, stamped = seams(src)
+    check("the dispatch folds the move once, before either pre-stage reads the prompt (nothing downstream sees the move or the prompt as typed)",
+          fold_first, str(seams(src)))
+    check("the dispatch returns its result through stamp_camera_record (the receipt carries what was typed, encoded and the words)", stamped)
 
-        # the same words typed, no move chosen: the same job for the core
-        typed_result, typed_route, _e, typed_specs, _g = d.run({**BASE, "job_id": "cm_2", "prompt": "a lighthouse in fog, camera pushes in", "camera_motion": "static"})
-        typed = typed_specs[0] if typed_specs else {}
-        differs = sorted(k for k in (set(spec) | set(typed)) if spec.get(k) != typed.get(k) and k not in ("job_id", "text_hidden_states", "negative_text_hidden_states", "camera_motion"))
-        check("the move chosen and the same words typed in the prompt reach the text stage as one prompt and the core as one job (only the still camera's own field differs)",
-              d.seen[-1]["prompt"] == d.seen[-2]["prompt"] and not differs and typed.get("camera_motion") == "static" and "camera_motion" not in spec, str(differs))
-        check("...and a typed prompt with the still camera has no record (no move was folded)", "camera_move" not in (typed_result or {}) and typed_route.get("camera_motion") is True)
-
-        # the move already in the prompt (a Regenerate of an animated shot)
-        again, _r, _e, _s, _g = d.run({**BASE, "job_id": "cm_3", "prompt": "a lighthouse in fog, camera pushes in", "camera_motion": "zoom_in"})
-        check("a Regenerate (the words already in the prompt, the move still chosen) encodes the prompt once, and the record says the words were there",
-              d.seen[-1]["prompt"] == "a lighthouse in fog, camera pushes in" and (again or {}).get("camera_move", {}).get("already_in_prompt") is True)
-
-        # no move: nothing changes
-        plain, _r, _e, plain_specs, _g = d.run({**BASE, "job_id": "cm_4", "camera_motion": "static"})
-        check("a job with the still camera is untouched: its prompt as typed, the field sent as before, no record",
-              d.seen[-1]["prompt"] == "a lighthouse in fog" and d.seen[-1]["camera_motion"] == "static" and plain_specs and plain_specs[0].get("camera_motion") == "static"
-              and "camera_move" not in (plain or {}), str(d.seen[-1]))
-
-        # an unknown id
-        odd, _r, _e, odd_specs, _g = d.run({**BASE, "job_id": "cm_5", "camera_motion": "wobble"})
-        check("an id the build does not know is dropped (the prompt as typed) and not sent, and the record says it was not applied",
-              d.seen[-1]["prompt"] == "a lighthouse in fog" and odd_specs and "camera_motion" not in odd_specs[0] and (odd or {}).get("camera_move", {}).get("applied") is False)
-
-        # a route that does not take the move: the worker's, and the job is not touched
-        n = len(d.seen)
-        legacy_result, legacy_route, _e, legacy_specs, legacy_given = d.run(
-            {"model_id": EROS_ID, "job_id": "cm_6", "prompt": "a fox", "camera_motion": "zoom_in", "resolution": "832x480"}, caps=H3_CAPS)
-        check("an H3 job with a move ends at the dispatch by the route's reason, naming the move, and nothing is staged or sent",
-              legacy_result is None and d.ended[-1:] == [legacy_route.get("reason")] and legacy_route.get("mode") == "legacy" and "camera move 'zoom_in'" in legacy_route.get("reason", "") and not legacy_specs and len(d.seen) == n,
-              json.dumps(legacy_route)[:240])
-        check("...and the job is left carrying the move and the prompt as typed (nothing folds it: the job has ended)",
-              legacy_given.get("camera_motion") == "zoom_in" and legacy_given.get("prompt") == "a fox" and "_camera_record" not in legacy_given)
-
-    # the core's own text stage tokenises the folded prompt: the ids are those of the worker's words
-    from app.engine import gemma_tokens
-    calls: list = []
-    real_tokens, real_release = gemma_tokens.prompt_token_ids, bridge.release_warm_encoders
-    gemma_tokens.prompt_token_ids = lambda encoder, prompt, window=gemma_tokens.WINDOW: (calls.append(prompt) or [2, 11, 12])
-    bridge.release_warm_encoders = lambda *a, **k: 0
-    try:
-        folded = bridge.fold_camera_move({"model_id": LTX_ID, "job_id": "cm_ids", "prompt": "a lighthouse in fog", "camera_motion": "roll_cw"})
-        staged = bridge.core_text_prestage(folded, emit=None, flush=lambda note: {"policy": "injected"}, encoder_file="enc.safetensors")
-        worker_way = bridge.core_text_prestage({"model_id": LTX_ID, "job_id": "cm_ids2", "prompt": "a lighthouse in fog", "camera_motion": "roll_cw"}, emit=None,
-                                               flush=lambda note: {"policy": "injected"}, encoder_file="enc.safetensors")
-        check("the core's own text stage tokenises the folded prompt, and the ids' digest is the one the worker's way of folding gives (the same words)",
-              calls == ["a lighthouse in fog, camera rolls clockwise", "a lighthouse in fog, camera rolls clockwise"]
-              and staged["staging"]["token_ids_sha256"] == worker_way["staging"]["token_ids_sha256"] and staged["text_token_ids"] == worker_way["text_token_ids"], str(calls))
-        check("...and its receipt names the words that were encoded", staged["staging"]["encoded_prompt"] == "a lighthouse in fog, camera rolls clockwise"
-              and staged["staging"]["prompt"] == "a lighthouse in fog, camera rolls clockwise")
-    finally:
-        gemma_tokens.prompt_token_ids, bridge.release_warm_encoders = real_tokens, real_release
+    move = {"model_id": LTX_ID, "job_id": "cm_ids", "prompt": "a lighthouse in fog", "camera_motion": "roll_cw"}
+    staged = stage(move)
+    check("the core's own text stage tokenises the folded prompt, once",
+          staged["_tokenizer_saw"] == ["a lighthouse in fog, camera rolls clockwise"], str(staged["_tokenizer_saw"]))
+    check("...its receipt names the words that were encoded, and the staged job carries no move (the record of the move rides the result)",
+          staged["staging"]["encoded_prompt"] == "a lighthouse in fog, camera rolls clockwise"
+          and staged["staging"]["prompt"] == "a lighthouse in fog, camera rolls clockwise"
+          and staged["staging"]["camera_motion"] is None)
+    check("the ids ride to the core and nothing else is staged (no hidden states, no text cache)",
+          staged["text_token_ids"] == [2, 11, 12] and staged["hybrid_components"] == []
+          and not any(k in staged for k in ("text_hidden_states", "negative_text_hidden_states")), str(sorted(staged)))
 
 
 # ------------------------------------------------------------------------------------------------ F. mutants
@@ -310,48 +270,41 @@ def section_mutants() -> None:
         ignored = decide(move, LTX_CAPS)
     finally:
         routing._refused_input = real_refused
-    check("MUTANT: the declaration ignored sends every move to the worker (B's check would go red)", ignored.mode == "legacy" and decide(move, LTX_CAPS).mode == "hybrid")
+    check("MUTANT: the declaration ignored refuses every move by name, and the restore takes it again (B's check would go red)",
+          ignored.mode == "legacy" and "the camera move 'zoom_in'" in ignored.reason and decide(move, LTX_CAPS).mode == "hybrid")
 
     eros = {**entry_of("h3_eros", "linux+sm120+single"), "accepts": {**entry_of("h3_eros", "linux+sm120+single")["accepts"], "camera_motion": True}}
     with _one_route_manifest(eros) as path:
         declared = routing.route_for("h3_eros", "h3_eros", hardware=NVIDIA, core_capabilities=H3_CAPS, manifest_path=path, inputs=routing.job_inputs(move))
-    check("MUTANT: the declaration is the entry's, not the family's: an H3 entry that declares the move would take it (A's list of entries would go red)",
-          declared.mode == "hybrid" and declared.camera_motion is True and decide(move, H3_CAPS, family="h3_eros").mode == "legacy")
+    check("MUTANT: the flag published is the entry's declaration, not the family's: an H3 entry that declared the move would publish it (A's list of entries would go red)",
+          declared.mode == "hybrid" and declared.camera_motion is True and decide(move, H3_CAPS, family="h3_eros").camera_motion is False)
 
-    with _Dispatch() as d:
-        bridge.fold_camera_move = lambda j: j                                       # a dispatch that does not fold
-        try:
-            _r, _rt, _e, specs, _g = d.run(job)
-        finally:
-            bridge.fold_camera_move = real_fold
-        check("MUTANT: no fold hands the text stage the prompt as typed and the core a move it refuses (E's checks would go red)",
-              d.seen[-1]["prompt"] == "a lighthouse in fog" and specs and specs[0].get("camera_motion") == "zoom_in")
+    src = read(BRIDGE_SRC)
+    no_fold, _ = seams(src.replace("        job = fold_camera_move(job)\n", "", 1))
+    check("MUTANT: a dispatch without the fold turns the seam check red (the pre-stages would read the move and the prompt as typed)", not no_fold)
+    late_fold, _ = seams(src.replace("        job = fold_camera_move(job)\n", "", 1).replace("            staged = hybrid_prestage(job, emit=emit",
+                                                                                               "            job = fold_camera_move(job)\n            staged = hybrid_prestage(job, emit=emit", 1))
+    check("MUTANT: a fold that comes after a pre-stage turns the seam check red", not late_fold)
+    _, unstamped = seams(src.replace("return stamp_camera_record(", "return (", 1))
+    check("MUTANT: a result that is not stamped turns the stamp check red", not unstamped)
 
-        bridge.fold_camera_move = lambda j: {**real_fold(j), "camera_motion": j.get("camera_motion")}      # a fold that keeps the field
-        try:
-            _r, _rt, _e, specs, _g = d.run(job)
-        finally:
-            bridge.fold_camera_move = real_fold
-        check("MUTANT: a fold that keeps the field sends the core a move it refuses (E's checks would go red)", specs and specs[0].get("camera_motion") == "zoom_in")
-
-        bridge.camera_motion_prompt = lambda prompt, motion: prompt                 # words that append nothing
-        try:
-            _r, _rt, _e, specs, _g = d.run(job)
-        finally:
-            bridge.camera_motion_prompt = real_words
-        check("MUTANT: a fold that appends nothing leaves the prompt as typed (E's checks would go red)", d.seen[-1]["prompt"] == "a lighthouse in fog")
-
-        bridge.stamp_camera_record = lambda result, j: result
-        try:
-            lost, _rt, _e, _s, _g = d.run(job)
-        finally:
-            bridge.stamp_camera_record = bridge_stamp
-        check("MUTANT: a result that is not stamped loses the record (E's check would go red)", "camera_move" not in (lost or {}))
-    check("the originals are back", bridge.fold_camera_move is real_fold and routing._refused_input is real_refused and bridge.camera_motion_prompt is real_words
-          and bridge.stamp_camera_record is bridge_stamp)
-
-
-bridge_stamp = bridge.stamp_camera_record
+    bridge.fold_camera_move = lambda j: j                                       # a dispatch that does not fold
+    try:
+        unfolded = stage(job)
+    finally:
+        bridge.fold_camera_move = real_fold
+    check("MUTANT: no fold still tokenises the words (the text stage appends a move it is still handed) but the receipt keeps the move it was asked for",
+          unfolded["_tokenizer_saw"] == ["a lighthouse in fog, camera pushes in"] and unfolded["staging"]["camera_motion"] == "zoom_in"
+          and "_camera_record" not in unfolded, str(unfolded["staging"]))
+    bridge.camera_motion_prompt = lambda prompt, motion: prompt                 # words that append nothing
+    try:
+        mute = stage(job)
+    finally:
+        bridge.camera_motion_prompt = real_words
+    check("MUTANT: words that append nothing leave the prompt as typed on the ids (E's tokenizer check would go red)",
+          mute["_tokenizer_saw"] == ["a lighthouse in fog"], str(mute["_tokenizer_saw"]))
+    check("the originals are back", bridge.fold_camera_move is real_fold and routing._refused_input is real_refused
+          and bridge.camera_motion_prompt is real_words)
 
 
 def main() -> int:
@@ -359,8 +312,8 @@ def main() -> int:
                            ("D. the spec", section_spec), ("E. the dispatch, through a mock core", section_dispatch), ("F. mutants", section_mutants)):
         print(f"\n== {title}")
         section()
-    print(f"\n{ff.CHECKS['pass']} passed, {ff.CHECKS['fail']} failed")
-    return 1 if ff.CHECKS["fail"] else 0
+    print(f"\n{CHECKS['pass']} passed, {CHECKS['fail']} failed")
+    return 1 if CHECKS["fail"] else 0
 
 
 if __name__ == "__main__":
