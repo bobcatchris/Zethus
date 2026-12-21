@@ -16,6 +16,19 @@
 
 namespace zethus::core::dit2d {
 
+// How a DiT's blocks sat on the card for a run, said three ways because they cost three ways: all of them resident between the steps
+// (full); some resident with a tail streamed through the last set on every step (partial); or the born set alone, streaming every
+// block after the first on every step (streaming).
+enum class Residency { Full, Partial, Streaming };
+inline const char* residency_name(Residency r) noexcept {
+  switch (r) {
+    case Residency::Full: return "full";
+    case Residency::Partial: return "partial";
+    case Residency::Streaming: return "streaming";
+  }
+  return "streaming";
+}
+
 // The K2 DiT: `first`, `txtfusion`, `txtmlp`, `tmlp`/`tproj`, the native K2 blocks and `last`.
 class K2DiT {
  public:
@@ -31,6 +44,20 @@ class K2DiT {
   std::uint32_t block_count() const noexcept;
   std::uint32_t resident_block_count() const noexcept;
   std::uint64_t resident_weight_bytes() const noexcept;
+  // How the blocks sit (Residency), and how many of them go through the streaming set on every step: none when all are resident, and
+  // with a bank every block after its last pinned set.
+  Residency residency() const noexcept;
+  std::uint32_t streamed_block_count() const noexcept;
+  // The tail's ledger, since the DiT was made: how many streamed blocks were staged ahead of their run (H3Block::prefetch, on the copy
+  // stream while the block before ran) and how many were reloaded in place (the device waiting for the upload).
+  std::uint64_t tail_prefetch_count() const noexcept;
+  std::uint64_t tail_reload_count() const noexcept;
+  // Whether a streamed block is staged and not activated yet (between the steps of a run that ended early: never after a step that
+  // returned, which waits for such a copy and forgets it).
+  bool has_tail_prefetch() const noexcept;
+  // What the second weight set takes when the first prefetch makes it, measured on the first set (standby_bytes, 0 for a block that
+  // cannot stream ahead).
+  std::uint64_t standby_bytes() const noexcept;
   // How many times the run loop has applied the adapter stack to a block (diagnostic): a resident
   // block must be adapted once for the object's lifetime, not once per denoise step.
   std::uint64_t adapter_application_count() const noexcept;
@@ -65,6 +92,12 @@ class K2DiT {
   std::unique_ptr<Impl> impl_;
   explicit K2DiT(std::unique_ptr<Impl> impl);
 };
+
+// Whether the Krea 2 DiT's streamed tail is staged ahead of its run (K2DiT::create reads it once): the environment variable
+// ZETHUS_TAIL_PREFETCH, "1" and nothing else. A diagnostic, not a setting: off is the verified path, and no Krea job streams its tail
+// ahead before a device receipt has shown the gain (the mock shows only that it is the same bits). Never with adapters: a streamed
+// block's adapters are folded after a reload in place.
+bool krea_tail_prefetch(const models::AdapterStack* adapters) noexcept;
 
 // How the Krea 2 blocks' four norm vectors go up (BlockOptions::vector_upload) for a job with these adapters. Without any, the block takes
 // the diagnostic's choice (Auto: the environment variable ZETHUS_VECTOR_PACK decides, a knob and not a setting, and the verified separate

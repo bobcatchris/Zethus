@@ -79,6 +79,17 @@ class DitBlock {
   Status reload_with(zethus::h3::BlockWeightSource& source);
   Status reload(const SafetensorsFile& file, std::uint32_t block_index);
 
+  // Weight streaming that overlaps the compute, as H3Block gives it (ABI 1.10): whether the block's layers can stream ahead, a
+  // source's layers and vectors queued on the copy stream into the second set behind `after_mark`, the fence that makes the next run
+  // read that set, what is staged and not activated, forgetting it (the caller waits for the context first), and what the second set
+  // takes.
+  bool can_prefetch() const noexcept;
+  Status prefetch_with(zethus::h3::BlockWeightSource& source, std::uint64_t after_mark);
+  Status activate_prefetched();
+  bool has_prefetched() const noexcept;
+  void discard_prefetched() noexcept;
+  std::uint64_t standby_bytes() const noexcept;
+
   // What the block's norm vectors' uploads have cost the host since it was made (H3Block::VectorStats), and the buffer the run reads the
   // vector `slot` from: as H3Block gives them.
   zethus::h3::H3Block::VectorStats vector_stats() const noexcept;

@@ -569,6 +569,12 @@ h3::BlockOptions::VectorUpload krea_vector_upload(const models::AdapterStack* ad
   return adapters == nullptr ? h3::BlockOptions::VectorUpload::Auto : h3::BlockOptions::VectorUpload::Separate;
 }
 
+bool krea_tail_prefetch(const models::AdapterStack* adapters) noexcept {
+  if (adapters != nullptr) return false;
+  const char* knob = std::getenv("ZETHUS_TAIL_PREFETCH");
+  return knob != nullptr && std::strcmp(knob, "1") == 0;
+}
+
 struct K2DiT::Impl {
   Impl(host::Context& context) : ctx(context) {}
 
@@ -595,6 +601,21 @@ struct K2DiT::Impl {
   const models::AdapterStack* adapters{nullptr};
   mutable std::uint64_t adapter_applications{0};  // run-loop set_adapters calls (diagnostic, see header)
   mutable std::uint32_t adapters_applied_mask{0};  // pinned slots already adapted (blocks <= 28)
+  // The tail staged ahead of its run (ZETHUS_TAIL_PREFETCH, krea_tail_prefetch): the streamed block after each step's first goes up on
+  // the copy stream into the block's second set while the block before it runs, as the H3 transformer streams its blocks (the mark
+  // after the run that read the set being written, the fence, the exchange). Decided once at create; the second set is made by the
+  // first prefetch and only from what the device has free then (tail_refused says it had no room, once).
+  mutable bool tail_ahead{false};
+  mutable bool tail_refused{false};
+  mutable std::uint64_t standby_reader_mark{0};  // the mark after the last run that read the buffers now in the second set
+  mutable std::uint64_t tail_run_mark{0};        // the mark after the run that read the working set last
+  mutable std::uint64_t tail_prefetches{0};      // staged ahead and switched in
+  mutable std::uint64_t tail_reloads{0};         // reloaded in place
+  mutable bool tail_set_made{false};             // the second set is on the card: no headroom question after the first prefetch
+
+  // How many blocks go through the streaming set on every step (streamed_block_count): none when all are resident, and with a bank
+  // every block after its last pinned set.
+  std::uint32_t streamed_block_count() const noexcept;
   mutable std::vector<float> cached_context_in;
   mutable std::vector<float> cached_txt_emb;
   mutable bool free_prompt_weights{false};  // release the prompt-only weights after the text encode
@@ -705,6 +726,9 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   }
   const std::uint64_t after_bank = context.allocation_stats().live_bytes;
   impl->resident_weight_bytes = after_bank > before_b0 ? after_bank - before_b0 : 0;
+  // a tail of two or more blocks is what streaming ahead overlaps (the first streamed block of a step is loaded the original way, and
+  // nothing is staged across a step); the block's layers have to be able to stream, and the diagnostic has to be on
+  impl->tail_ahead = krea_tail_prefetch(adapters) && impl->streamed_block_count() >= 2 && impl->block->can_prefetch();
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
     if (!ml) return std::move(ml).take_error();
@@ -724,6 +748,22 @@ std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
 std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resident_count; }
 std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::uint64_t K2DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
+
+std::uint32_t K2DiT::Impl::streamed_block_count() const noexcept {
+  const bool all = block->resident_ready() && resident_count == block_total;
+  const std::uint32_t pinned = all ? block_total : (block->resident_ready() && resident_count > 1 ? resident_count - 1 : 0);
+  return block_total - pinned;
+}
+
+Residency K2DiT::residency() const noexcept {
+  if (impl_->resident_count >= impl_->block_total) return Residency::Full;
+  return impl_->resident_count > 1 ? Residency::Partial : Residency::Streaming;
+}
+std::uint32_t K2DiT::streamed_block_count() const noexcept { return impl_->streamed_block_count(); }
+std::uint64_t K2DiT::tail_prefetch_count() const noexcept { return impl_->tail_prefetches; }
+std::uint64_t K2DiT::tail_reload_count() const noexcept { return impl_->tail_reloads; }
+bool K2DiT::has_tail_prefetch() const noexcept { return impl_->block->has_prefetched(); }
+std::uint64_t K2DiT::standby_bytes() const noexcept { return impl_->block->standby_bytes(); }
 
 h3::H3Block::VectorStats K2DiT::vector_stats() const noexcept {
   return impl_->block ? impl_->block->vector_stats() : h3::H3Block::VectorStats{};
@@ -960,6 +1000,19 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   const bool all_resident = resident_active && im.resident_count == im.block_total;
   const std::uint32_t pinned_count =
       all_resident ? im.block_total : (resident_active && im.resident_count > 1 ? im.resident_count - 1 : 0);
+  // A step that ends early with a streamed block staged leaves nothing behind: the copy in flight is waited for and the staged set
+  // forgotten, so no later step switches to a set that is half a block. A step that returns normally has none staged (the last streamed
+  // block of a step stages no next one).
+  struct Staged {
+    const Impl& im;
+    explicit Staged(const Impl& owner) : im(owner) {}
+    ~Staged() {
+      if (im.block->has_prefetched()) {
+        (void)im.ctx.synchronize();
+        im.block->discard_prefetched();
+      }
+    }
+  } staged{im};
   for (std::size_t i = 0; i < im.block_total; ++i) {
     const std::uint32_t idx = static_cast<std::uint32_t>(i);
     if (idx < pinned_count) {
@@ -976,12 +1029,19 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
         if (Status s = im.block->use_resident(im.resident_count - 1); !s.ok()) return std::move(s).take_error();
       }
       if (idx != im.loaded_block) {
-        if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
-        im.loaded_block = idx;
-        if (im.adapters != nullptr) {
-          ++im.adapter_applications;
-          if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+        if (im.tail_ahead && im.block->has_prefetched()) {
+          // staged while the block before ran: the compute stream waits for the copy here (the host does not), and the two sets swap
+          if (Status s = im.block->activate_prefetched(); !s.ok()) return std::move(s).take_error();
+          im.standby_reader_mark = im.tail_run_mark;  // the set that just ran is the second set now
+        } else {
+          if (Status s = krea2_reload_block(*im.block, *im.file, idx); !s.ok()) return std::move(s).take_error();
+          ++im.tail_reloads;
+          if (im.adapters != nullptr) {
+            ++im.adapter_applications;
+            if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+          }
         }
+        im.loaded_block = idx;
       }
     }
     std::vector<float> mod(tvec.size());
@@ -995,6 +1055,33 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     if (rope != nullptr) io.rope = rope;
     Result<DitBlockResult> r = im.block->run(io);
     if (!r) return std::move(r).take_error();
+    // The next block is streamed (every block after a pinned one is, and so is every one after a streamed one) and is not the one
+    // already in the streaming slot (a bank's last set holds the step's first streamed block on the first step): its weights go up
+    // now, into the set the block before this one
+      // (read, behind the mark after that run (standby_reader_mark; the set was never read before the first prefetch), so the copy runs
+      // while nothing reads it and the device is still on this block). The second set is one block more on the card, and it is made
+      // only from what the device has free when it is first needed: without a whole set free, the original sequence from here on.
+    if (im.tail_ahead && idx + 1 < im.block_total && idx + 1 != im.loaded_block) {
+      if (!im.tail_set_made) {
+        std::uint64_t free_bytes = 0;
+        if (Result<host::DeviceInfo> info = im.ctx.info(); info) free_bytes = info.value().free_memory_bytes;
+        if (free_bytes < im.block->standby_bytes()) {
+          im.tail_refused = true;
+          im.tail_ahead = false;
+          host::trace_mark("k2_tail_no_room", static_cast<std::uint32_t>(im.block->standby_bytes() >> 20),
+                           static_cast<std::uint32_t>(free_bytes >> 20));
+        }
+      }
+      if (im.tail_ahead) {
+        Result<std::uint64_t> mark = im.ctx.mark();
+        if (!mark) return std::move(mark).take_error();
+        const std::unique_ptr<h3::BlockWeightSource> next = krea_block_source(*im.file, kKrea2, idx + 1);
+        if (Status queued = im.block->prefetch_with(*next, im.standby_reader_mark); !queued.ok()) return std::move(queued).take_error();
+        im.tail_set_made = true;
+        ++im.tail_prefetches;
+        im.tail_run_mark = mark.value();
+      }
+    }
   }
   host_seconds("host: block loop", loop_begun);
   // 6. The final norm/modulation and projection consume the image suffix in place on the device.
@@ -1053,6 +1140,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
 void K2DiT::release_transient() {
   Impl& im = *impl_;
   (void)im.ctx.synchronize();  // queued work may still read the buffers about to go
+  if (im.block) im.block->discard_prefetched();  // and a copy staged for a step that never came is over: nothing is left staged
   const auto release_lin = [](Lin& l) {
     l.dev_w.reset();
     l.dev_b.reset();

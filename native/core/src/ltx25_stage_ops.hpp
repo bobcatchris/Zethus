@@ -590,6 +590,11 @@ class StageOps {
   Result<LinearDevice> allocate_int8_like(const LinearDevice& like, const std::string& what);
   Status refill_int8_layer_async(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                  std::uint32_t want_in, std::uint64_t after_mark);
+  // Whether refill_int8_layer_async would take `w` for the layer whose buffers are `device`: everything it refuses before it queues a
+  // copy (a packed int4 layer, check_int8_layer's counts and ConvRot group, a bias, a shape or group unlike the buffers'). Asked by a
+  // block for every layer before the first of them is queued (H3Block::prefetch), with the message the refill would give.
+  Status check_int8_stream(const std::string& what, const QuantizedLinear& w, const LinearDevice& device, std::uint32_t want_out,
+                           std::uint32_t want_in) const;
   Status upload_into_async(const host::Buffer& dst, DType type, std::span<const float> values, std::uint64_t after_mark);
   // dst[rows, part_rows] at `dst` = the rotated-and-quantized `input` (input_for's, int8 [rows, in]) times rows part_row0 .. part_row0 +
   // part_rows of the layer's weight, scaled by the row scales in `qscale` and the layer's scales for those rows, in `dst_type`: one GEMM and

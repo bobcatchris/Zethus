@@ -733,3 +733,76 @@ ZT_TEST(dit2d_pipeline, a_krea_job_records_its_vectors_uploads_and_the_packed_re
   ZT_CHECK_EQ(again.vectors.uploads, std::uint64_t{4});  // the knob is gone: the verified path
   ZT_CHECK(again.png == separate.png);
 }
+
+// A job's record says how its blocks sat (Residency: full, partial or streaming, with how many streamed) and what its tail did. On
+// the mock a Krea job has no resident budget (no device is described, dit2d_pipeline.cpp), so the born set streams all three blocks
+// each step from the second on: streaming. With the tail's knob every streamed block after the first of a step is staged ahead instead
+// of reloaded in place, and the file is the same bytes.
+ZT_TEST(dit2d_pipeline, a_krea_job_says_how_its_blocks_sat_and_what_its_tail_did) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  struct Render {
+    core::dit2d::Residency residency{core::dit2d::Residency::Full};
+    std::uint32_t resident{0}, streamed{0};
+    std::uint64_t prefetches{0}, reloads{0};
+    std::vector<char> png;
+  };
+  const auto render = [&](const char* name) {
+    const std::filesystem::path out_file = zt::scratch_dir() / name;
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    core::dit2d::PipelineJob job;
+    job.family = "krea_noct";
+    job.width = 32;
+    job.height = 32;
+    job.steps = 2;
+    job.seed = 42;
+    job.text_tokens = 3;
+    job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.01F);
+    job.block_count = 3;
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job);
+    ZT_REQUIRE_OK(res);
+    Render out;
+    out.residency = res.value().residency;
+    out.resident = res.value().blocks_resident;
+    out.streamed = res.value().blocks_streamed;
+    out.prefetches = res.value().tail_prefetches;
+    out.reloads = res.value().tail_reloads;
+    ZT_REQUIRE(std::filesystem::exists(out_file));
+    std::ifstream in(out_file, std::ios::binary);
+    ZT_REQUIRE(in.good());
+    out.png.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    return out;
+  };
+
+  Render serial, ahead;
+  {
+    const ProcessVariable off("ZETHUS_TAIL_PREFETCH", "");
+    serial = render("dit2d_krea_tail_serial.png");
+  }
+  {
+    const ProcessVariable on("ZETHUS_TAIL_PREFETCH", "1");
+    ahead = render("dit2d_krea_tail_ahead.png");
+  }
+  ZT_REQUIRE(serial.residency == core::dit2d::Residency::Streaming);
+  ZT_REQUIRE_EQ(serial.resident, 1u);
+  ZT_REQUIRE_EQ(serial.streamed, 3u);  // the born set streams every block from the second step on, the first included
+  ZT_REQUIRE_EQ(serial.prefetches, std::uint64_t{0});
+  ZT_REQUIRE_EQ(serial.reloads, std::uint64_t{5});  // two streamed blocks a step, and the first of them again from the second step
+  ZT_REQUIRE(ahead.residency == serial.residency);
+  ZT_REQUIRE_EQ(ahead.resident, 1u);
+  ZT_REQUIRE_EQ(ahead.streamed, 3u);
+  ZT_REQUIRE_EQ(ahead.prefetches, std::uint64_t{4});
+  ZT_REQUIRE_EQ(ahead.reloads, std::uint64_t{1});
+  ZT_REQUIRE(ahead.png == serial.png);
+}

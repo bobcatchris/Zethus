@@ -458,9 +458,18 @@ class H3Block {
   // prefetch that finds one not yet activated replaces it (the copies are ordered, so the later block wins), and reload may be called at
   // any time: it synchronizes, which also ends a copy in flight, and touches the set the runs read, not the prefetched one. On an
   // error nothing is staged (has_prefetched is false) and the standby set holds part of the new block, which no run reads.
+  // Every int8 layer's rows and scales and the four vectors are asked for and checked before the first copy is queued and before the
+  // second set is made (can_prefetch says what the block's layers are, not what the source holds): a payload a refill would refuse is
+  // refused here first, by the layer and with the refill's message, and nothing is staged. The NVFP4, 16-bit and W4A8 layers keep their
+  // order (nothing checks them ahead).
   Status prefetch(BlockWeightSource& weights, std::uint64_t after_mark);
   Status activate_prefetched();
   bool has_prefetched() const noexcept;
+  // Forgets a block that was staged and never activated. The caller waits for the context first: a copy still in flight ends there.
+  void discard_prefetched() noexcept;
+  // What the second set takes when the first prefetch makes it: the int8 layers' rows and scales and the vectors, measured on the
+  // working set's buffers. 0 before the block has its layers.
+  std::uint64_t standby_bytes() const noexcept;
   // Whether prefetch would take the block's layers: every layer it reloads is a W8A8 layer (the AdaLN layer not counted while it is skipped).
   // False is what prefetch says as Errc::Unsupported, asked without the attempt.
   bool can_prefetch() const noexcept;

@@ -2364,20 +2364,7 @@ Result<LinearDevice> StageOps::allocate_int8_like(const LinearDevice& like, cons
 
 Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string& what, const QuantizedLinear& w, std::uint32_t want_out,
                                          std::uint32_t want_in, std::uint64_t after_mark) {
-  if (w.packed_int4) {
-    // a convrot_w4a4 layer: its rows are unpacked into the shared scratch at the refill, and the
-    // scratch does not live until the queued upload runs; the block streams in place instead (the sync refill)
-    return make_error(Errc::Unsupported, what + ": a packed int4 layer streams in place; it is not staged ahead");
-  }
-  if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
-  if (!w.bias.empty() || device.bias) {
-    return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it is not streamed ahead");
-  }
-  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
-    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
-                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
-                                                  device.int8 ? "" : " (the layer is not a W8A8 layer)"));
-  }
+  if (Status s = check_int8_stream(what, w, device, want_out, want_in); !s.ok()) return s;
   const auto fail = [&what](Status s) {
     Error e = std::move(s).take_error();
     e.message = what + ": " + e.message;
@@ -2414,6 +2401,25 @@ Status StageOps::refill_int8_layer_async(LinearDevice& device, const std::string
   }
   if (Status s = ctx->upload_async(device.weight, 0, std::as_bytes(w.q), after_mark); !s.ok()) return fail(std::move(s));
   if (Status s = ctx->upload_async(*device.wscale, 0, std::as_bytes(std::span<const float>(w.scale)), after_mark); !s.ok()) return fail(std::move(s));
+  return {};
+}
+
+Status StageOps::check_int8_stream(const std::string& what, const QuantizedLinear& w, const LinearDevice& device, std::uint32_t want_out,
+                                   std::uint32_t want_in) const {
+  if (w.packed_int4) {
+    // a convrot_w4a4 layer: its rows are unpacked into the shared scratch at the refill, and the
+    // scratch does not live until the queued upload runs; the block streams in place instead (the sync refill)
+    return make_error(Errc::Unsupported, what + ": a packed int4 layer streams in place; it is not staged ahead");
+  }
+  if (Status s = check_int8_layer(what, w, want_out, want_in); !s.ok()) return s;
+  if (!w.bias.empty() || device.bias) {
+    return make_error(Errc::Unsupported, what + ": a W8A8 layer with a bias is reloaded in place; it is not streamed ahead");
+  }
+  if (!device.int8 || !device.wscale || device.out != w.out_features || device.in != w.in_features || device.group != w.rotation_group) {
+    return make_error(Errc::InvalidArgument, strf("%s is [%u, %u] with ConvRot group %u, the W8A8 buffers it replaces hold [%u, %u] with group %u%s", what.c_str(),
+                                                  w.out_features, w.in_features, w.rotation_group, device.out, device.in, device.group,
+                                                  device.int8 ? "" : " (the layer is not a W8A8 layer)"));
+  }
   return {};
 }
 

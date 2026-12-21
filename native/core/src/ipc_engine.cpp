@@ -4881,6 +4881,13 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   w.key("height").raw(json_number(res.value().served_height));
   w.key("steps").raw(json_number(res.value().steps_executed));
   w.key("blocks_resident").raw(json_number(res.value().blocks_resident));
+  // How the Krea DiT's blocks sat for the job - "full", "partial" (a tail streamed through the last resident set) or "streaming" (the
+  // born set alone) - how many blocks that tail counted, and its ledger: streamed blocks staged ahead of their run on the copy stream,
+  // and streamed blocks reloaded in place.
+  w.key("residency").value(residency_name(res.value().residency));
+  w.key("blocks_streamed").raw(json_number(res.value().blocks_streamed));
+  w.key("tail_prefetches").raw(json_number(static_cast<double>(res.value().tail_prefetches)));
+  w.key("tail_reloads").raw(json_number(static_cast<double>(res.value().tail_reloads)));
   w.key("model_cache_hit").raw(res.value().model_cache_hit ? "true" : "false");
   w.key("vram_resident_blocks_mb").raw(json_number(static_cast<double>(res.value().resident_weight_bytes) / (1024.0 * 1024.0)));
   w.key("format").value(res.value().format);

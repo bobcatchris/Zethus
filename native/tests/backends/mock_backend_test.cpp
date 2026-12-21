@@ -909,3 +909,39 @@ ZT_TEST(mock_nvfp4, nvfp4_decode_through_context_matches_host_reference) {
   }
 }
 
+
+// ZETHUS_MOCK_UPLOAD_FAIL_ASYNC_AT=k counts the asynchronous uploads alone: the synchronous uploads around them are not counted, so
+// a run whose only asynchronous copies are one class of its own (a streamed block's) can have one of those refused. Like
+// ZETHUS_MOCK_UPLOAD_FAIL_AT, it fails once, after half the bytes, as a device error.
+ZT_TEST(mock_upload_faults, the_asynchronous_uploads_are_refused_on_their_own_count) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  host::Context& ctx = f.ctx();
+  auto dst = ctx.allocate(4096);
+  ZT_REQUIRE_OK(dst);
+  ScopedProcessVariable fault("ZETHUS_MOCK_UPLOAD_FAIL_ASYNC_AT", "3");
+  // an asynchronous copy names the mark taken after the buffer's last use, and the next waits for the one before it
+  const auto asynchronous = [&]() {
+    const auto mark = ctx.mark();
+    ZT_REQUIRE_OK(mark);
+    return ctx.upload_async(dst.value(), 256, std::span<const std::byte>(hundred_bytes), mark.value());
+  };
+  const auto settled = [&]() {
+    ZT_REQUIRE_OK(ctx.fence_uploads());
+    ZT_REQUIRE_OK(ctx.synchronize());
+  };
+  for (int i = 0; i < 6; ++i) ZT_REQUIRE_OK(ctx.upload(dst.value(), 0, std::span<const std::byte>(hundred_bytes)));
+  settled();
+  ZT_REQUIRE_OK(asynchronous());
+  settled();
+  ZT_REQUIRE_OK(asynchronous());
+  settled();
+  Result<void> refused = asynchronous();  // the third asynchronous upload: the synchronous six were not counted
+  ZT_REQUIRE(!refused);
+  ZT_CHECK(refused.error().message.find("injected upload failure") != std::string::npos);
+  settled();
+  ZT_REQUIRE_OK(asynchronous());  // once
+  settled();
+  std::vector<std::byte> back(100);
+  ZT_REQUIRE_OK(ctx.download(dst.value(), 256, std::span<std::byte>(back)));
+  ZT_CHECK(back == hundred_bytes);
+}

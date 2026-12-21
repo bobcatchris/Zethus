@@ -414,9 +414,13 @@ struct H3Block::Impl : StageOps {
   Result<VectorSet> make_vector_set(const std::string& what) const;
   // The four vectors of `weights`, each read and checked against the block's widths: an error names the vector, and comes before any is written.
   Result<Vectors> fetch_vectors(BlockWeightSource& weights);
+  // every int8 layer's payload checked, then the four vectors read and checked (what upload_vectors is given for a prefetch)
+  Result<Vectors> check_prefetch(BlockWeightSource& weights);
+  std::uint64_t second_set_bytes() const noexcept;
   // The vectors of `weights` into `set`: four uploads when separate, one of the packed range when packed; on the copy stream after
   // `after_mark` when `async` (the rule of upload_into_async), synchronously otherwise. Timed into vector_stats_.
   Status upload_vectors(VectorSet& set, BlockWeightSource& weights, bool async, std::uint64_t after_mark);
+  Status upload_vectors(VectorSet& set, const Vectors& values, bool async, std::uint64_t after_mark);  // values already read and checked
 
   // Weight streaming that overlaps the compute (H3Block::prefetch): a second set of the layers' and vectors' buffers, written on the plugin's
   // copy stream while `linears` and `vectors` are read by the run, and swapped in by activate_prefetched.
@@ -452,6 +456,8 @@ struct H3Block::Impl : StageOps {
   Status activate_prefetched();
   // The first layer a prefetch would have to refuse: one that is not a W8A8 layer (the AdaLN layer is passed over while it is skipped).
   std::optional<LinearSlot> unstreamable_layer() const;
+  // The layers asked about a block's kinds: the working set's, or the table's first while none is swapped in.
+  const std::vector<std::optional<LinearDevice>>& asked_layers() const noexcept;
   // Whether prefetch and activate_prefetched leave the layer in slot `i` where it is: the AdaLN layer, while it is skipped.
   bool adaln_left_alone(std::size_t i) const noexcept { return adaln_skipped && i == index_of(LinearSlot::Adaln); }
   // Some layer of the block holds int8 rows that were formed on the device from W4A8 indices (ABI 1.20): its decodes read the resident cache's arenas and the shared scratches, and
@@ -1467,9 +1473,19 @@ Status H3Block::Impl::reload(BlockWeightSource& weights) {
   return {};
 }
 
+// The layers to ask about a block's kinds: the working set's, or the table's first set while none is swapped in (right after
+// make_resident the working set is empty, and every set has the same kinds).
+const std::vector<std::optional<LinearDevice>>& H3Block::Impl::asked_layers() const noexcept {
+  if (linears.size() == kLinearSlotCount) return linears;
+  static const std::vector<std::optional<LinearDevice>> none;
+  return resident_sets_.empty() ? none : resident_sets_[0];
+}
+
 std::optional<LinearSlot> H3Block::Impl::unstreamable_layer() const {
+  const std::vector<std::optional<LinearDevice>>& layers = asked_layers();
+  if (layers.size() != kLinearSlotCount) return static_cast<LinearSlot>(0);  // no layers to speak of: nothing streams
   for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
-    if (!linears[i] || linears[i]->int8) continue;
+    if (!layers[i] || layers[i]->int8) continue;
     if (nvfp4_model) continue;  // streams through the layer's standby, 4-bit or not
     if (adaln_skipped && i == index_of(LinearSlot::Adaln)) continue;  // not read, so not asked to stream
     return static_cast<LinearSlot>(i);
@@ -1483,6 +1499,9 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     return make_error(Errc::Unsupported, strf("H3 block: layer '%s' is not a W8A8 layer, and only a block of W8A8 layers streams ahead of its run",
                                               linear_slot_name(*refused)));
   }
+  // The whole block is checked before a copy is queued or the second set is made (check_prefetch): a block is staged whole or not at all
+  Result<Vectors> values = check_prefetch(weights);
+  if (!values) return std::move(values).take_error();
 
   if (standby_linears.empty()) {  // the second set, shaped like the first; its contents come from the copies below
     const auto abandon = [this](Error e) {
@@ -1572,7 +1591,7 @@ Status H3Block::Impl::prefetch(BlockWeightSource& weights, std::uint64_t after_m
     }
     if (Status s = refill_int8_layer_async(*standby_linears[i], what, quantized.value(), shape.out, shape.in, after_mark); !s.ok()) return s;
   }
-  if (Status s = upload_vectors(standby_vectors, weights, true, after_mark); !s.ok()) return s;  // on the copy stream, into the standby set
+  if (Status s = upload_vectors(standby_vectors, values.value(), true, after_mark); !s.ok()) return s;  // on the copy stream, into the standby set
   standby_ready = true;
   return {};
 }
@@ -1645,6 +1664,8 @@ Status H3Block::Impl::set_adapters(LinearSlot slot, std::span<const LowRankFacto
 Status H3Block::prefetch(BlockWeightSource& weights, std::uint64_t after_mark) { return impl_->prefetch(weights, after_mark); }
 Status H3Block::activate_prefetched() { return impl_->activate_prefetched(); }
 bool H3Block::has_prefetched() const noexcept { return impl_->standby_ready; }
+void H3Block::discard_prefetched() noexcept { impl_->standby_ready = false; }
+std::uint64_t H3Block::standby_bytes() const noexcept { return impl_->second_set_bytes(); }
 bool H3Block::can_prefetch() const noexcept { return !impl_->unstreamable_layer().has_value(); }
 
 Status H3Block::make_resident(std::uint32_t blocks,
@@ -1740,7 +1761,34 @@ Result<VectorSet> H3Block::Impl::make_vector_set(const std::string& what) const 
   return set;
 }
 
+Result<Vectors> H3Block::Impl::check_prefetch(BlockWeightSource& weights) {
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!linears[i] || adaln_left_alone(i) || !linears[i]->int8 || linears[i]->w4a8) continue;
+    const auto slot = static_cast<LinearSlot>(i);
+    const std::string what = strf("layer '%s'", linear_slot_name(slot));
+    Result<ltx25::QuantizedLinear> quantized = weights.linear_quantized(slot);
+    if (!quantized) {
+      Error e = std::move(quantized).take_error();
+      e.message = what + " (a W8A8 layer, which needs the quantized rows): " + e.message;
+      return e;
+    }
+    const LayerShape shape = expected_shape(slot, dims);
+    if (Status s = check_int8_stream(what, quantized.value(), *linears[i], shape.out, shape.in); !s.ok()) return std::move(s).take_error();
+  }
+  return fetch_vectors(weights);
+}
+
 Status H3Block::Impl::upload_vectors(VectorSet& set, BlockWeightSource& weights, bool async, std::uint64_t after_mark) {
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point begun = Clock::now();
+  Result<Vectors> fetched = fetch_vectors(weights);
+  if (!fetched) return std::move(fetched).take_error();
+  vector_stats_.source_ns += static_cast<std::uint64_t>(
+      std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begun).count());
+  return upload_vectors(set, fetched.value(), async, after_mark);
+}
+
+Status H3Block::Impl::upload_vectors(VectorSet& set, const Vectors& values, bool async, std::uint64_t after_mark) {
   using Clock = std::chrono::steady_clock;
   const auto nanoseconds = [](Clock::time_point from, Clock::time_point to) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(to - from).count());
@@ -1748,13 +1796,7 @@ Status H3Block::Impl::upload_vectors(VectorSet& set, BlockWeightSource& weights,
   const auto upload = [&](const host::Buffer& dst, std::span<const std::byte> bytes) {
     return async ? ctx->upload_async(dst, 0, bytes, after_mark) : ctx->upload(dst, 0, bytes);
   };
-  // every vector read and checked before the first is written
-  const Clock::time_point begun = Clock::now();
-  Result<Vectors> fetched = fetch_vectors(weights);
-  if (!fetched) return std::move(fetched).take_error();
-  const Vectors& values = fetched.value();
   const Clock::time_point read = Clock::now();
-  vector_stats_.source_ns += nanoseconds(begun, read);
   if (!packed_vectors) {
     // what upload_into does, with a clock either side of the staging
     Clock::time_point at = read;
@@ -1924,6 +1966,23 @@ Status H3Block::Impl::use_resident(std::uint32_t index) {
 }
 
 bool H3Block::Impl::resident_ready() const noexcept { return !resident_sets_.empty(); }
+
+std::uint64_t H3Block::Impl::second_set_bytes() const noexcept {
+  // what allocate_int8_like and make_vector_set make for the second set: the int8 layers' rows and scales, and the vectors' way up
+  std::uint64_t bytes = packed_vectors ? vector_layout.range_bytes : 0;
+  for (std::size_t i = 0; i < kVectorSlotCount && !packed_vectors; ++i) {
+    bytes += vector_layout.bytes[i] > 16 ? vector_layout.bytes[i] : 16;
+  }
+  // measured on a set that holds its layers: the working one, or the table's first (asked_layers)
+  const std::vector<std::optional<LinearDevice>>& layers = asked_layers();
+  if (layers.size() != kLinearSlotCount) return 0;
+  for (std::size_t i = 0; i < kLinearSlotCount; ++i) {
+    if (!layers[i] || adaln_left_alone(i) || !layers[i]->int8 || layers[i]->w4a8) continue;
+    bytes += layers[i]->weight.size_bytes();
+    if (layers[i]->wscale) bytes += layers[i]->wscale->size_bytes();
+  }
+  return bytes;
+}
 
 Result<H3Block> H3Block::create(host::Context& context, const BlockDims& dims, DType activation, BlockWeightSource& weights,
                                 BlockOptions options, bool with_adaln, bool with_gate) {

@@ -422,6 +422,15 @@ Status DitBlock::make_resident(
 
 Status DitBlock::use_resident(std::uint32_t index) { return impl_->block.use_resident(index); }
 
+bool DitBlock::can_prefetch() const noexcept { return impl_->block.can_prefetch(); }
+Status DitBlock::prefetch_with(BlockWeightSource& source, std::uint64_t after_mark) {
+  return impl_->block.prefetch(source, after_mark);
+}
+Status DitBlock::activate_prefetched() { return impl_->block.activate_prefetched(); }
+bool DitBlock::has_prefetched() const noexcept { return impl_->block.has_prefetched(); }
+void DitBlock::discard_prefetched() noexcept { impl_->block.discard_prefetched(); }
+std::uint64_t DitBlock::standby_bytes() const noexcept { return impl_->block.standby_bytes(); }
+
 H3Block::VectorStats DitBlock::vector_stats() const noexcept { return impl_->block.vector_stats(); }
 
 const host::Buffer& DitBlock::vector_buffer(VectorSlot slot) const { return impl_->block.vector_buffer(slot); }

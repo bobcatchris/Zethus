@@ -265,3 +265,242 @@ ZT_TEST(dit2d_k2_dit, the_blocks_vectors_are_packed_only_when_the_knob_says_so) 
   ZT_CHECK_EQ(dit.value().vector_stats().pack_buffer_bytes, std::uint64_t{50176});
   ZT_CHECK_EQ(dit.value().vector_stats().staging_allocations, std::uint64_t{1});
 }
+
+// What a three-block DiT did over two steps, by its own account.
+struct TailLedger {
+  std::vector<float> out;
+  std::uint32_t resident{0}, streamed{0};
+  Residency residency{Residency::Full};
+  std::uint64_t prefetches{0}, reloads{0};
+};
+
+// The device budget under which K2DiT::create holds `resident` of three blocks: what came before the block on the device (a one-block
+// model's live bytes less its one set), and that many sets and half of one more, so the fit (the floor of the division) is `resident`.
+// A budget and not resident_budget_mb, which the pipeline treats as a floor.
+std::uint64_t budget_holding(std::uint32_t resident) {
+  host::Context probe = mock_context();
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  Result<K2DiT> dit = K2DiT::create(probe, file.value(), 1);
+  ZT_REQUIRE_OK(dit);
+  const std::uint64_t set = dit.value().resident_weight_bytes();
+  ZT_REQUIRE(set > 0);
+  return probe.allocation_stats().live_bytes - set + set * resident + set / 2;
+}
+
+// The tail of a DiT that is not all resident streams through one set of buffers, reloaded in place after a wait for the run that read
+// it, and the device waits for the upload. With ZETHUS_TAIL_PREFETCH=1 (a diagnostic: off until a device receipt has shown the gain) and
+// no adapters, every streamed block after the first of a step is staged ahead instead: its weights are queued on the copy stream as soon
+// as the run before it is queued, into the set the block before that read (H3Block::prefetch behind the mark taken after that run, the H3
+// transformer's sequence), and switched in by the fence. Whatever the residency - all three blocks resident (full), two resident and the
+// third streamed through the second's set (partial), or the born set alone streaming the other two (streaming) - the two ways give the
+// same bits, and the DiT says which residency it has and what its tail did. The first step loads its first streamed block the original
+// way; from the second step on every streamed block is staged ahead, the step's first one behind the last pinned block's run. Nothing is
+// staged across a step.
+ZT_TEST(dit2d_k2_dit, the_tail_streams_ahead_of_its_run_and_is_the_serial_tail_bit_for_bit) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+
+  const auto two_steps = [&](std::uint64_t budget) {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, budget);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run(img, context, 0.8));  // a step before: the tail has been through once
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.4);
+    ZT_REQUIRE_OK(out);
+    TailLedger ledger;
+    ledger.out = std::move(out).value();
+    ledger.resident = dit.value().resident_block_count();
+    ledger.streamed = dit.value().streamed_block_count();
+    ledger.residency = dit.value().residency();
+    ledger.prefetches = dit.value().tail_prefetch_count();
+    ledger.reloads = dit.value().tail_reload_count();
+    return ledger;
+  };
+
+  struct Case {
+    const char* name;
+    std::uint64_t budget;
+    Residency residency;
+    std::uint32_t streamed;
+    std::uint64_t serial_reloads, ahead_prefetches, ahead_reloads;
+  };
+  const std::uint64_t full = budget_holding(3), two = budget_holding(2);
+  const Case cases[] = {
+      {"full", full, Residency::Full, 0, 0, 0, 0},
+      {"partial", two, Residency::Partial, 2, 3, 3, 0},
+      {"streaming", 0, Residency::Streaming, 3, 5, 4, 1},
+  };
+  for (const Case& c : cases) {
+    TailLedger serial, ahead;
+    {
+      const ProcessVariable off("ZETHUS_TAIL_PREFETCH", "");
+      serial = two_steps(c.budget);
+    }
+    {
+      const ProcessVariable on("ZETHUS_TAIL_PREFETCH", "1");
+      ahead = two_steps(c.budget);
+    }
+    ZT_REQUIRE(serial.residency == c.residency);
+    ZT_REQUIRE_EQ(serial.streamed, c.streamed);
+    ZT_REQUIRE(ahead.residency == c.residency);
+    ZT_REQUIRE_EQ(ahead.resident, serial.resident);
+    ZT_REQUIRE_EQ(serial.prefetches, std::uint64_t{0});
+    ZT_REQUIRE_EQ(serial.reloads, c.serial_reloads);
+    ZT_REQUIRE_EQ(ahead.prefetches, c.ahead_prefetches);
+    ZT_REQUIRE_EQ(ahead.reloads, c.ahead_reloads);
+    if (ahead.out != serial.out) {
+      zt::record_failure(__FILE__, __LINE__, strf("%s residency: the tail staged ahead is not the serial tail (%zu against %zu values)",
+                                                  c.name, ahead.out.size(), serial.out.size()));
+    }
+  }
+}
+
+// The second set the tail streams ahead into is one block more on the card, and it is taken only from what the device has free when
+// the first prefetch would make it (the born set's layers and vectors measured, not a share of the bank's budget). A card that holds the
+// model and its working set but not a second set keeps the serial tail from the first step on, without asking again: the model is whole
+// and the steps are the serial steps.
+ZT_TEST(dit2d_k2_dit, a_tail_with_no_room_for_the_second_set_keeps_the_serial_way) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 7) - 3.0F);
+  const std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+  const std::uint64_t two = budget_holding(2);
+
+  std::uint64_t model_bytes = 0, working_set = 0, second_set = 0;
+  {
+    host::Context roomy = mock_context();
+    Result<K2DiT> dit = K2DiT::create(roomy, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    model_bytes = roomy.allocation_stats().live_bytes;
+    second_set = dit.value().standby_bytes();
+    ZT_REQUIRE_OK(dit.value().run(img, context, 0.8));
+    working_set = roomy.allocation_stats().live_bytes - model_bytes;
+  }
+  ZT_REQUIRE(second_set > 0);
+
+  std::vector<float> serial;
+  {
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run(img, context, 0.8));
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.4);
+    ZT_REQUIRE_OK(out);
+    serial = std::move(out).value();
+    ZT_REQUIRE_EQ(dit.value().tail_prefetch_count(), std::uint64_t{0});
+    ZT_REQUIRE_EQ(dit.value().tail_reload_count(), std::uint64_t{3});
+  }
+  // a device that holds the model, its working set and a quarter of a second set
+  const std::uint64_t mib = (model_bytes + working_set + second_set / 4 + (1ull << 20) - 1) >> 20;
+  const std::string size = std::to_string(mib);
+  std::vector<float> tight;
+  {
+    const ProcessVariable small("ZETHUS_MOCK_MEMORY_MB", size.c_str());
+    const ProcessVariable on("ZETHUS_TAIL_PREFETCH", "1");
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run(img, context, 0.8));
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.4);
+    ZT_REQUIRE_OK(out);
+    tight = std::move(out).value();
+    ZT_REQUIRE(dit.value().residency() == Residency::Partial);
+    ZT_REQUIRE_EQ(dit.value().tail_prefetch_count(), std::uint64_t{0});
+    ZT_REQUIRE_EQ(dit.value().tail_reload_count(), std::uint64_t{3});
+  }
+  ZT_REQUIRE(tight == serial);
+}
+
+// A step whose staged copy the device refuses ends with nothing left for the next one: the copy in flight is waited for and what it
+// wrote is forgotten, so the next step never switches to a half-staged set, and it is the step of a model that did not stream ahead.
+// (The mock refuses the seventh asynchronous upload after the knob is new: the first asynchronous uploads of a run are a prefetch's
+// copies, and the synchronous ones around them are not counted.)
+ZT_TEST(dit2d_k2_dit, a_refused_tail_copy_ends_the_step_with_nothing_staged_and_the_next_step_is_whole) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+  const std::uint64_t two = budget_holding(2);
+
+  std::vector<float> after;
+  {
+    const ProcessVariable on("ZETHUS_TAIL_PREFETCH", "1");
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    {
+      const ProcessVariable fault("ZETHUS_MOCK_UPLOAD_FAIL_ASYNC_AT", "7");
+      Result<std::vector<float>> failed = dit.value().run(img, context, 0.8);
+      ZT_REQUIRE(!failed);
+      ZT_CHECK(failed.error().message.find("injected upload failure") != std::string::npos);
+      ZT_CHECK(!dit.value().has_tail_prefetch());
+    }
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    after = std::move(out).value();
+  }
+  std::vector<float> serial;
+  {
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    serial = std::move(out).value();
+  }
+  ZT_REQUIRE(after == serial);
+}
+
+// A step whose activation's fence the device refuses ends the same way: the staged block is not left behind for the next step, which is
+// the step of a model that did not stream ahead. (The mock refuses the first fence of the process, the first activation's: no other
+// fence comes before it.)
+ZT_TEST(dit2d_k2_dit, a_refused_fence_leaves_nothing_staged_and_the_next_step_is_whole) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+  const std::uint64_t two = budget_holding(2);
+
+  std::vector<float> after;
+  {
+    const ProcessVariable on("ZETHUS_TAIL_PREFETCH", "1");
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    {
+      const ProcessVariable fault("ZETHUS_MOCK_FENCE_FAIL_AT", "1");
+      Result<std::vector<float>> failed = dit.value().run(img, context, 0.8);
+      ZT_REQUIRE(!failed);
+      ZT_CHECK(failed.error().message.find("injected fence failure") != std::string::npos);
+      ZT_CHECK(!dit.value().has_tail_prefetch());  // the block that was staged for the activation is not left behind
+    }
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    after = std::move(out).value();
+  }
+  std::vector<float> serial;
+  {
+    host::Context ctx = mock_context();
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, two);
+    ZT_REQUIRE_OK(dit);
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    serial = std::move(out).value();
+  }
+  ZT_REQUIRE(after == serial);
+}

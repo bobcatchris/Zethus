@@ -3088,3 +3088,78 @@ ZT_TEST(h3_w4a8, a_layer_of_a_streamed_block_that_changes_its_form_is_refused_by
   ZT_CHECK(block.value().has_prefetched());
 }
 
+
+
+// W8A8Weights with one norm vector a value short (the vectors are the base's, through it).
+class ShortVectorWeights final : public BlockWeightSource {
+ public:
+  ShortVectorWeights(const BlockDims& d, std::uint64_t seed) : inner_(d, seed) {}
+  Result<ltx25::LinearWeights> linear(LinearSlot slot) override { return inner_.linear(slot); }
+  Result<ltx25::QuantizedLinear> linear_quantized(LinearSlot slot) override { return inner_.linear_quantized(slot); }
+  Result<std::vector<float>> vector(VectorSlot slot) override {
+    Result<std::vector<float>> v = inner_.vector(slot);
+    if (v && slot == VectorSlot::Norm2) v.value().pop_back();
+    return v;
+  }
+
+ private:
+  W8A8Weights inner_;
+};
+
+// ------------------------------------------------------- a prefetch checked whole before it is queued
+//
+// can_prefetch says what the block's layers are, not what a source holds: a layer with a scale short, a bias, a ConvRot group the
+// operations do not have, damaged rows, or a vector a value short is refused by its refill. Refused after the layers before it were
+// queued and the second set was made, that left a half-staged standby set for nothing. Every layer and vector is now asked for and
+// checked first, with the message the refill would have given and by the layer's name, and nothing is queued or allocated.
+ZT_TEST(h3_w8a8, a_prefetch_checks_every_layer_and_vector_before_it_queues_one) {
+  const BlockDims d = w8a8_dims();
+  W8A8Weights good(d, 94);
+  Rig rig(DType::BF16);
+  Result<H3Block> block = make_streaming_block(rig, good, Mode::Auto);
+  ZT_REQUIRE_OK(block);
+  const std::uint64_t held = rig.ctx.allocation_stats().live_bytes;
+  const auto refuses_whole = [&](BlockWeightSource& source, Errc code, const char* layer, const char* text) {
+    const Status status = block.value().prefetch(source, 0);
+    if (status.ok() || status.error().code != code || status.error().message.find(layer) == std::string::npos ||
+        status.error().message.find(text) == std::string::npos) {
+      zt::record_failure(__FILE__, __LINE__, strf("prefetch refusing %s with \"%s\": got %s", layer, text, zt::error_text(status).c_str()));
+    }
+    ZT_CHECK(!block.value().has_prefetched());
+    ZT_CHECK_EQ(rig.ctx.allocation_stats().live_bytes, held);  // no copy queued, no second set made
+  };
+  {
+    W8A8Weights short_scales(d, 95);
+    short_scales.edit = [](LinearSlot slot, ltx25::QuantizedLinear& w) -> Status {
+      if (slot == LinearSlot::Fc2) w.scale.pop_back();
+      return {};
+    };
+    refuses_whole(short_scales, Errc::InvalidArgument, "mlp.fc2", "scales");
+  }
+  {
+    W8A8Weights damaged(d, 96);
+    damaged.edit = [](LinearSlot slot, ltx25::QuantizedLinear&) -> Status {
+      if (slot == LinearSlot::Fc2) return make_error(Errc::Corrupt, "the rows are damaged");
+      return {};
+    };
+    refuses_whole(damaged, Errc::Corrupt, "mlp.fc2", "the rows are damaged");
+  }
+  {
+    W8A8Weights biased(d, 97);
+    biased.biases[index_of(LinearSlot::Fc2)] = std::vector<float>(d.ffn, 0.25F);
+    refuses_whole(biased, Errc::Unsupported, "mlp.fc2", "bias");
+  }
+  {
+    W8A8Weights grouped(d, 98);
+    grouped.groups[index_of(LinearSlot::Fc2)] = 128;
+    refuses_whole(grouped, Errc::Unsupported, "mlp.fc2", "ConvRot group 128");
+  }
+  {
+    ShortVectorWeights short_vector(d, 99);
+    refuses_whole(short_vector, Errc::InvalidArgument, "vector", "expected");
+  }
+  // and the good source goes up whole afterwards, second set and all
+  ZT_REQUIRE_OK(block.value().prefetch(good, 0));
+  ZT_CHECK(block.value().has_prefetched());
+  ZT_CHECK(rig.ctx.allocation_stats().live_bytes > held);
+}

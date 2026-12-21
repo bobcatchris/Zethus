@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "zethus/core/backend_host.hpp"
+#include "zethus/core/dit2d_k2_dit.hpp"
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/models/adapter_stack.hpp"
@@ -94,6 +95,13 @@ struct PipelineOutcome {
   std::uint32_t steps_executed = 0;
   std::uint32_t blocks_resident = 0;
   std::uint64_t resident_weight_bytes = 0;
+  // How the Krea DiT's blocks sat for the job (Residency; full for a job that is not Krea's) and how many of them went through the
+  // streaming set on every step, and its tail's ledger for the job alone: streamed blocks staged ahead of their run on the copy stream
+  // and streamed blocks reloaded in place (both 0 when nothing streamed).
+  Residency residency = Residency::Full;
+  std::uint32_t blocks_streamed = 0;
+  std::uint64_t tail_prefetches = 0;
+  std::uint64_t tail_reloads = 0;
   double duration_ms = 0.0;
   std::size_t peak_memory_bytes = 0;
   std::string format;

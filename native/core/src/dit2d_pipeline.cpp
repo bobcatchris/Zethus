@@ -1015,6 +1015,17 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   }
   const std::uint32_t resident_blocks = model.resident_blocks;
   const std::uint64_t resident_weight_bytes = model.resident_weight_bytes;
+  // How the Krea DiT's blocks sit, and where its tail's ledger stands: a cached model keeps the counts of the jobs before, and the job
+  // reports the difference.
+  Residency residency = Residency::Full;
+  std::uint32_t blocks_streamed = 0;
+  std::uint64_t tail_prefetches_before = 0, tail_reloads_before = 0;
+  if (krea && model.krea_dit) {
+    residency = model.krea_dit->residency();
+    blocks_streamed = model.krea_dit->streamed_block_count();
+    tail_prefetches_before = model.krea_dit->tail_prefetch_count();
+    tail_reloads_before = model.krea_dit->tail_reload_count();
+  }
 
   emit_vram(ctx.value());
   host::trace_mark("dit_ready", resident_blocks, static_cast<std::uint32_t>(resident_weight_bytes >> 20));
@@ -1089,6 +1100,11 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
     host::op_profile_flush();  // the table so far, after every step: a cancelled job leaves its steps' profile behind
   }
   host::trace_mark("denoise_done");
+  std::uint64_t tail_prefetches = 0, tail_reloads = 0;  // the job's own, read while the model is still here
+  if (krea && model.krea_dit) {
+    tail_prefetches = model.krea_dit->tail_prefetch_count() - tail_prefetches_before;
+    tail_reloads = model.krea_dit->tail_reload_count() - tail_reloads_before;
+  }
   // The transformer's stage is its load and its ladder together; what follows (the decoder's buffers) is the decoder's.
   StageLog::merge(dit_route, stage_log.end("transformer", "denoise"));
   stage_log.begin();
@@ -1225,6 +1241,10 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.steps_executed = total_steps - img2img_start_step;
   outcome.blocks_resident = resident_blocks;
   outcome.resident_weight_bytes = resident_weight_bytes;
+  outcome.residency = residency;
+  outcome.blocks_streamed = blocks_streamed;
+  outcome.tail_prefetches = tail_prefetches;
+  outcome.tail_reloads = tail_reloads;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";

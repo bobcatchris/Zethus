@@ -199,23 +199,57 @@ class MockContext final : public DeviceContext {
     return {};
   }
 
+  // ZETHUS_MOCK_FENCE_FAIL_AT=k: the k-th fence_uploads on every mock context after the value is new fails once, the record the faulting
+  // GEMMs give (a device error). The fence is what switches a block staged ahead in (H3Block::activate_prefetched), and a refused one is
+  // what leaves a staged block behind a failed step; dit2d_k2_dit_test asks it.
+  Status fence_uploads() override {
+    const std::string gate = process_env("ZETHUS_MOCK_FENCE_FAIL_AT");
+    if (!gate.empty()) {
+      if (fence_fault_arm_ != gate) {
+        fence_fault_arm_ = gate;
+        fence_fault_left_ = std::atoi(gate.c_str());
+      }
+      if (fence_fault_left_ > 0 && --fence_fault_left_ == 0) {
+        Error e = make_error(Errc::Device, "injected fence failure: the compute stream was not ordered after the copies");
+        e.vendor_api = "mock_fault_injection";
+        e.vendor_code = 4245;
+        return e;
+      }
+    } else {
+      fence_fault_arm_.clear();
+      fence_fault_left_ = 0;
+    }
+    return {};
+  }
+
   // Fault injection for the host tests, in the family of the refused synchronize. ZETHUS_MOCK_UPLOAD_FAIL_AT=k, read at every upload like the
   // mock's other test switches: the k-th upload (synchronous or not) on every mock context of the process after the value is new fails once,
   // as a copy the driver took in pieces and refused the second: its first half is written, the rest is not, and the record is the faulting
   // GEMMs' (a device error). Unset, empty or a value that is not a positive number above zero disarms. h3_block_test (a packed vector range
   // refused half way) and h3_w8a8_block_test (a standby refill refused) are what it exists for.
-  std::optional<Error> refused_upload(void* device_dst, const void* host_src, std::uint64_t bytes) {
-    const std::string gate = process_env("ZETHUS_MOCK_UPLOAD_FAIL_AT");
+  // ZETHUS_MOCK_UPLOAD_FAIL_ASYNC_AT=k is the same fault counted over the asynchronous uploads alone (upload_async), so a run whose
+  // only asynchronous copies are one class of its own (a streamed block's) can have one of them refused; the synchronous ones around them
+  // are not counted. An asynchronous upload answers to both.
+  std::optional<Error> refused_upload(void* device_dst, const void* host_src, std::uint64_t bytes, bool asynchronous) {
+    if (std::optional<Error> e = armed_fault("ZETHUS_MOCK_UPLOAD_FAIL_AT", upload_fault_arm_, upload_fault_left_, device_dst, host_src, bytes)) {
+      return e;
+    }
+    if (!asynchronous) return std::nullopt;
+    return armed_fault("ZETHUS_MOCK_UPLOAD_FAIL_ASYNC_AT", async_fault_arm_, async_fault_left_, device_dst, host_src, bytes);
+  }
+  std::optional<Error> armed_fault(const char* knob, std::string& arm, int& left, void* device_dst, const void* host_src,
+                                   std::uint64_t bytes) {
+    const std::string gate = process_env(knob);
     if (gate.empty()) {
-      upload_fault_arm_.clear();
-      upload_fault_left_ = 0;
+      arm.clear();
+      left = 0;
       return std::nullopt;
     }
-    if (upload_fault_arm_ != gate) {
-      upload_fault_arm_ = gate;
-      upload_fault_left_ = std::atoi(gate.c_str());
+    if (arm != gate) {
+      arm = gate;
+      left = std::atoi(gate.c_str());
     }
-    if (upload_fault_left_ > 0 && --upload_fault_left_ == 0) {
+    if (left > 0 && --left == 0) {
       std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes / 2));
       Error e = make_error(Errc::Device, "injected upload failure: the copy was refused after half its bytes");
       e.vendor_api = "mock_fault_injection";
@@ -289,7 +323,7 @@ class MockContext final : public DeviceContext {
   // The mock has one stream and no staging ring: a copy is a memcpy made at once, so a call is a submission, and the ring's fields of CopyStats
   // stay at zero. Counted where the copy is made, as a device backend counts where it hands the copy to the driver.
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override {
-    if (std::optional<Error> refused = refused_upload(device_dst, host_src, bytes)) return std::move(refused).value();
+    if (std::optional<Error> refused = refused_upload(device_dst, host_src, bytes, false)) return std::move(refused).value();
     std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes));
     ++copies_.sync_uploads;
     copies_.sync_upload_bytes += bytes;
@@ -302,7 +336,7 @@ class MockContext final : public DeviceContext {
   // upload_async request (`calls`) that it makes at once, which satisfies every rule of ABI 1.10.
   Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) override {
     (void)after_mark;
-    if (std::optional<Error> refused = refused_upload(device_dst, host_src, bytes)) return std::move(refused).value();
+    if (std::optional<Error> refused = refused_upload(device_dst, host_src, bytes, true)) return std::move(refused).value();
     std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes));
     ++copies_.calls;
     copies_.bytes += bytes;
@@ -354,6 +388,10 @@ class MockContext final : public DeviceContext {
   int sync_fault_left_{0};       // synchronizes left until the armed one fails
   std::string upload_fault_arm_;  // ZETHUS_MOCK_UPLOAD_FAIL_AT as last read (refused_upload, above)
   int upload_fault_left_{0};      // uploads left until the armed one fails
+  std::string async_fault_arm_;   // ZETHUS_MOCK_UPLOAD_FAIL_ASYNC_AT as last read
+  int async_fault_left_{0};
+  std::string fence_fault_arm_;   // ZETHUS_MOCK_FENCE_FAIL_AT as last read (fence_uploads, above)
+  int fence_fault_left_{0};
   CopyStats copies_;             // what this context's copies cost (copy_stats, above)
 };
 
