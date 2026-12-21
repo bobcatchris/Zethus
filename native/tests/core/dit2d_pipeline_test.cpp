@@ -2,6 +2,7 @@
 // loads no model and writes no image; it must return Errc::Unsupported, never a fabricated outcome (the old
 // no-op stub reported a fixed 2 GB peak and "png"). These pins catch a revert to fake outputs. Host code only:
 // zethus_dit2d links models + runtime, so no checkpoint, no card and no plugin.
+#include "adapter_fixture.hpp"
 #include "zt_test.hpp"
 
 #include <cstdlib>
@@ -805,4 +806,66 @@ ZT_TEST(dit2d_pipeline, a_krea_job_says_how_its_blocks_sat_and_what_its_tail_did
   ZT_REQUIRE_EQ(ahead.prefetches, std::uint64_t{4});
   ZT_REQUIRE_EQ(ahead.reloads, std::uint64_t{1});
   ZT_REQUIRE(ahead.png == serial.png);
+}
+
+// The cache key is the model's identity, exactly: another strength is another model even where the old key's six decimals read
+// the same (std::to_string), and an adapter file replaced in place is another adapter. A file stands for its contents by size and
+// last-write time: the checkpoint is not hashed on every hit.
+ZT_TEST(dit2d_pipeline, the_model_cache_key_takes_the_adapters_exactly_and_the_files_as_they_are) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("qwen21_base");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "qwen_2_1" / "qwen-image-2.1-turbo-int8-convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.checkpoint_root = files.transformer.parent_path();
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  // a rank-2 PEFT adapter on block 0's img_mlp.out, as dit2d_adapter_test writes it
+  zt::adapter_fixture::Tensor a{"transformer_blocks.0.img_mlp.out.lora_A.weight", "F32", {2, 12288},
+                                std::vector<std::uint8_t>(2 * 12288 * 4)};
+  zt::adapter_fixture::Tensor b{"transformer_blocks.0.img_mlp.out.lora_B.weight", "F32", {4096, 2}, std::vector<std::uint8_t>(4096 * 2 * 4)};
+  for (std::size_t i = 0; i < a.bytes.size() / 4; ++i) {
+    const float v = 0.05F * static_cast<float>(static_cast<int>(i % 13) - 6);
+    std::memcpy(a.bytes.data() + i * 4, &v, 4);
+  }
+  for (std::size_t i = 0; i < b.bytes.size() / 4; ++i) {
+    const float v = 0.05F * static_cast<float>(static_cast<int>(i % 11) - 5);
+    std::memcpy(b.bytes.data() + i * 4, &v, 4);
+  }
+  const std::filesystem::path lora = zt::adapter_fixture::write_safetensors(zt::scratch_dir() / "dit2d_pipeline_key_lora.safetensors", {a, b});
+
+  core::dit2d::PipelineJob job;
+  job.family = "qwen21_base";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 4096, 0.01F);
+  job.block_count = 1;
+  job.cache_model = true;
+  const auto run = [&](bool with_adapter, double strength) {
+    job.adapters.clear();
+    if (with_adapter) job.adapters.push_back({"one", lora, strength, 2, 0.0});
+    const Result<core::dit2d::PipelineOutcome> out = pipe.run(job);
+    ZT_REQUIRE_OK(out);
+    return out.value().model_cache_hit;
+  };
+  ZT_CHECK(!run(true, 1.0));                    // the cold job
+  ZT_CHECK(run(true, 1.0));                     // the same model again
+  const double near_one = 1.0 + 4e-7;           // std::to_string reads "1.000000" for it, as it does for 1.0
+  if (run(true, near_one)) {
+    zt::record_failure(__FILE__, __LINE__, "another strength was served the first one's model: the key rounded it");
+  }
+  ZT_CHECK(run(true, near_one));
+  // the adapter file replaced in place (its time moved on): another adapter
+  std::filesystem::last_write_time(lora, std::filesystem::file_time_type::clock::now() + std::chrono::hours(1));
+  if (run(true, near_one)) {
+    zt::record_failure(__FILE__, __LINE__, "a replaced adapter file was served the old one's model: the key knew only its path");
+  }
+  ZT_CHECK(!run(false, 0.0));                   // and no adapter at all is another key
 }

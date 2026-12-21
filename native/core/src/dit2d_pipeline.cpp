@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -150,6 +151,26 @@ struct CachedModel {
     return ctx ? ctx->allocation_stats().peak_live_bytes : 0;
   }
 };
+
+// A file as it is on disk, for the cache key: its size and its last-write time, "?" when it cannot be asked (the path stands alone
+// then). The contents are not hashed: the checkpoint is gigabytes, and this is read on every job.
+std::string file_identity(const std::filesystem::path& path) {
+  std::error_code ec;
+  const std::uintmax_t size = std::filesystem::file_size(path, ec);
+  if (ec) return "?";
+  const std::filesystem::file_time_type written = std::filesystem::last_write_time(path, ec);
+  if (ec) return "?";
+  return std::to_string(size) + ":" + std::to_string(written.time_since_epoch().count());
+}
+
+// A floating-point setting exactly, as its bits: std::to_string's six decimals read 1.0 and 1.0000004 the same, and the two are
+// another model.
+std::string exact(double value) {
+  std::uint64_t bits = 0;
+  static_assert(sizeof bits == sizeof value, "a double is 64 bits here");
+  std::memcpy(&bits, &value, sizeof bits);
+  return strf("%016llx", static_cast<unsigned long long>(bits));
+}
 
 CachedModel& cached_model() {
   static CachedModel cache;
@@ -928,6 +949,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // here to the end of the denoise stage (and past it when the job caches the model).
   std::string cache_key(spec_.id);
   cache_key += "|"; cache_key += files_.transformer.string();
+  cache_key += "|"; cache_key += file_identity(files_.transformer);  // a checkpoint replaced in place is another model
   cache_key += "|"; cache_key += files_.plugin_dir.string();
   cache_key += "|"; cache_key += files_.backend;
   cache_key += "|"; cache_key += std::to_string(blocks);
@@ -935,9 +957,10 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   cache_key += "|"; cache_key += std::to_string(resident_budget_bytes);
   for (const models::AdapterRequest& a : job.adapters) {
     cache_key += "|"; cache_key += a.name; cache_key += "="; cache_key += a.path.string();
-    cache_key += "@"; cache_key += std::to_string(a.strength);
+    cache_key += "@"; cache_key += file_identity(a.path);  // an adapter file replaced in place is another adapter
+    cache_key += "/"; cache_key += exact(a.strength);
     cache_key += "/"; cache_key += std::to_string(a.declared_rank);
-    cache_key += "/"; cache_key += std::to_string(a.alpha);
+    cache_key += "/"; cache_key += exact(a.alpha);
   }
   CachedModel local_model;
   CachedModel& model = cache_enabled ? cached_model() : local_model;

@@ -103,6 +103,10 @@ Result<Mat> read_mat(const SafetensorsFile& file, const std::string& name) {
 struct Lin {
   Mat w;
   std::vector<float> b;  // empty when the layer has no bias
+  // The adapters folded into dev_w (the text-fusion linears): every device weight made for this layer takes them, at construction
+  // and again whenever release_transient has let the folded one go and the base goes up afresh (ensure_dev_linear).
+  const models::AdapterStack* adapters{nullptr};
+  std::string module;
   mutable std::optional<host::Buffer> dev_w, dev_b;
 };
 
@@ -143,15 +147,17 @@ Result<std::vector<float>> decode_factor_f32(std::span<const std::byte> raw, DTy
 
 Status ensure_dev_linear(host::Context& ctx, const Lin& l);
 
-// Folds each adapter into the layer's device weight once at construction: dev_w += factor * (B @ A)
+// Folds each adapter into the layer's device weight: dev_w += factor * (B @ A)
 // as a single GEMM per adapter. The host triple loop this replaces cost ~100s+ at rank 256 (scalar
 // F32 MACs over every txtfusion linear); the device merge is milliseconds of GEMM plus the uploads.
-Status apply_device_adapters(host::Context& ctx, Lin& dst, std::string_view module,
+// Called by ensure_dev_linear on a device weight it has just made (never on one already folded: a
+// second fold would add the adapters twice), which is at construction and after every transient release.
+Status apply_device_adapters(host::Context& ctx, const Lin& dst, std::string_view module,
                              const models::AdapterStack* adapters) {
   if (adapters == nullptr) return {};
   const std::span<const models::AdapterFactors> layers = adapters->layers(module);
   if (layers.empty()) return {};
-  if (Status s = ensure_dev_linear(ctx, dst); !s.ok()) return s;
+  if (!dst.dev_w) return make_error(Errc::Internal, "dit2d(K2): an adapter fold was asked before the layer's base was on the device");
   for (const models::AdapterFactors& f : layers) {
     if (f.out_features != dst.w.rows || f.in_features != dst.w.cols) {
       return make_error(Errc::InvalidArgument,
@@ -203,7 +209,17 @@ Status ensure_dev_vector(host::Context& ctx, std::span<const float> values, std:
 }
 
 Status ensure_dev_linear(host::Context& ctx, const Lin& l) {
-  if (Status s = ensure_dev_vector(ctx, l.w.v, l.dev_w); !s.ok()) return s;
+  if (!l.dev_w && l.adapters != nullptr) {
+    // The base goes up and the fold goes onto it, exactly once per device weight: the first time, and every time after
+    // release_transient (or free_prompt_weights) let the folded weight go - the host base is the checkpoint's, without the adapters.
+    if (Status s = ensure_dev_vector(ctx, l.w.v, l.dev_w); !s.ok()) return s;
+    if (Status s = apply_device_adapters(ctx, l, l.module, l.adapters); !s.ok()) {
+      l.dev_w.reset();  // nothing half folded stays behind for the next attempt
+      return s;
+    }
+  } else if (Status s = ensure_dev_vector(ctx, l.w.v, l.dev_w); !s.ok()) {
+    return s;
+  }
   return l.b.empty() ? Status{} : ensure_dev_vector(ctx, l.b, l.dev_b);
 }
 
@@ -412,7 +428,12 @@ Result<TextFusionBlockW> read_text_fusion_block(host::Context& ctx, const Safete
     const std::string full = stem + name;
     Result<Lin> l = read_lin(file, full, false);
     if (!l) return std::move(l).take_error();
-    if (Status s = apply_device_adapters(ctx, l.value(), full, adapters); !s.ok()) return std::move(s).take_error();
+    l.value().adapters = adapters;  // the layer carries them: every device weight made for it is the base with them folded in
+    l.value().module = full;
+    // A module with adapters goes on the card here, folded; any other waits for its first use, as it always did.
+    if (adapters != nullptr && !adapters->layers(full).empty()) {
+      if (Status s = ensure_dev_linear(ctx, l.value()); !s.ok()) return std::move(s).take_error();
+    }
     return l;
   };
   Result<Lin> wq = lin(".attn.wq");
@@ -1020,9 +1041,9 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
       // A pinned block's weights never change between steps, so its adapters are folded in once
       // for this object's lifetime; re-applying every step re-uploads every factor per step.
       if (im.adapters != nullptr && !(im.adapters_applied_mask & (1u << idx))) {
-        im.adapters_applied_mask |= (1u << idx);
         ++im.adapter_applications;
         if (Status s = im.block->set_adapters(*im.adapters, idx); !s.ok()) return std::move(s).take_error();
+        im.adapters_applied_mask |= (1u << idx);  // said once the block holds them: a fold that failed is tried again, never remembered as done
       }
     } else {
       if (resident_active && im.resident_count > 1) {

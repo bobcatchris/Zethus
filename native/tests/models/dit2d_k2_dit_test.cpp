@@ -13,9 +13,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <string>
 #include <vector>
 
+#include "adapter_fixture.hpp"
 #include "h3_reference.hpp"
 #include "zethus/core/dit2d_k2_dit.hpp"
 #include "zt_test.hpp"
@@ -24,6 +27,8 @@ namespace {
 
 using namespace zethus;
 using namespace zethus::core::dit2d;
+using zt::adapter_fixture::Tensor;
+using zt::adapter_fixture::write_safetensors;
 
 const std::filesystem::path kK2Checkpoint = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
 const std::filesystem::path kQuantoCheckpoint = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts" / "krea" / "Krea2Turbo_quanto_bf16_int8.safetensors";
@@ -503,4 +508,66 @@ ZT_TEST(dit2d_k2_dit, a_refused_fence_leaves_nothing_staged_and_the_next_step_is
     serial = std::move(out).value();
   }
   ZT_REQUIRE(after == serial);
+}
+
+// A LoRA on a text-fusion linear follows the DiT across its transient releases. The adapters are folded into the layer's device
+// weight; release_transient (every caching job's end, dit2d_pipeline.cpp) lets that weight go, and the next run uploads the base
+// again, which has to take the fold again - or a warm job's text fusion runs without its LoRA. Signed: the cold run is not the run
+// without the adapter, and the warm run is the cold run bit for bit, as is a run that let its prompt weights go mid-job. The text
+// differs from token to token and layer to layer: one value everywhere makes every query and key of the layerwise attention the same.
+ZT_TEST(dit2d_k2_dit, a_warm_run_folds_the_text_fusion_adapters_onto_the_base_it_uploads_again) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  const std::string module = "txtfusion.layerwise_blocks.0.attn.wq";
+  const TensorInfo* w = file.value().index().find(module + ".weight");
+  ZT_REQUIRE(w != nullptr);
+  Tensor a{module + ".lora_A.weight", "F32", {2, w->dims[1]}, std::vector<std::uint8_t>(2 * w->dims[1] * 4)};
+  Tensor b{module + ".lora_B.weight", "F32", {w->dims[0], 2}, std::vector<std::uint8_t>(w->dims[0] * 2 * 4)};
+  for (std::size_t i = 0; i < a.bytes.size() / 4; ++i) {
+    const float v = 0.05F * static_cast<float>(static_cast<int>(i % 13) - 6);
+    std::memcpy(a.bytes.data() + i * 4, &v, 4);
+  }
+  for (std::size_t i = 0; i < b.bytes.size() / 4; ++i) {
+    const float v = 0.05F * static_cast<float>(static_cast<int>(i % 11) - 5);
+    std::memcpy(b.bytes.data() + i * 4, &v, 4);
+  }
+  const std::filesystem::path lora = write_safetensors(zt::scratch_dir() / "dit2d_k2_txtfusion_lora.safetensors", {a, b});
+  models::AdapterRequest request{"txtfusion", lora, 1.0, 2, 0.0};
+  Result<models::AdapterStack> stack = models::AdapterStack::open("krea_noct", kK2Checkpoint.parent_path(), {&request, 1});
+  ZT_REQUIRE_OK(stack);
+  ZT_REQUIRE_EQ(stack.value().layers(module).size(), std::size_t{1});
+
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560);
+  for (std::size_t i = 0; i < context.size(); ++i) context[i] = 0.02F * static_cast<float>(static_cast<int>(i % 11) - 5);
+  std::vector<float> plain;
+  {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(dit);
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    plain = std::move(out).value();
+  }
+  Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1, &stack.value());
+  ZT_REQUIRE_OK(dit);
+  Result<std::vector<float>> cold = dit.value().run(img, context, 0.8);
+  ZT_REQUIRE_OK(cold);
+  dit.value().release_transient();  // what a caching job's end does
+  Result<std::vector<float>> warm = dit.value().run(img, context, 0.8);
+  ZT_REQUIRE_OK(warm);
+  ZT_REQUIRE(cold.value() != plain);  // signed: the adapter is in the cold run
+  if (warm.value() != cold.value()) {
+    zt::record_failure(__FILE__, __LINE__, "the warm run's text fusion lost its adapters: the base went up without the fold");
+  }
+  dit.value().release_transient();
+  dit.value().free_prompt_weights_after_encode(true);  // and a job that lets its prompt weights go mid-job uploads them again too
+  Result<std::vector<float>> freed = dit.value().run(img, context, 0.8);
+  ZT_REQUIRE_OK(freed);
+  if (freed.value() != cold.value()) {
+    zt::record_failure(__FILE__, __LINE__, "the run after the prompt weights were let go lost its adapters");
+  }
 }
