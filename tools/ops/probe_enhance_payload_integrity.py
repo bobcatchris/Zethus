@@ -123,7 +123,6 @@ def main() -> int:
             raise AssertionError("the legacy prompt_plus path ran")
 
         w.torch = no_legacy          # rule 7: the worker that reaches this point must not fall through
-        w._pipeline_cache = None
         echoed = None
         raised_b = ""
         try:

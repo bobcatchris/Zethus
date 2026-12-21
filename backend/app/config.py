@@ -298,8 +298,9 @@ def attention_ran(family: str, frames: int | None = None) -> str:
     """What a job of this family runs for the studio's pick, which is not always the pick.
 
     :func:`attention_for` answers with the chip the user lit, and a receipt that repeated it said a backend had run
-    that never did: Sage is read by no loader here (the engine's loaders set the dense mode, ``_load_h3`` the sparse
-    wiring of its own family), Veda is the wiring of the MiniMax H3 families that ship its predictor and VSA the
+    that never did: Sage was read by no loader of the Python engine (its loaders, which set the dense mode and the H3
+    families' sparse wiring, are deleted, handoff 2026-12-20), Veda is the wiring of the MiniMax H3 families that ship its
+    predictor and VSA the
     FastH3 Omni student's, which runs it whatever is picked. Every other pick of a sparse or quantized chip is a
     request nothing honours, and the job runs the platform's dense mode, as automatic would. The core's own report
     (``attention.ran``) still wins on the terminal event of a core job; this is the label before it exists.
@@ -331,21 +332,17 @@ def sparse_gate_passed(family: str) -> bool:
 
 
 # --- D6 two-stage idle lifecycle (Video Optimization Plan v3 §5.5, Z-189) -----------------------------
-# Stage 1 (180 s idle): DEMOTE - the memory manager's unload_all() frees the VRAM weights while the
-# host keeps them (the pipeline object stays resident; the next same-family job skips the reload).
-# Stage 2 (600 s idle, the existing IDLE_UNLOAD_TIMEOUT_S): EVICT - full release, host RAM freed.
-# A running job is never touched; the demote is one stage of the same idle period, so the 600 s
-# clock runs from the last job, not from the demote.
+# The two stages demoted and then evicted the resident Python pipeline (180 s, 600 s). No pipeline is
+# resident any more (the legacy generator and its cache are deleted, handoff 2026-12-20), so the worker
+# reads neither knob now; they stay as settings so nothing that names them breaks.
 IDLE_DEMOTE_TIMEOUT_S = int(os.environ.get("ZETHUS_IDLE_DEMOTE_TIMEOUT_S", "180"))
-# Free host RAM below which the next load evicts the resident family immediately (plan §5.5 row 4;
-# the load-time check itself sits in PipelineCache.ensure - engine_bridge, not this file).
+# Free host RAM below which a load evicted the resident family (plan §5.5 row 4). Unread for the same reason.
 HOST_RAM_MIN_FREE_GB = float(os.environ.get("ZETHUS_HOST_RAM_MIN_FREE_GB", "8"))
 
 
 # --- Host RAM idle policy (owner msg-007 item 8, Z-034) ----------------------------------------------
-# After this many seconds without a job the worker unloads the resident pipeline, so the 25-40 GB
-# of host RAM the weights hold (and the VRAM their pinned staging locks) goes back to the OS; the
-# next job reloads on demand. 0 disables the unload. ZETHUS_IDLE_UNLOAD_TIMEOUT_S overrides.
+# After this many seconds without a job the worker released the resident Python pipeline. No pipeline
+# is resident any more, so the worker does not read this knob: it exits on IDLE_WORKER_EXIT_S instead.
 IDLE_UNLOAD_TIMEOUT_S = int(os.environ.get("ZETHUS_IDLE_UNLOAD_TIMEOUT_S", "600"))
 # After this many idle seconds the worker process EXITS entirely (Z-095): the HIP runtime on Windows
 # retains ~3.2 GB of committed segments even after a correct unload, and only process exit returns them

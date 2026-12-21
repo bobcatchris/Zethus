@@ -34,10 +34,8 @@ stands in for the model store):
   I. prestage timing (Z-112 item 4, Cursor 19:38) - the prestage wall is named
      per phase (tokenize, noise draw, stage writes, VRAM flush), the total covers
      the named phases, and the dispatch receipt adds the pipe connect
-  J. the demote mechanism (Z-185 commit 1) - ``PipelineCache.demote()`` frees the
-     VRAM blocks and keeps the host weights; the flush reports the policy it ran and
-     defaults to full (Z-819 retired the choice; the worker's pre-stage that would
-     have made it is gone)
+  J. (the demote mechanism, Z-185: gone with the legacy generator's cache, handoff 2026-12-20; the
+     flush keeps its phase and reports the policy it ran)
   K. an H3 row labelled hybrid, through the mock core - the decision carries the
      manifest's split, the core receives the ids and the tape and is asked to decode,
      the post-stage only muxes, the receipt says native with nothing kept on this
@@ -357,22 +355,12 @@ def section_ltx_hybrid_row() -> None:
     (store / "x.safetensors").write_bytes(b"stub")
     original_lora_dir = engine_bridge.lora_dir
     engine_bridge.lora_dir = lambda: store
-    original_instances = engine_bridge.PipelineCache._instances
     real_prestage, real_ttl = engine_bridge.core_text_prestage, _routing.CORE_CAPS_TTL_S
 
-    class FakeCache:
-        def __init__(self):
-            self.key, self.handle = "ltx25_distilled", object()
-
-        def release(self):
-            self.key, self.handle = None, None
-
     try:
-        cached = FakeCache()
-        engine_bridge.PipelineCache._instances = {cached}
         facts = engine_bridge._flush_worker_vram()
-        check("the real flush releases every registered pipeline, collects, and runs the full policy",
-              facts["pipelines_released"] == 1 and facts["gc_collected"] is True and facts["policy"] == "full" and cached.key is None,
+        check("the real flush collects and runs the full policy (no Python pipeline is resident to release)",
+              facts["gc_collected"] is True and facts["policy"] == "full" and not any(key.startswith("pipelines_") for key in facts),
               json.dumps(facts))
 
         job = {"job_id": "hybrid_1", "model_id": LTX_MODEL, "prompt": "a lighthouse", "negative_prompt": "blurry",
@@ -454,7 +442,6 @@ def section_ltx_hybrid_row() -> None:
             _routing.CORE_CAPS_TTL_S = real_ttl
             _routing.reset_core_caps_cache()
     finally:
-        engine_bridge.PipelineCache._instances = original_instances
         engine_bridge.lora_dir = original_lora_dir
         engine_bridge.set_pending_loras([])
         for leftover in store.glob("*"):
@@ -793,83 +780,6 @@ def section_prestage_timing() -> None:
                 shutil.rmtree(directory, ignore_errors=True)
     finally:
         shutil.rmtree(fixture, ignore_errors=True)
-
-
-def section_z185_demote() -> None:
-    """J, Z-185 commit 1: the demote mechanism. ``PipelineCache.demote()`` frees the VRAM
-    blocks through the manager's ``unload_all`` while the host weights and the cache key
-    stay; the flush carries a policy and reports the one it ran."""
-    from app.engine import engine_bridge
-
-    class FakeOffload:
-        def __init__(self, fail=False, no_unload=False):
-            self.calls: list[str] = []
-            self._fail, self._no_unload = fail, no_unload
-
-        def unload_all(self):
-            if self._no_unload:
-                raise AttributeError("no unload_all here")
-            self.calls.append("unload_all")
-            if self._fail:
-                raise RuntimeError("manager refused")
-
-        def release(self):
-            self.calls.append("release")
-
-    class Holder(engine_bridge.PipelineCache):
-        def __init__(self, offloadobj):
-            super().__init__()
-            self.key = "ltx25_distilled"
-            self.handle = {"offloadobj": offloadobj}
-
-    # a healthy demote: VRAM freed through the manager, key + handle intact, release not called
-    off = FakeOffload()
-    cache = Holder(off)
-    engine_bridge.PipelineCache.demote(cache)
-    check("demote calls the manager's unload_all and keeps the cache key and handle",
-          off.calls == ["unload_all"] and cache.key == "ltx25_distilled"
-          and cache.handle is not None, str(off.calls))
-    engine_bridge.PipelineCache.demote(cache)
-    check("demote is repeatable on the same resident handle",
-          off.calls == ["unload_all", "unload_all"], str(off.calls))
-    # refusals: no handle, manager raises, manager without unload_all
-    empty = engine_bridge.PipelineCache()
-    check("demote on an empty cache is False", engine_bridge.PipelineCache.demote(empty) is False)
-    broken = Holder(FakeOffload(fail=True))
-    check("a manager that refuses to unload reads as not-demoted",
-          engine_bridge.PipelineCache.demote(broken) is False and broken.key is not None)
-    legacy = Holder(FakeOffload(no_unload=True))
-    check("a manager without unload_all is not demoted and nothing is torn down",
-          engine_bridge.PipelineCache.demote(legacy) is False and legacy.handle is not None)
-
-    # release_all under both policies
-    demotable = Holder(FakeOffload())
-    releasable = Holder(FakeOffload())
-    engine_bridge.PipelineCache._instances = {demotable, releasable}
-    facts = engine_bridge.PipelineCache.release_all(policy="demote")
-    check("release_all(demote) demotes without clearing keys",
-          facts["demoted"] == 2 and facts["released"] == 0
-          and demotable.key is not None and releasable.key is not None, json.dumps(facts))
-    facts = engine_bridge.PipelineCache.release_all(policy="full")
-    check("release_all(full) releases and clears",
-          facts["released"] == 2 and demotable.key is None and releasable.handle is None,
-          json.dumps(facts))
-    engine_bridge.PipelineCache._instances = set()
-
-    # the real flush under both policies (torch imports, cuda absent on the probe box)
-    facts = engine_bridge._flush_worker_vram(policy="demote")
-    check("the real flush reports the policy it ran",
-          facts["policy"] == "demote" and "pipelines_demoted" in facts
-          and facts["gc_collected"] is True, json.dumps(facts))
-    facts = engine_bridge._flush_worker_vram()
-    check("the flush default stays full (every pre-Z-185 caller's meaning)",
-          facts["policy"] == "full" and "pipelines_released" in facts, json.dumps(facts))
-
-    # Z-819 (ruling 921/922) retired the demote CHOICE ("ALL NATIVE, NO HYBRID"), and the worker's pre-stage that would have made it
-    # is gone (handoff 2026-12-20): every flush before the core runs the full policy. The mechanism is still in the tree, pinned above.
-    check("the demote floor is the config constant the D6 lifecycle shares",
-          isinstance(engine_bridge.config.HOST_RAM_MIN_FREE_GB, float)
-          and engine_bridge.config.HOST_RAM_MIN_FREE_GB > 0)
 
 
 def section_h3_dispatch() -> None:
@@ -1473,7 +1383,6 @@ def main() -> int:
     section_h3_noise()
     section_h3_prestage()
     section_prestage_timing()
-    section_z185_demote()
     section_h3_dispatch()
     section_z241_staging_release()
     section_z290_attention()

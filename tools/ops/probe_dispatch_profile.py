@@ -1,14 +1,14 @@
 """Z-355: the memory profile is the JOB's own value, set at its dispatch.
 
 `set_profile_for_kind` picks the profile a job runs under (image -> 1, video -> 4, a user override
-wins - AGENTS.md rule 6). Until this slice the only callers were `PipelineCache.ensure` - which
-returns early when the cache key matches, so it **skips the call** - and the cold text encode. A
-native core job and a text-cache hit therefore reported whatever the last load or encode left in the
-module global, and `result.memory_profile` (Z-352) was right for the clips by luck rather than by
-construction.
+wins - AGENTS.md rule 6). Before Z-355 the callers were `PipelineCache.ensure` - which returned early
+when the cache key matched, so it **skipped the call** - and the cold text encode, and a native core
+job reported whatever the last load or encode left in the module global.
 
-The fix is one call at the job's dispatch; this probe pins the policy it applies, so the four cases
-the row names are checked against the config's own rules rather than asserted from reading:
+Z-355 put one call at the job's dispatch; the worker makes it before every job now (the Python
+pipeline cache and the text encode are deleted, handoff 2026-12-20). This probe pins the policy the
+call applies, so the four cases the row names are checked against the config's own rules rather than
+asserted from reading:
 
   A. an image family gets the image default
   B. a video family gets the video default

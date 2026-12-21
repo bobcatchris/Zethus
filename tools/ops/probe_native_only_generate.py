@@ -112,15 +112,16 @@ def model_id_of(family: str) -> str:
 
 # ------------------------------------------------------------------------------------------ tripwires
 class Tripwires:
-    """Every Python model, loader and child of the retired routes, wrapped to raise: one that runs is the failure this probe exists to catch."""
+    """Every Python model, loader and child of the retired routes that the tree still has, wrapped to raise: one that runs is the failure
+    this probe exists to catch. The legacy generator, its cache and its loaders are deleted (handoff 2026-12-20) and named in GONE."""
 
-    NAMES = {
-        "engine_bridge": ("generate",),
-    }
+    NAMES = {}
     # The worker's text encoders, the H3 Python stages and the encode child's text kinds: wrapped where the tree still has one (a trip is the
     # failure this probe exists to catch), and named as gone once the pre-stage stages inputs only (14e, 15z)
     GONE = {
-        "engine_bridge": ("_encode_text_hidden_states_worker", "_encode_text_via_child", "_encode_text_warm", "release_warm_encoders",
+        "engine_bridge": ("generate", "_generate_family", "_solver_for", "PipelineCache", "_LOADERS", "_load_h3", "_load_ltx",
+                          "_load_wan22", "_profile_pipe", "prepare_environment",
+                          "_encode_text_hidden_states_worker", "_encode_text_via_child", "_encode_text_warm", "release_warm_encoders",
                           "warm_encoder_wanted", "warm_encoder_state", "_arm_warm_timer", "_encode_text_only", "_build_text_only_encoder",
                           "_encode_raw_states", "stack_text_states", "_hybrid_flush_policy", "_hybrid_last_family", "_free_host_ram_gb",
                           "_prompt_plus_stage", "upscale", "_upscale_fast", "_load_mosr", "_load_ltx_vae_upscalers",
@@ -148,8 +149,6 @@ class Tripwires:
                 if callable(getattr(self.modules[module], name, None)):       # a name that is a call is wrapped; a stash is only named
                     self.saved[(module, name)] = getattr(self.modules[module], name)
                     setattr(self.modules[module], name, self._trip(f"{module}.{name}"))
-        self.saved[("engine_bridge", "PipelineCache.ensure")] = engine_bridge.PipelineCache.ensure
-        engine_bridge.PipelineCache.ensure = self._trip("engine_bridge.PipelineCache.ensure")
         return self
 
     # whole modules deleted (handoff 2026-12-20): the encode child, whose two sides staged a picture's latents and sampled its own spill
@@ -169,10 +168,7 @@ class Tripwires:
     def __exit__(self, *exc) -> None:
         from app.engine import engine_bridge
         for (module, name), original in self.saved.items():
-            if module == "engine_bridge" and name == "PipelineCache.ensure":
-                engine_bridge.PipelineCache.ensure = original
-            else:
-                setattr(self.modules[module], name, original)
+            setattr(self.modules[module], name, original)
 
 
 def token_double(job, **_k):
@@ -875,13 +871,13 @@ def case_krea_pose(h: Harness) -> None:
           and getattr(eb, "KREA_POSE_PV_UNAVAILABLE", None) and "KREA_POSE_PV_UNAVAILABLE" in inspect.getsource(h.g.check_krea_conditioning)
           and [hit for hit in h.wires.hits if "krea_pose" in hit] == detector_before, json.dumps(h.wires.hits))
     bridge_source = inspect.getsource(eb)
-    check("12j the Python DWPose detector is deleted (app.engine.krea_pose is not importable), and the legacy generator refuses PV by the "
-          "route's own name instead of drawing a photo as V",
+    check("12j the Python DWPose detector is deleted (app.engine.krea_pose is not importable), and the one path left, the pre-stage, "
+          "refuses PV by the route's own name instead of drawing a photo as V (the legacy generator that also refused it is deleted)",
           importlib.util.find_spec("app.engine.krea_pose") is None and "extract_openpose" not in bridge_source
-          and bridge_source.count("raise ValueError(KREA_POSE_PV_UNAVAILABLE)") == 1
-          and "krea_refs.append(_load_ref_image(raw_pose))" in bridge_source,
+          and bridge_source.count("raise HybridStagingRefused(KREA_POSE_PV_UNAVAILABLE)") == 1
+          and "def _generate_family(" not in bridge_source,
           json.dumps({"importable": importlib.util.find_spec("app.engine.krea_pose") is not None,
-                      "legacy_refusals": bridge_source.count("raise ValueError(KREA_POSE_PV_UNAVAILABLE)")}))
+                      "prestage_refusals": bridge_source.count("raise HybridStagingRefused(KREA_POSE_PV_UNAVAILABLE)")}))
 
 
 def case_kept_components(h: Harness) -> None:

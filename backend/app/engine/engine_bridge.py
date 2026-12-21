@@ -1,61 +1,38 @@
-"""Project Zethus Engine Bridge: real model factories for the engine worker.
+"""Project Zethus Engine Bridge: the worker's side of the native route.
 
-Executes generative diffusion pipelines for Wan 2.2 i2v 14B, MiniMax H3 FL2VA /
-10Eros NVFP4, LTX-Video 2.3 / 2.5 distilled 22B, Krea Noct V4 and Qwen Image 2.1 (Turbo and
-base, with Prompt+ and RGBA output) under Zethus' hardware isolation and memory protection rules:
+Every model stage runs in zethus-core. This module is what the worker does around it: it resolves the family, the LoRAs
+and the route, stages a job's inputs (token ids, picture pixels, the noise tape: raw inputs, never a hidden state), hands
+the job to the core over the ipc package, and records what ran (the route, the execution, the attention, the geometry).
 
-* Dedicated VRAM capped strictly at 20.8 GB (21,280 MB), Shared Memory strictly 0.0 MB.
-* Fused RDNA3 kernels (hip_flash, nvfp4_kmajor, wmma) bound to execution graphs.
-* Single-generation hardware mutual exclusion lock.
+* Shared GPU memory is judged at 0.0 MB (``config.VRAM_SHARED_LIMIT_MB``); the worker's monitor cancels a job over it.
+* One generation holds the hardware lock at a time.
+* ``set_environment_defaults()`` (torch-free, called at worker import) puts the launch-time defaults in place.
 
-* ``set_environment_defaults()`` (torch-free, called at worker import so flags are in place before ROCm initializes).
-* ``prepare_environment()`` binds native kernels into the runtime execution namespaces so the code that executes is Zethus' own:
-  - ``app.kernels.hip_flash``            -> ``shared.kernels.hip_flash``
-  - ``app.kernels.*_wmma`` (.pyd)        -> ``shared.kernels.<same module name>``
-  - ``app.kernels.*_veda`` (.pyd)        -> ``shared.kernels.<same module name>``
-  - ``app.quant.nvfp4_qtypes``           -> ``shared.qtypes.nvfp4``
-  - ``app.quant.nvfp4_kmajor``           -> ``models.minimax_h3.nvfp4_kmajor``
-* mmgp Profile 4 (``LowRAM_LowVRAM``) as shipped, the only profile (``config.MEMORY_PROFILE``); the one
-  override is ``pinnedMemory=False`` so no page-locked host memory is booked as shared GPU memory.
-
-A tiny ``wgp`` stub module is registered in ``sys.modules`` because a few
-optional code paths import helpers (``save_model`` etc.) from the orchestrator;
-in the Zethus flow those paths only run when saving quantized copies, so the
-stubs are no-ops.
-
-Cancelling: every pipeline exposes an ``_interrupt`` flag checked inside its
-loops, and the per-step callback raises :class:`GenerationCancelled` the moment
-the worker's cancel flag is observed. ``WanAny2V`` returns ``None`` when its
-interrupt fires, which the worker also treats as a cancellation.
+The legacy Python generator (the Wan 2.2 / MiniMax-H3 / LTX-2 pipelines under the mmgp memory manager, their loaders and
+their cache) is deleted (handoff 2026-12-20): nothing here imports a model, loads a weight or runs a diffusion step.
 """
 from __future__ import annotations
 
 import base64
-import gc
 import io
 import json
 import os
 import sys
-import threading
 import time
-import types
-import weakref
 from pathlib import Path
 
 from typing import TYPE_CHECKING
 
-from .. import config, inpaint
-from . import guide_clip as _guide_clip
+from .. import config
 
 if TYPE_CHECKING:   # Z-306: the quoted return annotation below names routing's RouteDecision; resolve it for checkers
     from .ipc.routing import RouteDecision
 
 __all__ = [
-    "GenerationCancelled", "set_environment_defaults", "prepare_environment",
+    "GenerationCancelled", "set_environment_defaults",
     "resolve_family", "family_catalog", "family_features", "describe_model", "clip_spec", "snap_frames", "served_size",
     "feature_outcome",
     "ROLE_CHECKPOINT", "ROLE_RAW",
-    "PipelineCache", "generate",
     # native bridge (plan sections 3/4): qualification routing and dispatch to zethus-core
     "route_for", "capability_cell", "native_execution_report", "dispatch_generate",
     "stamp_preset_record", "stamp_geometry_record", "core_geometry", "CORE_SIZE_SNAP",
@@ -194,77 +171,6 @@ def set_environment_defaults() -> None:
     _env_done = True
 
 
-_prepared = False
-_prepare_lock = threading.Lock()
-_modules: dict = {}
-
-
-def _dense_attention_mode() -> str:
-    """The attention the legacy engine's shared state starts from, and returns to after a job.
-
-    "flash" on a ROCm build whose card the WMMA kernel suits (gfx11: ``rocm_flash_supported``), else the portable SDPA (owner msg-010): a gfx12 card
-    (RX 9070 XT) used to be sent to the RDNA3 kernel, and a ROCm card that cannot be read gets the SDPA, the path that cannot crash. On a CUDA build
-    "flash" only where the flash_attn package is installed, else the portable SDPA: an NVIDIA board on a venv without flash_attn used to die in the
-    first attention call with "'NoneType' object has no attribute 'flash_attn_varlen_func'". Where the probe itself fails (no torch) the answer
-    stays "flash", the old behaviour.
-    """
-    try:
-        import torch
-        if getattr(torch.version, "hip", None):
-            try:
-                arch = str(torch.cuda.get_device_properties(0).gcnArchName)
-            except Exception:
-                return "sdpa"
-            return "flash" if rocm_flash_supported(arch) else "sdpa"
-        from shared import attention as engine_attention
-        return "flash" if engine_attention.flash_attn is not None else "sdpa"
-    except Exception:
-        return "flash"
-
-
-def prepare_environment() -> dict:
-    """Heavy, idempotent preparation: kernel aliases, allocator, quant handlers."""
-    global _prepared
-    set_environment_defaults()
-    with _prepare_lock:
-        if _prepared:
-            return _modules
-        _install_wgp_stub()
-        _alias_backend_kernels()
-        from .triton_hip_shims import install as install_triton_shims
-        install_triton_shims()       # HIP libdevice *_rn shims: fused RoPE kernels otherwise fail to compile
-        from shared.native_runtime import preload_preferred_libstdcxx
-        preload_preferred_libstdcxx()
-        from shared.cuda_memory import apply_startup_settings
-        apply_startup_settings([], "wgp_config.json")
-        from mmgp import offload, quant_router
-        for handler in ("shared.qtypes.scaled_fp8", "shared.qtypes.nvfp4", "shared.qtypes.bnb_nf4",
-                        "shared.qtypes.nunchaku_int4", "shared.qtypes.nunchaku_fp4",
-                        "shared.qtypes.asym_w4a8_int8", "shared.qtypes.int8_convrot", "shared.qtypes.gguf"):
-            try:
-                quant_router.register_handler(handler)
-            except Exception:
-                pass                      # optional formats; the target families register their own anyway
-        # register_handler() only records a name; it does not import the module. The *file extension*
-        # registry is a separate table filled at import time - shared/qtypes/gguf.py registers ".gguf" on
-        # import - and nothing imports it this early, so a GGUF checkpoint (ltx25_uncensored) was handed
-        # to the safetensors reader and died parsing its header. The reference engine wires this at startup
-        # (wgp.py imports the handler and registers the extension); do the same here.
-        try:
-            from shared.qtypes import gguf as gguf_handler
-            quant_router.register_file_extension("gguf", gguf_handler)
-        except Exception:
-            pass                          # without the 'gguf' package a GGUF family fails at load with its own message
-        # "flash" on ROCm resolves to the WMMA HIP kernel through triton_attention / rocm_tuning
-        offload.shared_state["_attention"] = _dense_attention_mode()
-        offload.shared_state["_attention_fallback"] = _dense_attention_mode()
-        _configure_file_locator()
-        _configure_kernels()
-        _modules.update({"offload": offload, "quant_router": quant_router})
-        _prepared = True
-        return _modules
-
-
 def checkpoint_search_roots() -> list[str]:
     """Where the engine looks for weights it names by relative path (tokenizers, VAEs, upscalers):
     the workspace weight store first — its top level and every category folder, since the workspace
@@ -284,82 +190,6 @@ def checkpoint_search_roots() -> list[str]:
         if text not in roots:
             roots.append(text)
     return roots
-
-
-def _configure_file_locator() -> None:
-    """The engine resolves many files by a relative name through its own locator, whose default search
-    path is ``ckpts`` and ``.`` under the process's working directory (the backend folder here), so
-    ``umt5-xxl/tokenizer_config.json`` and friends were never found. Hand it both weight stores."""
-    from shared.utils import files_locator
-    files_locator.set_checkpoints_paths(checkpoint_search_roots())
-
-
-kernels_in_use: dict = {}
-
-
-def _configure_kernels() -> None:
-    """Select the quantized-linear kernel backends, once per process, before any model loads.
-
-    The int8 and fp8 linears of the checkpoints only run fast, and only return the compute dtype,
-    through these backends. Left unselected the engine falls back to its portable path: every call
-    dequantizes the whole weight, multiplies in fp32 (the scales are stored as fp32) and hands back
-    fp32. That broke the LTX text connectors (fp32 residual against bf16 gate weights) and would run
-    the 19 GB transformers several times slower. On the RDNA3 card "auto" resolves to the WMMA int8
-    GEMM; ``kernels_in_use`` records what was resolved so a job can report which kernels ran it."""
-    from shared.kernels import fp8_backend, int8_backend
-    int8_backend.configure(config.REFERENCE_ENGINE_INT8_KERNELS, 1)
-    fp8_backend.configure(config.REFERENCE_ENGINE_FP8_KERNELS)
-    kernels_in_use.update({"int8": int8_backend._backend,
-                           "fp8": fp8_backend.backend, "fp8_scaled": fp8_backend.scaled_backend})
-
-
-def _install_wgp_stub() -> None:
-    """The reference packages import a few helpers from the wgp orchestrator in optional
-    paths (quantized saving, outpainting helpers). The Zethus flow never exercises
-    them; a stub keeps those imports cheap no-ops."""
-    if "wgp" in sys.modules and getattr(sys.modules["wgp"], "__zethus_stub__", False):
-        return
-    stub = types.ModuleType("wgp")
-    stub.__zethus_stub__ = True
-    stub.server_config = {}
-    stub.transformer_quantization = "int8"
-
-    def _noop(*_args, **_kwargs):
-        return None
-
-    stub.save_model = lambda *_a, **_k: False
-    stub.save_quantized_model = _noop
-    stub.save_path = _noop
-    stub.get_outpainting_dims = _noop
-    stub.get_model_def = _noop
-    stub.test_class_i = lambda *_a, **_k: False
-    sys.modules["wgp"] = stub
-
-
-def _alias(name: str, module) -> None:
-    sys.modules[name] = module
-
-
-def _alias_backend_kernels() -> None:
-    """The backend carries the native kernel suite; register those modules into runtime aliases."""
-    import app.kernels.hip_flash as backend_hip_flash
-    _alias("shared.kernels.hip_flash", backend_hip_flash)
-    from app.kernels import native_module
-    for kind in ("wmma", "veda"):
-        module = native_module(kind)
-        if module is not None:
-            # the runtime resolves each binary under its own module name (the file stem)
-            _alias("shared.kernels." + module.__name__.rpartition(".")[2], module)
-    try:
-        import app.quant.nvfp4_qtypes as backend_nvfp4
-        _alias("shared.qtypes.nvfp4", backend_nvfp4)
-    except Exception:
-        pass
-    try:
-        import app.quant.nvfp4_kmajor as backend_kmajor
-        _alias("models.minimax_h3.nvfp4_kmajor", backend_kmajor)
-    except Exception:
-        pass
 
 
 # ---------------------------------------------------------------------------
@@ -385,7 +215,6 @@ def _ck(name: str) -> str:
 
 
 QWEN21_ENCODER = "Qwen3-VL-8B-Instruct/Qwen3-VL-8B-Instruct_bf16.safetensors"   # shared by both Qwen Image 2.1 checkpoints
-QWEN3_VL_4B_FOLDER = "Qwen3-VL-4B-Instruct"   # config + tokenizer of the P-H3 image text encoder
 
 FAMILY_SPECS: dict[str, dict] = {
     "wan22": {
@@ -1141,7 +970,6 @@ def family_manifest(family: str) -> dict | None:
 
     The manifest's own `family` may use the hyphen spelling (ltx2_5_distilled); the
     routing alias table maps both to the canonical key."""
-    from .ipc import routing
     manifests_dir = config.WORKSPACE_ROOT / "native" / "manifests"
     try:
         mtimes = sorted(p.stat().st_mtime for p in manifests_dir.glob("*.json"))
@@ -1272,15 +1100,6 @@ def effective_route(summary: dict, family: str, core_capabilities: dict | None) 
     return out
 
 
-def _stage_route_record(result) -> dict:
-    """Z-677 (Argon msg-570): the LTX stage route a job took, read from the engine's result. ``{"skip_stage_2": bool}``
-    when the engine reported it (True is the single-pass route: stage 2 skipped), ``{}`` otherwise (every other family,
-    and an engine that does not report it). A reported False is kept, not dropped."""
-    if isinstance(result, dict) and "skip_stage_2" in result:
-        return {"skip_stage_2": bool(result["skip_stage_2"])}
-    return {}
-
-
 def feature_outcome(family: str, job: dict, gen: dict | None = None) -> dict:
     """What happened to the optional Composer features a job asked for (Prompt+, RGBA).
 
@@ -1384,533 +1203,7 @@ def pending_loras() -> list[dict]:
     return list(_pending_loras)
 
 
-def _lora_signature() -> str:
-    return ",".join(f"{entry['name']}:{entry['strength']:g}" for entry in _pending_loras)
-
-
-def _profile_pipe(pipe: dict, loras=None, model_type: str | None = None):
-    """The engine's one memory profile: Profile 4 (LowRAM_LowVRAM), exactly as the memory manager ships it.
-
-    Owner rule (MAILBOX msg-004): every family, generation and test runs on Profile 4. Its offload
-    layout, weight budgets and layer streaming are the profile's own; nothing here, or anywhere else
-    in the engine, tunes them, and ``tools/ops/ci_check.py`` fails the build if something does.
-
-    The single permitted override is ``pinnedMemory=False``. Profile 4 pins the transformer into
-    reserved RAM, and on Windows the driver books every pinned host byte as *shared GPU memory* of
-    the process (measured: 16.8 GB while the 19 GB transformer was pinned, 165 MB dedicated). The
-    shared-memory law and the VRAM guard are judged on that counter, so the blocks stream from
-    pageable RAM instead. With nothing pinned and no smart pinning the profile also creates no
-    staging ring, so no page-locked host memory exists at all.
-
-    The remaining arguments are plumbing, not profile choices: the checkpoints arrive quantized,
-    nothing is compiled and compute runs in bf16. ``loras`` is the job's validated adapter set
-    (Z-114): the profile hooks the transformer module(s) and loads the adapters at load time,
-    which is why a LoRA change reloads."""
-    import torch
-    offload = prepare_environment()["offload"]
-    lora_entries = list(loras or [])
-    lora_targets = [name for name in ("transformer", "transformer2") if name in pipe]
-    hook_targets = lora_targets if (lora_entries and lora_targets) else None
-    profile = offload.profile(pipe, profile_no=config.MEMORY_PROFILE, pinnedMemory=False,
-                              quantizeTransformer=False, compile=False, loras=hook_targets,
-                              convertWeightsFloatTo=torch.bfloat16)
-    if hook_targets:
-        lora_paths = [entry["path"] for entry in lora_entries]
-        lora_multi = [float(entry["strength"]) for entry in lora_entries]
-        resolved_model_type = model_type or ""
-        for target in hook_targets:
-            model = pipe[target]
-            split_map = getattr(model, "split_linear_modules_map", None)
-            preprocess_fn = (
-                (lambda sd, m=model, mt=resolved_model_type: m.preprocess_loras(mt, sd))
-                if hasattr(model, "preprocess_loras")
-                else None
-            )
-            loaded = offload.load_loras_into_model(
-                model,
-                lora_paths,
-                lora_multi=lora_multi,
-                activate_all_loras=True,
-                split_linear_modules_map=split_map,
-                preprocess_sd=preprocess_fn,
-            )
-            errors = getattr(model, "_loras_errors", None) or []
-            if errors:
-                detail = "; ".join(f"{Path(p).name}: {msg}" for p, msg in errors)
-                raise RuntimeError(f"Failed to load LoRA into {target}: {detail}")
-            if len(loaded) != len(lora_paths):
-                raise RuntimeError(f"Loaded {len(loaded)} of {len(lora_paths)} LoRA(s) into {target}")
-    # Z-215: the set the profile was actually given rides on the object it returns, so
-    # "were the adapters attached" is answered from the attach site, not reconstructed.
-    profile._loras_applied = [{"name": entry["name"], "strength": entry["strength"]}
-                              for entry in lora_entries]
-    return profile
-
-
-def _defaults_json(name: str) -> dict:
-    with open(config.REFERENCE_ENGINE_ROOT / "defaults" / f"{name}.json", "r", encoding="utf-8") as fh:
-        return json.load(fh)
-
-
-def _load_wan22(load_note, loras=None) -> dict:
-    import torch
-    from models.wan import WanAny2V
-    from models.wan.configs import WAN_CONFIGS
-    spec = FAMILY_SPECS["wan22"]
-    model_def = _defaults_json("i2v_2_2")["model"]
-    model_def.update({
-        "i2v_2_2": True, "i2v_class": True, "t2v_class": False, "multitalk_class": False,
-        "standin_class": False, "lynx_class": False, "alpha_class": False, "wan_5B_class": False,
-        "vace_class": False, "bernini_class": False, "shotplan": False, "scial2": False,
-        "animate2": False, "riflex": True, "device_explicit": True, "no_steps_skipping": True,
-        "text_encoder_folder": "umt5-xxl",
-        # the engine names this config relative to its own root; the worker runs from the backend folder
-        "config_file": str(config.REFERENCE_ENGINE_ROOT / "models" / "wan" / "configs" / "i2v_2_2.json"),
-    })
-    load_note("wan22: umt5-xxl text encoder")
-    pipeline = WanAny2V(
-        config=WAN_CONFIGS["i2v-14B"],
-        checkpoint_dir=str(config.CKPTS_DIR),
-        model_filename=[_ck(spec["files"]["high"]), _ck(spec["files"]["low"])],
-        submodel_no_list=[1, 2],
-        model_type="i2v_2_2", base_model_type="i2v_2_2",
-        model_def=model_def,
-        text_encoder_filename=_ck(spec["files"]["text_encoder"]),
-        quantizeTransformer=False, dtype=torch.bfloat16, VAE_dtype=torch.float16,
-    )
-    load_note("wan22: high + low 14B transformers")
-    pipe = {"transformer": pipeline.model, "transformer2": pipeline.model2,
-            "text_encoder": pipeline.text_encoder.model, "vae": pipeline.vae.model}
-    offloadobj = _profile_pipe(pipe, loras, model_type="i2v_2_2")
-    return {"family": "wan22", "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
-            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
-
-
-def _load_h3(family: str, load_note, loras=None) -> dict:
-    # The three MiniMax-H3-Image families are native-only: their routes render 100% in zethus-core and
-    # their checkpoints have no legacy Python pipeline (the legacy H3 handler needs an audio VAE and a
-    # latent upscaler that these still-image models do not ship). A dispatch that lands here means the
-    # native core was not reachable when the route was decided - refuse by name instead of crashing on
-    # a missing file key.
-    if family in ("ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid"):
-        raise RuntimeError(
-            f"{family} is a native-only family: it renders on the zethus-core native route and has no "
-            "legacy Python pipeline. The native core was not reachable when the route was decided; "
-            "start the core (tools/ops/start_zethus.ps1) and generate again.")
-    import torch
-    from models.minimax_h3 import pdd as h3_pdd
-    from models.minimax_h3.minimax_h3_main import model_factory
-    spec = FAMILY_SPECS[family]
-    # Attention is a load-time choice on this family: the Veda sparse path is a separate transformer
-    # wiring plus its trained predictor, so "veda" loads it and "flash" loads the dense one.
-    # config.attention_for() answers with the studio's choice, or the family's own default
-    # (veda for FL2VA, vsa for the FastH3 Omni student). A family that ships no predictor
-    # file can never take the veda wiring, whatever the studio picked globally.
-    veda = config.attention_for(family) == "veda" and "veda_predictor" in spec["files"]
-    transformer_files = [_ck(spec["files"]["transformer"])]
-    if veda:
-        transformer_files.append(_ck(spec["files"]["veda_predictor"]))
-    model_type = spec["model_type"]
-    if veda and family == "h3_fl2va":
-        # the Veda profile the RDNA3 fast paths are keyed on (rocm_tuning): same transformer weights,
-        # sparse attention and the predictor it needs
-        model_type = "minimax_h3_fl2va_veda"
-    elif veda and family == "h3_fl2va_w4a8":
-        model_type = "minimax_h3_fl2va_pruned_veda"  # the pruned FL2VA's Veda profile
-    # the FastH3 Omni student is a Ref2VA PDD pruned model: the reference handler
-    # (minimax_h3_handler.load_model) builds it reference_mode=True with pdd=True, the
-    # distillation schedule PDD_NUM_STEPS/PDD_BLOCK_SIZE (32/4 - the "8" of the 8-step
-    # student is the Euler SAMPLING step count, which gen_defaults carries), and
-    # vsa=True from the model_def's fasth3 flag
-    fasth3 = family in FASTH3_FAMILIES
-    # Argon / ZCode-1: set offload.shared_state["_attention"] to match the loaded sparse wiring
-    # so the Python worker actually runs the sparse Triton kernels (vsa/veda) rather than falling back to flash
-    offload = prepare_environment()["offload"]
-    if fasth3:
-        offload.shared_state["_attention"] = "vsa"
-    elif veda:
-        offload.shared_state["_attention"] = "veda"
-    else:
-        offload.shared_state["_attention"] = _dense_attention_mode()
-    load_note(f"{family}: transformer" + (" + veda predictor" if veda else "")
-              + (" (attention vsa, pdd schedule)" if fasth3
-                 else f" (attention {'veda' if veda else offload.shared_state['_attention']})"))
-    pipeline = model_factory(
-        transformer_files,
-        _ck(spec["files"]["text_encoder"]),
-        dtype=torch.bfloat16,
-        model_type=model_type,
-        qkv_splitting=True,
-        qkv_layout="interleaved",
-        video_vae_filename=spec["files"]["video_vae"],
-        audio_vae_filename=spec["files"]["audio_vae"],
-        latent_upscaler_filename=spec["files"]["latent_upscaler"],
-        veda=veda,
-        **(dict(reference_mode=True, pdd=True,
-                pdd_num_steps=h3_pdd.PDD_NUM_STEPS, pdd_block_size=h3_pdd.PDD_BLOCK_SIZE,
-                vsa=True) if fasth3 else dict(reference_mode=True) if family in REF2VA_FAMILIES else {}),
-    )
-    load_note(f"{family}: video/audio VAE + latent upscaler + Qwen3-VL text encoder")
-    pipe = {"transformer": pipeline.transformer, "vae": pipeline.video_decoder,
-            "video_encoder": pipeline.video_encoder, "audio_vae": pipeline.audio_vae,
-            "text_encoder": pipeline.text_encoder.language_model,
-            "vision_encoder": pipeline.text_encoder.visual,
-            "latent_upscaler": pipeline.latent_upscaler}
-    offloadobj = _profile_pipe(pipe, loras, model_type=model_type)
-    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
-            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
-
-
-_LTX_VARIANTS = {
-    "ltx25_uncensored": {
-        "defaults": "ltx2_25_22B_uncensored_q6_k", "base": "ltx2_25_22B",
-        "model_type": "ltx2_25_22b_uncensored_q6_k", "pipeline": "distilled",
-    },
-    "ltx23_uncensored": {
-        "defaults": "ltx2_22b_uncensored_q6_k", "base": "ltx2_22B",
-        "model_type": "ltxv23_uncensored_v1_4_q6_k", "pipeline": "distilled",
-    },
-    "ltx25_distilled": {
-        "defaults": "ltx2_25_22B_distilled", "base": "ltx2_25_22B",
-        "model_type": "ltx2_25_22B_distilled", "pipeline": "distilled",
-    },
-    "ltx23_distilled": {
-        "defaults": "ltx2_22B_distilled_1_1", "base": "ltx2_22B",
-        "model_type": "ltx2_22B_distilled_1_1", "pipeline": "distilled",
-    },
-    "sulphur": {
-        "defaults": "ltx2_22b_sulphur_dev_fp8mixed", "base": "ltx2_22B",
-        "model_type": "ltx2_22b_sulphur_dev_fp8mixed", "pipeline": "two_stage",
-    },
-}
-
 # Config JSON per base architecture, for checkpoints that carry no embedded ``config`` entry.
-_LTX_FALLBACK_CONFIG_FILES = {
-    "ltx2_25_22B": "ltx2_25_22b_config.json",
-    "ltx2_22B": "ltx2_22b_config.json",
-}
-
-
-def _ltx_fallback_config(base_model_type: str) -> str:
-    """Path of the fallback model config for an LTX architecture.
-
-    Pruned and re-quantized safetensors can leave the loader with an empty config: the 2.3
-    distilled transformer, for one, stores only a base64 copy that the loader never reads,
-    and ``_init_models`` then aborts with "Missing config in transformer checkpoint"."""
-    path = config.REFERENCE_ENGINE_LTX_CONFIGS / _LTX_FALLBACK_CONFIG_FILES[base_model_type]
-    if not path.is_file():
-        raise FileNotFoundError(f"model config missing: {path.name}")
-    return str(path)
-
-
-def _cast_floating(value, dtype, tally: dict):
-    """Cast every floating tensor inside ``value`` (tensor, tuple or list) to ``dtype``; count the casts."""
-    import torch
-    if torch.is_tensor(value):
-        if value.is_floating_point() and value.dtype != dtype:
-            tally["casts"] += 1
-            tally["from"].add(str(value.dtype).replace("torch.", ""))
-            return value.to(dtype)
-        return value
-    if type(value) is tuple:
-        return tuple(_cast_floating(item, dtype, tally) for item in value)
-    if type(value) is list:
-        return [_cast_floating(item, dtype, tally) for item in value]
-    return value
-
-
-def _guard_input_dtype(name: str, module, dtype) -> dict:
-    """Forward pre-hook: the first (hidden-state) input of ``module`` is cast to ``dtype``, the
-    compute dtype the pipeline was built with, before it runs.
-
-    The Gemma hidden states can reach the LTX text projection and connectors in fp32 (the feature
-    extractor normalizes in fp32). Against bf16 / int8-ConvRot weights that either fails as a matmul
-    dtype mismatch or, worse, silently keeps the whole connector in fp32 (``fp32 * bf16`` gate and
-    ``fp32 + bf16`` residual both promote). Casting at the module boundary keeps every op inside
-    the connector in bf16, which is the path those weights were produced for. Masks and other
-    arguments pass through untouched. Returns the tally the hook updates, for probes and logs."""
-    tally = {"name": name, "dtype": str(dtype).replace("torch.", ""), "calls": 0, "casts": 0,
-             "from": set(), "logged": False}
-
-    def pre_hook(_module, args, kwargs):
-        tally["calls"] += 1
-        before = tally["casts"]
-        if args:
-            args = (_cast_floating(args[0], dtype, tally),) + tuple(args[1:])
-        elif "hidden_states" in kwargs:
-            kwargs = dict(kwargs, hidden_states=_cast_floating(kwargs["hidden_states"], dtype, tally))
-        if tally["casts"] != before and not tally["logged"]:
-            tally["logged"] = True
-            print(f"[zethus.engine] {name}: input arrived as {sorted(tally['from'])}, cast to {tally['dtype']}",
-                  flush=True)
-        return args, kwargs
-
-    module.register_forward_pre_hook(pre_hook, with_kwargs=True)
-    return tally
-
-
-def _load_ltx(family: str, load_note, loras=None) -> dict:
-    """One loader for the three LTX-2 families: 2.5 distilled (split video/audio
-    connectors), 2.3 distilled 1.1 and Sulphur-2 dev (single text connector,
-    Sulphur runs the dev two-stage pipeline)."""
-    import torch
-    from models.ltx2.ltx2 import LTX2
-    spec = FAMILY_SPECS[family]
-    files = spec["files"]
-    variant = _LTX_VARIANTS[family]
-    model_def = _defaults_json(variant["defaults"])
-    model_def["model"].update({"architecture": variant["base"]})
-    model_def.update({"ltx2_pipeline": variant["pipeline"]})
-    if "spatial_upscaler" in files:
-        model_def["ltx2_spatial_upscaler_file"] = files["spatial_upscaler"]
-    checkpoint_paths = {
-        "transformer": [_ck(files["transformer"])],
-        "video_vae": _ck(files["video_vae"]),
-        "audio_vae": _ck(files["audio_vae"]),
-        "vocoder": _ck(files["vocoder"]),
-        "text_embedding_projection": _ck(files["text_embedding_projection"]),
-    }
-    if "video_connector" in files:                      # LTX-2.5: split connectors
-        checkpoint_paths["video_embeddings_connector"] = _ck(files["video_connector"])
-        checkpoint_paths["audio_embeddings_connector"] = _ck(files["audio_connector"])
-    else:                                               # LTX-2.3 / Sulphur: single connector
-        checkpoint_paths["text_embeddings_connector"] = _ck(files["text_connector"])
-    if "spatial_upscaler" in files:
-        checkpoint_paths["spatial_upsampler"] = _ck(files["spatial_upscaler"])
-    checkpoint_paths["model_config"] = _ltx_fallback_config(variant["base"])
-    load_note(f"{family}: transformer + VAEs + connectors")
-    gemma_file = _ck(files["text_encoder"])
-    pipeline = LTX2(
-        model_filename=checkpoint_paths["transformer"],
-        model_type=variant["model_type"],
-        base_model_type=variant["base"],
-        model_def=model_def,
-        dtype=torch.bfloat16,
-        VAE_dtype=torch.float16,
-        text_encoder_filename=gemma_file,
-        text_encoder_filepath=str(Path(gemma_file).parent),   # tokenizer/config live beside the ckpt
-        checkpoint_paths=checkpoint_paths,
-    )
-    load_note(f"{family}: gemma text encoder")
-    pipe = {"transformer": pipeline.model, "text_encoder": pipeline.text_encoder,
-            "text_embedding_projection": pipeline.text_embedding_projection,
-            "vae": pipeline.video_decoder, "video_encoder": pipeline.video_encoder,
-            "audio_encoder": pipeline.audio_encoder, "audio_decoder": pipeline.audio_decoder,
-            "vocoder": pipeline.vocoder}
-    if pipeline.spatial_upsampler is not None:
-        pipe["spatial_upsampler"] = pipeline.spatial_upsampler
-    if pipeline.split_text_connectors:
-        pipe["video_embeddings_connector"] = pipeline.text_embeddings_connector.video_embeddings_connector
-        pipe["audio_embeddings_connector"] = pipeline.text_embeddings_connector.audio_embeddings_connector
-    elif getattr(pipeline, "text_embeddings_connector", None) is not None:
-        pipe["text_embeddings_connector"] = pipeline.text_embeddings_connector
-    offloadobj = _profile_pipe(pipe, loras, model_type=variant["model_type"])
-    # The guarded modules come from the `pipe` dict, which already holds the right objects for both
-    # layouts (2.5: separate video/audio connectors, 2.3 and Sulphur: one text connector); the compute
-    # dtype is the one the pipeline was built with (bf16).
-    guards = [_guard_input_dtype(name.replace("_", " "), pipe[name], torch.bfloat16)
-              for name in ("text_embedding_projection", "video_embeddings_connector",
-                           "audio_embeddings_connector", "text_embeddings_connector") if name in pipe]
-    return {"family": family, "pipeline": pipeline, "pipe": pipe, "offloadobj": offloadobj,
-            "dtype_guards": guards,
-            "interrupt": lambda: setattr(pipeline, "_interrupt", True)}
-
-
-_LOADERS = {
-    "wan22": _load_wan22,
-    "h3_eros": lambda note, *a, **kw: _load_h3("h3_eros", note, *a, **kw),
-    "h3_fl2va_w4a8": lambda note, *a, **kw: _load_h3("h3_fl2va_w4a8", note, *a, **kw),
-    "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
-    "h3_ref2va_w4a8": lambda note, *a, **kw: _load_h3("h3_ref2va_w4a8", note, *a, **kw),
-    "h3_ref2va": lambda note, *a, **kw: _load_h3("h3_ref2va", note, *a, **kw),
-    "h3_fl2va": lambda note, *a, **kw: _load_h3("h3_fl2va", note, *a, **kw),
-    "ltx25_uncensored": lambda note, *a, **kw: _load_ltx("ltx25_uncensored", note, *a, **kw),
-    "ltx23_uncensored": lambda note, *a, **kw: _load_ltx("ltx23_uncensored", note, *a, **kw),
-    "h3_fasth3_omni": lambda note, *a, **kw: _load_h3("h3_fasth3_omni", note, *a, **kw),
-    "h3_fasth3_omni_w4a8": lambda note, *a, **kw: _load_h3("h3_fasth3_omni_w4a8", note, *a, **kw),
-    "ph3_image": lambda note, *a, **kw: _load_h3("ph3_image", note, *a, **kw),
-    "minimax_h3_image": lambda note, *a, **kw: _load_h3("minimax_h3_image", note, *a, **kw),
-    "minimax_h3_image_hybrid": lambda note, *a, **kw: _load_h3("minimax_h3_image_hybrid", note, *a, **kw),
-    "ltx25_distilled": lambda note, *a, **kw: _load_ltx("ltx25_distilled", note, *a, **kw),
-    "ltx23_distilled": lambda note, *a, **kw: _load_ltx("ltx23_distilled", note, *a, **kw),
-    "sulphur": lambda note, *a, **kw: _load_ltx("sulphur", note, *a, **kw),
-}
-
-
-_LOADER_TAKES_LORAS: dict = {}
-
-
-def _loader_takes_loras(loader) -> bool:
-    """Whether a family loader accepts the adapter set (Z-215), decided once from its
-    signature: a ``loras`` parameter or a ``**kw`` collector. Cached per loader name."""
-    import inspect
-    key = getattr(loader, "__name__", str(id(loader)))
-    if key not in _LOADER_TAKES_LORAS:
-        try:
-            params = inspect.signature(loader).parameters.values()
-            _LOADER_TAKES_LORAS[key] = any(
-                p.kind == p.VAR_KEYWORD or p.name == "loras" for p in params)
-        except (TypeError, ValueError):
-            _LOADER_TAKES_LORAS[key] = True
-    return _LOADER_TAKES_LORAS[key]
-
-
-def _dense_attention_mode() -> str:
-    """The dense word the engine falls back to when no sparse mode is loaded (Z-811).
-
-    One definition, so callers reset to the fallback instead of repeating a literal, and
-    so a probe can pin the reset by patching this single function."""
-    return "flash"
-
-
-def _reset_attention_state() -> None:
-    """Put the legacy engine's attention word back to the dense default (Z-811).
-
-    ``_load_h3`` sets the sparse word (vsa, veda) BEFORE it loads, so a load that fails (a missing file, an invalid grid, the loader guard's
-    refusal of a damaged layer) leaves the word behind with no handle to release, and the next job of a family whose loader sets nothing was
-    stamped with an attention that never ran (``attention_that_ran``, source engine). Nothing is imported or prepared here: a worker that has
-    not prepared the engine holds no word."""
-    state = getattr(_modules.get("offload"), "shared_state", None)
-    if isinstance(state, dict):
-        state["_attention"] = _dense_attention_mode()
-    global _installed_attention_mode_stamp
-    _installed_attention_mode_stamp = None
-
-
-_installed_attention_mode_stamp: str | None = None
-
-class PipelineCache:
-    """One resident pipeline per worker process; family switches release the old one.
-
-    Every instance registers itself so the hybrid pre-stage can release the worker's
-    resident pipeline without reaching into the worker (`release_all`): the pre-stage
-    must free VRAM before the native core is handed the job (Z-110)."""
-
-    # WeakSet: the worker's single long-lived cache stays registered while it is alive
-    # (a list pruned after release would forget it and a later release_all would miss it),
-    # and dead objects drop out on their own.
-    _instances: "weakref.WeakSet[PipelineCache]" = weakref.WeakSet()
-
-    def __init__(self):
-        self.key: str | None = None
-        self.handle: dict | None = None
-        PipelineCache._instances.add(self)
-
-    @classmethod
-    def release_all(cls, policy: str = "full") -> dict:
-        """Release (or demote) every live cache in this process.
-
-        ``policy="full"`` (the default, and everything the pre-Z-185 callers mean) tears
-        each resident pipeline down; ``policy="demote"`` frees only the VRAM blocks and
-        keeps the host weights + cache key (Z-185 commit 1), so the next same-family job
-        reuses the resident pipeline without a reload. Returns what ran."""
-        facts = {"released": 0, "demoted": 0, "skipped": 0}
-        for cache in list(cls._instances):
-            if cache.key is None and cache.handle is None:
-                continue
-            if policy == "demote":
-                try:
-                    demoted = cache.demote()
-                except Exception:
-                    demoted = False
-                facts["demoted" if demoted else "skipped"] += 1
-            else:
-                try:
-                    cache.release()
-                    facts["released"] += 1
-                except Exception:
-                    pass
-        return facts
-
-    def demote(self) -> bool:
-        """Free the VRAM blocks through the memory manager's own ``unload_all()`` while the
-        host keeps the weights and the cache key stays (Z-185 commit 1; mmgp's documented
-        non-destructive counterpart of ``release()``). The next same-family ``ensure()``
-        hits the resident handle - the text encoder rides it, so the hybrid pre-stage's
-        encoder load share is 0.0 by construction. False when there is nothing resident or
-        the manager cannot demote (the caller then decides on a full release)."""
-        import torch
-        handle = self.handle
-        if handle is None or self.key is None:
-            return False
-        offloadobj = handle.get("offloadobj")
-        if offloadobj is None or not hasattr(offloadobj, "unload_all"):
-            return False
-        try:
-            offloadobj.unload_all()
-        except Exception:
-            return False
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        return True
-
-    def ensure(self, family: str, load_note=None, loras=None) -> dict:
-        signature = ",".join(f"{e['name']}:{e['strength']:g}" for e in (loras or _pending_loras))
-        key = family if not signature else f"{family}|{signature}"
-        if self.key == key and self.handle is not None:
-            return self.handle
-        loader = _LOADERS.get(family)
-        if loader is None or family in NATIVE_ONLY_IMAGE_FAMILIES:
-            raise RuntimeError(
-                f"{family} is a native-only family: it renders on the zethus-core native route "
-                "and has no Python worker loader."
-            )
-        self.release()
-        prepare_environment()
-        import torch
-        note = load_note or (lambda _msg: None)
-        previous_device = torch.get_default_device()
-        torch.set_default_device(None)          # the reference loads weights with CPU default
-        try:
-            kind = FAMILY_SPECS.get(family, {}).get("kind", "video")
-            config.set_profile_for_kind(kind, family)
-            # the load-time adapter set: the job's own when given, else the pending context
-            # dispatch_generate recorded (which is how the legacy path receives them)
-            adapters = loras if loras is not None else _pending_loras
-            # Z-215: whether the loader accepts an adapter set is a signature fact,
-            # decided once - the old blind `except TypeError: loader(note)` retry also
-            # swallowed a real TypeError raised inside a loader body and silently
-            # re-ran the whole load without the adapters, reporting them as applied.
-            if _loader_takes_loras(loader):
-                self.handle = loader(note, adapters)
-                applied = list(adapters)
-                applied_note = ""
-            else:
-                self.handle = loader(note)
-                applied = []
-                applied_note = ("this family's loader takes no adapter set; the request's "
-                                "adapters were validated but cannot apply to it")
-            self.handle["loras"] = applied
-            if applied_note:
-                self.handle["loras_note"] = applied_note
-            self.key = key
-        finally:
-            torch.set_default_device(previous_device)
-        return self.handle
-
-    def release(self):
-        import torch
-        handle, self.handle, self.key = self.handle, None, None
-        if handle is None:
-            _reset_attention_state()            # Z-811: a failed load leaves the word and no handle
-            return
-        try:
-            handle["offloadobj"].release()      # frees GPU blocks, staging ring, pinned RAM
-        except Exception:
-            try:
-                handle["offloadobj"].unload_all()
-            except Exception:
-                pass
-        handle.clear()
-        try:
-            offload = prepare_environment()["offload"]
-            offload.shared_state["_attention"] = _dense_attention_mode()
-        except Exception:
-            pass
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
 
 
 # ---------------------------------------------------------------------------
@@ -1943,7 +1236,7 @@ def served_size(family: str, width: int, height: int) -> tuple[int, int]:
         return max(grid, -(-int(width) // grid) * grid), max(grid, -(-int(height) // grid) * grid)
     width = _snap(width, spec["size_snap"], spec["size_snap"])
     height = _snap(height, spec["size_snap"], spec["size_snap"])
-    if family in _LTX_VARIANTS:
+    if family in NATIVE_LTX_FAMILIES:
         width = -(-width // LTX_STAGE_GRID) * LTX_STAGE_GRID
         height = -(-height // LTX_STAGE_GRID) * LTX_STAGE_GRID
     return width, height
@@ -1973,65 +1266,6 @@ def snap_frames(family: str, requested: int | None) -> int:
     step, offset = clip["frame_step"], clip["frame_offset"]
     steps = max(1, (int(requested) - offset + step - 1) // step)
     return max(clip["min_frames"], offset + step * steps)
-
-
-def _h3_reference_inputs(job: dict, family: str):
-    """Z-668 (Argon msg-528/530): the FastH3 reference picker. Returns the reference pictures the Ref2VA pipeline takes as
-    ``input_ref_images`` and their rescale (``image_refs_relative_size``, 50 to 400; 100 when the job omits it). Every other
-    family gets ``(None, 100)``, the pipeline's own defaults, so their call is the same as before this picker."""
-    if family not in ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"):
-        return None, 100
-    pictures = [picture for picture in (_load_image_bytes(payload, None) for payload in (job.get("image_refs") or []))
-                if picture is not None]
-    if pictures:     # Z-671 (msg-542): automatic whenever a reference is used; no toggle
-        pictures = _remove_reference_backgrounds(pictures)
-    job["_reference_record"] = _reference_record(pictures)     # Z-671 (msg-568): the cleaned pictures the pipeline is handed, by hash
-    size = job.get("image_refs_relative_size")
-    return (pictures or None), (int(size) if size is not None else 100)
-
-
-H3_REFERENCE_BACKGROUND_FILL = (255, 255, 255)     # Z-671: white, the vendored default background_removal_color (msg-524, msg-542)
-REFERENCE_REMBG_MODEL = "u2net"
-
-
-def _reference_rembg_session():
-    """Z-671: the rembg u2net session on the CPU, built from the asset on disk (``ckpts/support/rembg/u2net.onnx``, 176 MB).
-
-    The vendored ``new_rembg_session`` imports a ``preprocessing`` module this tree does not carry and fetches the asset when
-    it is missing. This builds the same session (the vendored one's own construction, with the CPU provider) from the file that
-    is there, and a missing file is a named refusal: nothing is fetched silently (owner rule, Z-671)."""
-    import onnxruntime as ort
-    from rembg.sessions import sessions_class
-    home = Path(config.CKPTS_DIR) / "support" / "rembg"
-    model = home / "u2net.onnx"
-    if not model.is_file():
-        raise RuntimeError(f"background removal: the u2net asset is not on disk at {model}; it is not fetched silently")
-    os.environ["U2NET_HOME"] = str(home)
-    session_class = next(cls for cls in sessions_class if cls.name() == REFERENCE_REMBG_MODEL)
-    session = session_class.__new__(session_class)
-    session.model_name = REFERENCE_REMBG_MODEL
-    session.inner_session = ort.InferenceSession(str(model), sess_options=ort.SessionOptions(), providers=["CPUExecutionProvider"])
-    return session
-
-
-def _remove_reference_backgrounds(pictures):
-    """Z-671 (Argon msg-542): every FastH3 reference with the background behind people or objects removed on the CPU and the
-    background filled white. The call is the vendored one (``resize_and_remove_background``): alpha matting, erode 1, the fill
-    with alpha 0, then RGB. The picture keeps its size. One session per job, so the model loads once."""
-    from shared.utils.utils import remove     # the deferred rembg shim in utils.py: the entry point the vendored helper uses
-    session = _reference_rembg_session()
-    fill = list(H3_REFERENCE_BACKGROUND_FILL) + [0]
-    return [remove(picture, session=session, alpha_matting_erode_size=1, alpha_matting=True, bgcolor=fill).convert("RGB")
-            for picture in pictures]
-
-
-def _reference_record(pictures) -> dict:
-    """Z-671 receipt key (Argon msg-568): how many reference pictures the FastH3 pipeline was handed after the background
-    removal, and a sha256 of each one's RGB pixel bytes. The hash names the cleaned picture, not the upload (the upload is
-    named by ``conditioning_inputs.image_refs``). ``0`` and ``[]`` when no reference was used."""
-    import hashlib
-    hashes = [hashlib.sha256(picture.convert("RGB").tobytes()).hexdigest() for picture in (pictures or [])]
-    return {"reference_removal_count": len(hashes), "reference_cleaned_sha256": hashes}
 
 
 def _load_image_bytes(image_b64: str | None, image_path: str | None, keep_alpha: bool = False):
@@ -2064,24 +1298,6 @@ def _load_ref_image(value: str):
     return _load_image_bytes(None, value)
 
 
-def _build_loras_slists(attached: list, steps: int, *, nb_phases: int = 1, model_switch_phase: int = 1):
-    """Build ``(loras_selected, loras_slists)`` for attached adapters, or ``(None, None)`` when empty."""
-    if not attached:
-        return None, None
-    from shared.utils.loras_mutipliers import parse_loras_multipliers
-    from . import studio_presets
-    _nums, loras_slists, _error = parse_loras_multipliers(
-        studio_presets.loras_multipliers_string(attached),
-        len(attached),
-        steps,
-        nb_phases=nb_phases,
-        model_switch_phase=model_switch_phase,
-    )
-    if _error:
-        raise ValueError(f"loras multipliers: {_error}")
-    return [str(entry["path"]) for entry in attached], loras_slists
-
-
 def _image_tensor(image, width: int, height: int, frame: bool):
     """PIL image -> normalized float tensor: (3, H, W), or (3, 1, H, W) when frame."""
     import numpy as np
@@ -2089,29 +1305,6 @@ def _image_tensor(image, width: int, height: int, frame: bool):
     resized = image.resize((width, height))
     arr = (torch.from_numpy(np.array(resized)).float() / 127.5 - 1.0).permute(2, 0, 1)
     return arr.unsqueeze(1) if frame else arr
-
-
-def _qwen21_ref_image(image, width: int, height: int):
-    """Align a Qwen Image 2.1 reference image to its 32-pixel patch/VAE grid.
-
-    Qwen3-VL's processor requires both dimensions to be multiples of
-    ``patch_size * merge_size`` (32 px), and Qwen Image 2.1's VAE requires
-    multiples of 16 px. Matches the reference ``fit_into_canvas=0, block_size=32``
-    pixel-budget scaling: preserves the image's aspect ratio at roughly the target
-    canvas pixel area, snapped to multiples of 32 (minimum 32 px).
-    """
-    import math
-    from PIL import Image
-    src_w, src_h = image.size
-    if src_w <= 0 or src_h <= 0:
-        return image
-    target_area = max(32, int(width)) * max(32, int(height))
-    scale = math.sqrt(target_area / (src_w * src_h))
-    new_w = max(32, round(src_w * scale / 32) * 32)
-    new_h = max(32, round(src_h * scale / 32) * 32)
-    if (new_w, new_h) == (src_w, src_h):
-        return image
-    return image.resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
 
 
 H3_OUTPAINT_FAMILIES = frozenset({"h3_eros", "h3_fl2va"})    # Z-669: FastH3 is not declared (msg-528)
@@ -2132,39 +1325,6 @@ def _round_half_up_grid(value: float, grid: int, minimum: int) -> int:
     import math
     snapped = int(math.floor(value / grid + 0.5)) * grid
     return max(minimum, snapped)
-
-
-def _h3_outpaint_placement(
-    guide_frames,
-    family: str,
-    guide_mode: str,
-    width: int,
-    height: int,
-    *,
-    outpaint_enabled: bool | None = None,
-    outpaint_fit_aspect: bool | None = None,
-    outpaint_margins=None,
-    expand_outward: bool = False,
-):
-    """Z-669: where a control clip sits on the spatial-outpainting canvas, or None when nothing is expanded.
-
-    Uses ``quantize_margins=32`` to match H3's ``pipeline._outpainting_frame_location`` pixel-for-pixel.
-    When called from generation dispatch (``expand_outward=True`` or explicit outpaint options), expands the
-    canvas outward around the control clip/image instead of shrinking the control image down."""
-    if family not in H3_OUTPAINT_FAMILIES:
-        return None
-    return _outpaint_placement(
-        guide_frames,
-        guide_mode,
-        width,
-        height,
-        quantize_margins=32,
-        grid_snap=int(FAMILY_SPECS[family]["size_snap"]),
-        outpaint_enabled=outpaint_enabled,
-        outpaint_fit_aspect=outpaint_fit_aspect,
-        outpaint_margins=outpaint_margins,
-        expand_outward=expand_outward,
-    )
 
 
 def _ltx_outpaint_placement(
@@ -2197,61 +1357,6 @@ def _ltx_outpaint_placement(
         outpaint_margins=outpaint_margins,
         expand_outward=expand_outward,
     )
-
-
-def _qwen21_outpaint_placement(
-    image,
-    family: str,
-    width: int,
-    height: int,
-    selected=None,
-    *,
-    outpaint_enabled: bool | None = None,
-    outpaint_fit_aspect: bool | None = None,
-    outpaint_margins=None,
-    repaint=None,
-):
-    """Spatial outpainting placement for Qwen Image 2.1 (Red Canvas pipeline).
-
-    Uses ``quantize_margins=32`` and ``grid_snap=32`` to match
-    ``models.qwen21.pipeline.crop_outpainting_source`` (``OUTPAINTING_ALIGNMENT = 32``)."""
-    if family not in QWEN21_OUTPAINT_FAMILIES or image is None or repaint is not None:
-        return None
-    placement = _outpaint_placement(
-        [image],
-        "V",
-        width,
-        height,
-        quantize_margins=32,
-        selected=selected,
-        grid_snap=32,
-        max_edge=QWEN21_OUTPAINT_MAX_EDGE,
-        max_area=QWEN21_OUTPAINT_MAX_AREA,
-        outpaint_enabled=outpaint_enabled,
-        outpaint_fit_aspect=outpaint_fit_aspect,
-        outpaint_margins=outpaint_margins,
-        expand_outward=True,
-    )
-    if placement is None:
-        return None
-    inner_h, inner_w = placement["inner"]
-    if min(inner_h, inner_w) < 32:
-        return None
-    return placement
-
-
-def _qwen21_outpaint_canvas(image, width: int, height: int, placement):
-    """Prepare the (width, height) PIL image with ``image`` placed at the inner box so
-    ``qwen21.pipeline.crop_outpainting_source`` extracts the aligned crop cleanly."""
-    from PIL import Image
-    inner_height, inner_width = placement["inner"]
-    top, left = placement["top"], placement["left"]
-    mode = "RGBA" if image.mode == "RGBA" else "RGB"
-    fill = (0, 0, 0, 255) if mode == "RGBA" else (0, 0, 0)
-    canvas = Image.new(mode, (width, height), fill)
-    resized = image.convert(mode).resize((inner_width, inner_height), resample=Image.Resampling.LANCZOS)
-    canvas.paste(resized, (left, top))
-    return canvas
 
 
 def _outpaint_placement(
@@ -2376,291 +1481,8 @@ def _ltx_outpaint_adapter(job: dict, family: str) -> list[dict]:
     return [{"name": LTX_OUTPAINT_ADAPTER, "strength": 1.0}]
 
 
-def _h3_canvas_tensor(picture, width: int, height: int, placement):
-    """Z-669: one picture as (3, H, W) on the outpainting canvas: the source resized into the inner box, grey (127.5,
-    which is 0.0 after normalisation) around it. The border is the area the outpainting mask makes editable."""
-    import numpy as np
-    import torch
-    inner_height, inner_width = placement["inner"]
-    top, left = placement["top"], placement["left"]
-    canvas = np.full((height, width, 3), 127.5, dtype=np.float32)
-    canvas[top:top + inner_height, left:left + inner_width] = np.asarray(
-        picture.convert("RGB").resize((inner_width, inner_height)), dtype=np.float32)
-    return (torch.from_numpy(canvas) / 127.5 - 1.0).permute(2, 0, 1)
-
-
-def _conditioning_tensors(end_image, guide_frames, width: int, height: int, guide_stride: int | None = None,
-                          placement=None):
-    """The rack's extra conditioning as the pipelines take it: a last frame (3, H, W) and a guide clip
-    (3, T, H, W) - the layout the Wan, H3 and LTX pipelines read (`input_frames`).
-
-    ``guide_stride`` (Z-665): when given, the clip is cut to the largest 1 + stride*k pictures and the kept pictures are
-    picked evenly, first and last included (``guide_clip``). The LTX video encoder takes only 1 + 8k frames."""
-    import torch
-
-    def picture(image):     # Z-669: on the outpainting canvas when the H3 placement gives one; plain otherwise (unchanged)
-        if placement is None:
-            return _image_tensor(image, width, height, frame=False)
-        return _h3_canvas_tensor(image, width, height, placement)
-
-    end = picture(end_image) if end_image is not None else None
-    # Z-438: each picture is (3, H, W); stacking them on dimension 1 gives (3, T, H, W). The old call stacked pictures that were
-    # already (3, 1, H, W) and produced (3, T, 1, H, W), which the pipelines' video reader rejects.
-    guide = (torch.stack([picture(frame) for frame in guide_frames], dim=1)
-             if guide_frames else None)
-    if guide is not None and guide_stride:
-        sent = guide.shape[1]
-        picked = _guide_clip.guide_indices(sent, _guide_clip.snap_guide_count(sent, guide_stride))
-        guide = guide.index_select(1, torch.tensor(picked, dtype=torch.long, device=guide.device))
-    return end, guide
-
-
-def continuation_prefix(job: dict, family: str, width: int, height: int):
-    """M458 Z-646: the continuation prefix as the H3 and LTX engines read it, or (None, None) when the job names no source.
-
-    The source is an upload (``continue_source`` "upload": ``continue_video_b64`` is written to a scratch file first) or the
-    file the gateway resolved (``continue_video_path``: a path, or the newest video for Continue Last Video). The plan is
-    ``continuation.prefix_indices`` (torch-free); this reads those frames and returns ``(3, K, H, W)`` normalised as
-    ``_image_tensor`` does, plus the record the receipt carries. Both engines read the FIRST frames of ``input_video``, so
-    the tail of the truncated source is what they are handed."""
-    source = job.get("continue_source")
-    if not source:
-        return None, None
-    import tempfile
-    import numpy as np
-    import torch
-    from PIL import Image
-    from . import continuation as cont_plan
-    from . import exporter
-    dst_fps = float(FAMILY_SPECS[family]["fps"])
-    scratch = None
-    try:
-        if source == "upload":
-            payload = str(job.get("continue_video_b64") or "")
-            payload = payload.split(",", 1)[1] if payload.startswith("data:") else payload
-            scratch = tempfile.NamedTemporaryFile(suffix=".mkv", delete=False)
-            scratch.write(base64.b64decode(payload))
-            scratch.close()
-            path = Path(scratch.name)
-        else:
-            path = Path(str(job["continue_video_path"]))
-        src_fps = exporter.probe_video(path)["fps"]
-        total = sum(1 for _ in exporter.decode_video_frames(path))
-        truncate = int(job.get("continue_truncate") or 0)
-        indices = cont_plan.prefix_indices(total, truncate, src_fps, dst_fps)
-        if not indices:
-            raise ValueError(f"the continuation source has {total} frames and its truncation leaves none to continue")
-        wanted, held, last = set(indices), {}, max(indices)
-        for i, frame in enumerate(exporter.decode_video_frames(path)):
-            if i in wanted:
-                held[i] = np.array(frame, copy=True)
-            if i >= last:
-                break
-        frames = [_image_tensor(Image.fromarray(held[i]), width, height, frame=False) for i in indices]
-        record = {"continue_source": source, "continue_truncate": truncate, "continue_source_frames": total,
-                  "continue_prefix_frames": len(indices), "continue_source_fps": src_fps}
-        return torch.stack(frames, dim=1), record
-    finally:
-        if scratch is not None:
-            Path(scratch.name).unlink(missing_ok=True)
-
-
-RGBA_LEAD = "This is an RGBA image with transparency."
-RGBA_TAIL = "The image has alpha channel and the background is transparent."
-
-
-def rgba_prompt(prompt: str) -> str:
-    """Qwen Image 2.1 only draws transparency when the prompt asks for it in the words it was trained on:
-    an opening line naming an RGBA image, the subject, and a closing line about the alpha channel.
-
-    The two lines are always the trained ones, never a paraphrase: a Prompt+ rewrite that mentions an "RGBA
-    image" somewhere in its last sentence does not count, the picture it describes is drawn opaque.
-    Idempotent: lines the text already opens and closes with are taken off and put back once."""
-    text = (prompt or "").strip()
-    if text.lower().startswith(RGBA_LEAD.lower()):
-        text = text[len(RGBA_LEAD):].strip()
-    if text.lower().endswith(RGBA_TAIL.lower()):
-        text = text[:-len(RGBA_TAIL)].strip()
-    if text and text[-1] not in ".!?\"'":
-        text += "."
-    return " ".join(part for part in (RGBA_LEAD, text, RGBA_TAIL) if part)
-
-
-def has_transparency(frame, minimum: float = 0.005) -> bool:
-    """True when an (H, W, 4) picture has a real transparent area: at least ``minimum`` of its pixels are
-    (nearly) clear. An RGBA file whose alpha is solid is an opaque picture that merely carries the channel."""
-    import numpy as np
-    arr = np.asarray(frame)
-    if arr.ndim != 3 or arr.shape[2] != 4:
-        return False
-    return float((arr[..., 3] < 16).mean()) >= minimum
-
-
-def image_planes_to_frames(result) -> list:
-    """Qwen Image 2.1 output, uint8 planes (C, B, H, W) with C = 3 (RGB) or 4 (RGBA) -> one (H, W, C) array per image."""
-    import numpy as np
-    arr = result.detach().cpu().numpy() if hasattr(result, "detach") else np.asarray(result)
-    if arr.ndim != 4 or arr.shape[0] not in (3, 4):
-        raise ValueError(f"unrecognised image tensor shape {arr.shape}")
-    if arr.dtype != np.uint8:
-        arr = np.clip(arr, 0, 255).round().astype(np.uint8)
-    return [np.ascontiguousarray(np.transpose(arr[:, b], (1, 2, 0))) for b in range(arr.shape[1])]
-
-
 # Latent previews. Every latent space has a published linear map from its channels to RGB; projecting
 # through it gives a picture that sharpens as the job runs. (family -> (factor table, table key))
-_PREVIEW_TABLES = {
-    "wan22": ("wan", "i2v_2_2"),
-    "h3_eros": ("minimax_h3", None), "h3_fl2va": ("minimax_h3", None),
-    "h3_fl2va_w4a8": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
-    "h3_ref2va_w4a8": ("minimax_h3", None), "h3_ref2va": ("minimax_h3", None),
-    "ltx25_uncensored": ("ltx2", "ltx2_22B"), "ltx23_uncensored": ("ltx2", "ltx2_22B"),
-    "h3_fasth3_omni": ("minimax_h3", None), "h3_fasth3_omni_w4a8": ("minimax_h3", None),
-    "ltx25_distilled": ("ltx2", "ltx2_22B"), "ltx23_distilled": ("ltx2", "ltx2_22B"), "sulphur": ("ltx2", "ltx2_22B"),
-    "krea_noct": ("qwen", None), "krea2_turbo": ("qwen", None), "krea2_raw": ("qwen", None),
-}
-
-
-def _preview_factors(family: str):
-    """(weights (C, 3), bias (3,)) float32 arrays that turn a latent of this family into RGB, or None."""
-    import numpy as np
-    try:
-        if family.startswith("qwen21"):
-            from models.qwen21.rgb_factors import RGB_BIAS, RGB_FACTORS
-            weights, bias = RGB_FACTORS, RGB_BIAS
-        elif family in _PREVIEW_TABLES:
-            from shared.RGB_factors import get_rgb_factors
-            weights, bias = get_rgb_factors(*_PREVIEW_TABLES[family])
-        else:
-            return None
-        return np.asarray(weights, dtype=np.float32), np.asarray(bias, dtype=np.float32)
-    except Exception:
-        return None
-
-
-def _project_latent(latent, factors):
-    """(C, T, H, W) latent (or (C, H, W)) -> (H, W, 3) uint8 through the family's channel map, taken at the
-    middle latent frame; None when the channel count does not fit the table."""
-    import numpy as np
-    weights, bias = factors
-    tensor = latent.detach() if hasattr(latent, "detach") else np.asarray(latent)
-    if tensor.ndim == 5:                                   # a batch axis in front
-        tensor = tensor[0]
-    if tensor.ndim == 3:
-        tensor = tensor[:, None]
-    if tensor.ndim != 4 or int(tensor.shape[0]) != weights.shape[0]:
-        return None
-    plane = tensor[:, int(tensor.shape[1]) // 2]                                # (C, H, W)
-    plane = plane.float().cpu().numpy() if hasattr(plane, "cpu") else np.asarray(plane, dtype=np.float32)
-    rgb = np.tensordot(plane, weights, axes=([0], [0])) + bias                  # (H, W, 3)
-    return np.clip((rgb + 1.0) * 127.5, 0, 255).astype(np.uint8)
-
-
-def _preview_webp(preview, factors=None) -> bytes | None:
-    """Callback preview tensor -> 256x256 WebP. A latent of a family with a channel map is projected to colour;
-    RGB-ish float tensors render directly; any other latent falls back to the worker's latent renderer."""
-    import numpy as np
-    from PIL import Image
-    from .preview import encode_latent_webp
-    if factors is not None:
-        try:
-            picture = _project_latent(preview, factors)
-        except Exception:
-            picture = None
-        if picture is not None:
-            image = Image.fromarray(picture).resize((config.LATENT_PREVIEW_SIZE, config.LATENT_PREVIEW_SIZE), Image.BILINEAR)
-            buf = io.BytesIO()
-            image.save(buf, format="WEBP", quality=config.LATENT_PREVIEW_QUALITY, method=4)
-            return buf.getvalue()
-    try:
-        tensor = preview
-        if hasattr(tensor, "detach"):
-            tensor = tensor.detach()
-        arr = tensor.cpu().float().numpy() if hasattr(tensor, "cpu") else np.asarray(tensor, dtype=np.float32)
-    except Exception:
-        return None
-    if arr.ndim == 3 and arr.shape[0] in (1, 3):
-        arr = np.transpose(arr, (1, 2, 0))
-    if arr.ndim == 3 and arr.shape[-1] in (1, 3):
-        lo, hi = float(arr.min()), float(arr.max())
-        if hi <= lo:
-            return encode_latent_webp(arr[..., 0])
-        img = ((arr - lo) / (hi - lo) * 255.0).clip(0, 255).astype(np.uint8)
-        if img.shape[-1] == 1:
-            img = img[..., 0]
-        image = Image.fromarray(img).resize((config.LATENT_PREVIEW_SIZE, config.LATENT_PREVIEW_SIZE), Image.BILINEAR)
-        buf = io.BytesIO()
-        image.save(buf, format="WEBP", quality=config.LATENT_PREVIEW_QUALITY, method=4)
-        return buf.getvalue()
-    return encode_latent_webp(arr)
-
-
-def pipeline_output(result, cancelled: bool = False):
-    """``(x, audio)`` of what a family's ``pipeline.generate`` answered.
-
-    A pipeline that stopped at the cancel flag answers ``None`` (H3's ``_return_none_on_interrupt``, the LTX pipeline's
-    ``if self._interrupt: return None``, Krea's interrupt returns, Wan's and Qwen's own paths): that is a cancelled job,
-    not a clip, and it is mapped to :class:`GenerationCancelled` here so that ``_to_frame_list`` never sees it. A Cancel
-    on an H3 job used to end in ``TypeError: float() argument must be a string or a real number, not 'NoneType'`` out of
-    ``_to_frame_list``, and the job was reported as failed where it should have said cancelled. An answer that is a dict
-    carries the video in ``x`` and the soundtrack in ``audio``; anything else is the video itself. A dict that holds no
-    ``x`` is a cancel when the flag is set (``cancelled``) and an error otherwise.
-    """
-    if result is None:
-        raise GenerationCancelled()
-    if not isinstance(result, dict):
-        return result, None
-    x = result.get("x")
-    if x is None:
-        if cancelled:
-            raise GenerationCancelled()
-        raise RuntimeError("the pipeline answered without a video (its result holds no 'x')")
-    return x, result.get("audio")
-
-
-def _to_frame_list(result_x) -> list:
-    """Pipeline output -> list of (H, W, 3) uint8 numpy frames.
-
-    Accepts uint8/float tensors or ndarrays in any of the layouts the four
-    families produce: channels-first (C, T, H, W) / (C, H, W), batch-first
-    (1, C, T, H, W), or the LTX VAE's frame-first channels-last (T, H, W, 3).
-    Floats are assumed to span [-1, 1] when negative values are present.
-    """
-    import numpy as np
-    tensor = result_x
-    if hasattr(tensor, "detach"):
-        tensor = tensor.detach().cpu()
-    arr = tensor.numpy() if hasattr(tensor, "numpy") else np.asarray(tensor)
-    if arr.dtype != np.uint8:
-        if float(arr.min()) < 0:
-            arr = (arr + 1.0) * 127.5
-        arr = np.clip(arr, 0, 255).round().astype(np.uint8)
-    if arr.ndim == 4 and arr.shape[0] == 1:            # (1, ...) batch squeeze
-        arr = arr[0]
-    if arr.ndim == 4:
-        if arr.shape[-1] == 3:                          # (T, H, W, 3): LTX VAE decode
-            return [arr[t] for t in range(arr.shape[0])]
-        if arr.shape[0] == 3:                           # (C, T, H, W): Wan / H3 / Krea
-            return [np.transpose(arr[:, t], (1, 2, 0)) for t in range(arr.shape[1])]
-        if arr.shape[1] == 3:                           # (T, C, H, W)
-            return [np.transpose(arr[t], (1, 2, 0)) for t in range(arr.shape[0])]
-        raise ValueError(f"unrecognised output tensor shape {arr.shape}")
-    if arr.ndim == 3:
-        if arr.shape[-1] == 3:                          # (H, W, 3)
-            return [arr]
-        if arr.shape[0] == 3:                           # (C, H, W): single still
-            return [np.transpose(arr, (1, 2, 0))]
-    raise ValueError(f"unrecognised output tensor shape {arr.shape}")
-
-
-def fill_conditioning_frame(frames: list) -> list:
-    """Wan 2.2 is an image-to-video checkpoint. With no start image the pipeline conditions the first
-    frame on an all-zero picture, so a text-only clip opens on one black frame (measured: mean luma
-    0.1 against about 48 for every other frame). The second frame is the first real picture; repeat
-    it at the front. The frame count stays the same."""
-    if len(frames) < 2:
-        return list(frames)
-    return [frames[1], *frames[1:]]
 
 
 PROMPT_PLUS_FAMILIES = tuple(FAMILY_SPECS.keys())        # all supported families have prompt enhancer support
@@ -2742,523 +1564,6 @@ def stamp_camera_record(result, job: dict):
 # IC-LoRA runs stage 2 at IC_LORA_PHASE2_MULTIPLIER (0 for the stacked arm of the Z-665 re-run, msg-522, so
 # stage 2 runs as it does with no adapter). Adapters that are not IC-LoRAs keep their load-time strength and
 # no slists, as before. The record names what the pipeline was handed.
-IC_LORA_PHASE2_MULTIPLIER = 0.0
-
-
-def ltx_adapter_steering(attached, phase2_multiplier: float = IC_LORA_PHASE2_MULTIPLIER):
-    """(loras_selected, loras_slists, record) the LTX generate() is handed for the attached adapters.
-
-    With no adapter the call is exactly what it was: (None, None, record). Torch-free, so the probe runs it on CPU.
-    """
-    if not attached:
-        return None, None, {"loras_passed": [], "ic_lora_phase2_multiplier": None}
-    from models.ltx2.lora_utils import is_ic_lora_filename     # worker side: the engine's own filename rule
-    paths = [str(entry["path"]) for entry in attached]
-    names = [str(entry["name"]) for entry in attached]
-    is_ic = [is_ic_lora_filename(path) for path in paths]
-    slists = None
-    phase2 = None
-    if any(is_ic):
-        phase1 = [float(entry["strength"]) for entry in attached]
-        phase2_values = [float(phase2_multiplier) if ic else value for ic, value in zip(is_ic, phase1)]
-        slists = {"phase1": phase1, "phase2": phase2_values, "phase3": list(phase2_values),
-                  "shared": [False] * len(attached)}
-        phase2 = float(phase2_multiplier)
-    return paths, slists, {"loras_passed": names, "ic_lora_phase2_multiplier": phase2}
-
-
-def _ltx_ic_factor(loras_selected) -> int:
-    """The downscale factor the pipeline will take: the engine's own rule, or 1 (the keyframe path) with no IC-LoRA."""
-    if not loras_selected:
-        return 1
-    from models.ltx2.ltx2 import _infer_ic_lora_downscale_factor     # worker side; the same function the pipeline calls
-    return _infer_ic_lora_downscale_factor(loras_selected) or 1
-
-
-def generate(handle: dict, job: dict, cancel_flag, emit, vram_sample,
-             stage: dict | None = None) -> dict:
-    """Run one generation and report what the profile actually attached (Z-215, pinned
-    at the attach site per Z-223).
-
-    The family body (``_generate_family``) returns the render result; this wrapper
-    stamps ``loras_applied`` onto it from the attach site - ``_profile_pipe`` recorded
-    the ordered set on the profile object it returned (``_loras_applied``), which is
-    the one record of what the memory manager was actually handed. ``handle["loras"]``
-    (what ``ensure`` decided to pass) is the fallback when the profile carries no
-    record - a loader without a loras parameter. ``[{name, strength}]`` in the named
-    order, so every family's receipt says what was attached instead of "not attached";
-    a family whose loader takes no adapter set reports an empty list and the
-    not-attached note becomes truthful rather than reflexive."""
-    result = _generate_family(handle, job, cancel_flag, emit, vram_sample, stage)
-    if isinstance(result, dict) and "loras_applied" not in result:
-        profile = handle.get("offloadobj")
-        recorded = getattr(profile, "_loras_applied", None)
-        if recorded is None:
-            recorded = handle.get("loras") or []
-        result["loras_applied"] = [{"name": entry["name"], "strength": entry["strength"]}
-                                   for entry in recorded]
-    return result
-
-
-def _solver_for(job: dict, defaults: dict) -> str:
-    """Z-380: the sampler a legacy pipeline call runs: the one the request named (the gateway checked it against
-    :data:`FAMILY_SOLVERS` before a job existed), else the family's own. A request that names none runs exactly
-    what it ran before the key existed."""
-    return job.get("solver") or defaults["solver"]
-
-
-def _generate_family(handle: dict, job: dict, cancel_flag, emit, vram_sample, stage: dict | None = None) -> dict:
-    """Run one generation on a loaded family handle.
-
-    Emits ``step_progress`` / ``latent_frame`` events through ``emit`` and returns
-    ``{"frames": [(H, W, 3) uint8], "fps", "audio", "audio_sample_rate", ...}``.
-    Raises :class:`GenerationCancelled` when the cancel flag is observed (a pipeline that
-    stops at the flag returns ``None`` from its interrupt path, H3, LTX, Krea, Wan and Qwen
-    alike; :func:`pipeline_output` and the two ``is None`` guards map that to the same exception).
-    """
-    import torch
-    spec = FAMILY_SPECS[handle["family"]]
-    defaults = spec["gen_defaults"]
-    pipeline = handle["pipeline"]
-    preview_factors = _preview_factors(handle["family"])
-    # The pipelines read ``_interrupt`` in their loops, but only the reference orchestrator ever
-    # initializes it (False before each run), so a freshly loaded pipeline has no such attribute.
-    (pipeline.pipeline if handle["family"] in KREA_FAMILIES else pipeline)._interrupt = False
-    prompt = job.get("prompt") or ""
-    negative = job.get("negative_prompt") or ""
-    # The camera move (studio Z-028) is conditioning the video families follow as prompt tokens. A still-image
-    # family has no camera to move, so the field is ignored there rather than polluting its prompt.
-    if spec.get("kind", "image") == "video":
-        prompt = camera_motion_prompt(prompt, job.get("camera_motion"))
-    steps = int(job.get("steps") or spec["steps"])
-    width, height = (int(v) for v in (job.get("resolution") or "1280x720").lower().split("x", 1))
-    selected_size = (width, height)     # Z-670: the size the user picked, before the family's grid snap
-    width, height = served_size(handle["family"], width, height)
-    frames_requested = job.get("frames")
-    seed = int(job.get("seed") if job.get("seed") is not None else -1)
-    if seed < 0:
-        import random
-        seed = random.randint(0, 2 ** 31 - 1)
-    image = _load_image_bytes(job.get("image_b64"), job.get("image_path"),
-                              keep_alpha=handle["family"].startswith("qwen21"))
-    # The conditioning rack (owner msg-010): a last frame, and a guide clip the studio sampled into pictures.
-    # Both stay optional; a family that cannot use one refuses the request at the gateway before a job exists.
-    end_image = _load_image_bytes(job.get("image_end_b64"), job.get("image_end_path"))
-    guide_frames = [_load_image_bytes(b64, None) for b64 in (job.get("guide_frames") or []) if b64]
-    guide_mode = (job.get("guide_mode") or "").strip().upper()
-    # A masked repaint (the mask editor's Apply) is sized to the picture it repaints, not to the request's resolution.
-    # The gateway has already refused a mask for a family that cannot repaint; this refuses it again for any
-    # other caller, since a family that ignored the mask would hand back a picture that has nothing to do with it.
-    repaint = None
-    if job.get("mask_png") or job.get("base_image_url"):
-        if family_features(handle["family"])["inpaint"] != "ready":
-            raise ValueError(f"{spec['label']} cannot inpaint")
-        repaint = inpaint.plan(job.get("base_image_url") or "", job.get("mask_png") or "", spec["size_snap"])
-        width, height = repaint.work
-
-    # The pipelines report through one callback contract:
-    #   callback(step_idx, latent, force_refresh, read_state, override_num_inference_steps, pass_no,
-    #            preview_meta, denoising_extra, progress_unit, status_prefix, progress_title)
-    #   read_state=True        -> abort poll only (the pipeline's interrupt check)
-    #   step_idx < 0           -> announcement of a pass / phase and its length. CONSUMED HERE, not
-    #                             emitted: it sets `total_steps` for the pass that follows and resets
-    #                             the phase counters, and no event of its own reaches the wire. The
-    #                             Studio therefore learns a pass's length when its first step reports,
-    #                             which is why `step_progress` carries a PER-PHASE `total_steps` and
-    #                             why the reader (Z-341's `advanceJobProgress`) accumulates across
-    #                             passes. Emitting a `phase_start` event instead is a change to what
-    #                             the wire carries and to every reader of it, so it is not done here.
-    #   progress_unit None     -> denoising step `step_idx` of the announced pass (2-stage models run two passes)
-    #   progress_unit "layers" -> text-encoder layers, "tiles" -> VAE tiles, named by progress_title
-    total_steps = [steps]
-    state = {"key": None, "done": 0, "last_t": None, "times": [],
-             "last_preview": 0.0, "frame_idx": 0, "last_emit": 0.0}
-    phase_status = {"layers": "loading", "tiles": "decoding_vae"}
-    # Z-183 (P0-3): the receipt's per-step truth. ``state["times"]`` holds the raw deltas of
-    # the current phase only; each finished phase's raw deltas move here, keyed by phase, so
-    # the generate result can carry them instead of the smoothed 8-step mean the UI gets.
-    raw_step_times: dict[str, list[float]] = {}
-
-    def _phase_label(key) -> str:
-        unit, title, pass_no = key
-        base = title or unit or "denoising"
-        return f"{base}#pass{pass_no}" if isinstance(pass_no, int) and pass_no >= 0 else base
-
-    def _flush_raw_phase() -> None:
-        """Move the current phase's raw deltas to the accumulator. Idempotent: after a
-        flush ``state["times"]`` is empty until the next phase's first step."""
-        if state["key"] is not None and state["times"]:
-            raw_step_times.setdefault(_phase_label(state["key"]), []).extend(state["times"])
-            state["times"] = []
-
-    def _with_raw_steps(result: dict) -> dict:
-        _flush_raw_phase()
-        result["raw_step_times_s"] = {label: [round(v, 4) for v in times]
-                                      for label, times in raw_step_times.items()}
-        # Z-654: carry the resolved count (the request's steps, or the family's own default when the request says 0)
-        # so the job result reports what the family ran, not what was asked for.
-        result["steps"] = steps
-        return result
-
-    def callback(step_idx=-1, latent=None, force_refresh=True, read_state=False,
-                 override_num_inference_steps=-1, pass_no=-1, preview_meta=None,
-                 denoising_extra="", progress_unit=None, status_prefix="", progress_title=None, **_ignored):
-        if cancel_flag is not None and cancel_flag.is_set():
-            raise GenerationCancelled()
-        if read_state:
-            return
-        now = time.perf_counter()
-        key = (progress_unit, progress_title, pass_no)
-        if key != state["key"]:                           # a new pass or phase: counters restart
-            _flush_raw_phase()
-            state.update(key=key, done=0, last_t=now, times=[])
-            total_steps[0] = steps if progress_unit is None else total_steps[0]
-        if isinstance(override_num_inference_steps, int) and override_num_inference_steps > 0:
-            total_steps[0] = override_num_inference_steps
-        if step_idx is None or step_idx < 0:
-            return
-        done = int(step_idx) + 1
-        state["done"] = done
-        state["times"].append(now - state["last_t"])
-        state["last_t"] = now
-        if now - state["last_emit"] < 0.1 and done < total_steps[0]:     # cap progress at 10 Hz, never drop a phase's last step
-            return
-        state["last_emit"] = now
-        try:
-            used_mb, shared_mb = vram_sample()
-        except Exception:
-            used_mb, shared_mb = 0.0, 0.0
-        window = state["times"][-8:] or [0.0]
-        mean_dt = sum(window) / len(window)
-        remaining = max(0.0, mean_dt * (total_steps[0] - done))
-        emit({"event": "step_progress", "job_id": job["job_id"], "step": done,
-              "total_steps": total_steps[0], "step_time_s": round(mean_dt, 4),
-              "step_time_raw_s": round(state["times"][-1], 4),
-              "eta_seconds": round(remaining, 2), "vram_dedicated_mb": round(used_mb, 1),
-              "vram_shared_mb": round(shared_mb, 3),
-              "status": phase_status.get(progress_unit, "denoising"),
-              "phase": progress_title or "Denoising", "pass_no": pass_no})
-        if latent is not None and now - state["last_preview"] >= 1.0 / config.LATENT_PREVIEW_FPS:
-            webp = _preview_webp(latent, preview_factors)
-            if webp:
-                emit({"event": "latent_frame", "job_id": job["job_id"], "step": done,
-                      "frame_idx": state["frame_idx"], "webp": webp})
-                state["frame_idx"] += 1
-                state["last_preview"] = now
-
-    family = handle["family"]
-    # A repaint takes the prompt as written, and its picture is opaque: a rewritten prompt would describe a whole
-    # scene for what is one region, and the alpha channel has nothing to do with a picture that is pasted back.
-    rgba = bool(job.get("rgba")) and family.startswith("qwen21") and repaint is None
-    # Prompt+ on this path: the Python stage is gone (handoff 2026-12-20) and the core's own enhancer runs on a core
-    # route before any pre-stage tokenizes (the native dispatch). A job that asked for it here keeps the prompt as
-    # written - the trained lines around it when a transparent picture is wanted - and its outcome says so.
-    if stage is None:
-        stage = {"prompt": rgba_prompt(prompt) if rgba else prompt, "applied": False, "seconds": None,
-                 "notes": ["Prompt+ did not run: the enhancer is the native core's, and this is not a core route"]}
-    prompt = stage["prompt"]
-    guide_scale_val = float(job.get("cfg")) if job.get("cfg") is not None and float(job.get("cfg")) > 0 else defaults.get("guide_scale", 1.0)
-    denoise_strength_val = float(job.get("denoising_strength")) if job.get("denoising_strength") is not None else 1.0
-    previous_device = torch.get_default_device()
-    torch.set_default_device("cuda")            # the reference pipelines run under a CUDA default
-    try:
-        if family == "wan22":
-            start = _image_tensor(image, width, height, frame=True) if image is not None else None
-            cont, cont_record = continuation_prefix(job, family, width, height)     # M458 fold: the wan22 prefix, or none
-            if cont is not None and start is not None:
-                # the gateway refuses this (422); both would ride input_video, which is one argument
-                raise ValueError("wan22 takes a start picture or a continuation, not both: both ride input_video")
-            # Z-187: the multiplier schedule is built from the adapters actually attached
-            # (a preset's Lightning pair, the user's stack, or none) - the old call parsed
-            # zero adapters, so an attached adapter's schedule was never activated
-            from shared.utils.loras_mutipliers import parse_loras_multipliers
-            from . import studio_presets
-            attached = list(job.get("_attached_loras") or [])
-            _nums, loras_slists, _error = parse_loras_multipliers(
-                studio_presets.loras_multipliers_string(attached), len(attached), steps,
-                nb_phases=defaults["guide_phases"], model_switch_phase=1)
-            if _error:
-                raise ValueError(f"loras multipliers: {_error}")
-            end, control = _conditioning_tensors(end_image, guide_frames, width, height)
-            result = pipeline.generate(
-                loras_slists=loras_slists,
-                input_prompt=prompt, n_prompt=negative,
-                input_video=cont if cont is not None else start,
-                prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
-                image_end=end, input_frames=control, video_prompt_type=guide_mode,
-                width=width, height=height, frame_num=snap_frames(family, frames_requested),
-                batch_size=1, shift=defaults["shift"], sample_solver=_solver_for(job, defaults),
-                sampling_steps=steps, guide_scale=guide_scale_val,
-                guide2_scale=guide_scale_val if defaults.get("guide2_scale") is not None else defaults.get("guide2_scale", 3.5),
-                switch_threshold=defaults["switch_threshold"],
-                guide_phases=defaults["guide_phases"], model_switch_phase=1, seed=seed,
-                callback=callback, offloadobj=handle["offloadobj"], fps=int(spec["fps"]),
-                # the orchestrator's UI header hook, called when the high/low expert schedule has phases;
-                # the phase label already reaches the progress events through `denoising_extra`
-                set_header_text=lambda _text: None,
-            )
-            if result is None:
-                raise GenerationCancelled()
-            x = result.get("x") if isinstance(result, dict) else result
-            frames = _to_frame_list(x)
-            if image is None and cont is None:     # a continuation supplies real footage as the first frame; the fill repairs only the all-zero picture
-                frames = fill_conditioning_frame(frames)
-            return _with_raw_steps({"frames": frames, "fps": spec["fps"], "audio": None,
-                    "audio_sample_rate": None, "family": family, "seed": seed,
-                    "width": width, "height": height,
-                    "prompt_enhancer_applied": stage["applied"],
-                    "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
-                    **(cont_record or {})})
-        if family in ("h3_eros", "h3_fl2va", "h3_fasth3_omni") or family.startswith("h3_"):
-            placement = _h3_outpaint_placement(
-                guide_frames,
-                family,
-                guide_mode,
-                width,
-                height,
-                outpaint_enabled=job.get("outpaint_enabled"),
-                outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
-                outpaint_margins=job.get("outpaint_margins"),
-                expand_outward=True,
-            )     # Z-669: outward expansion, or none
-            if placement is not None:
-                width, height = placement["width"], placement["height"]
-            start = None
-            if image is not None:
-                start = _h3_canvas_tensor(image, width, height, placement) if placement is not None else _image_tensor(image, width, height, frame=False)
-            end, control = _conditioning_tensors(end_image, guide_frames, width, height, placement=placement)
-            ref_images, ref_size = _h3_reference_inputs(job, family)     # Z-668: FastH3 reference pictures, or none
-            # Z-627: the H3 sparse-attention tau travels with the job; when the field is omitted
-            # the H3 profile's own default 1.3 runs, and the result records the tau that actually
-            # ran, so a receipt proves the schedule rather than the pipeline's 1.0 fallback.
-            attention_sparsity_val = job.get("attention_sparsity")
-            attention_sparsity_val = float(attention_sparsity_val) if attention_sparsity_val is not None else 1.3
-            _apply_step_cache(pipeline, job, steps)     # M458 Z-642: the Skip Steps first-block cache, or none
-            cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
-            attached = list(job.get("_attached_loras") or [])
-            lora_paths, loras_slists = _build_loras_slists(
-                attached, steps, nb_phases=defaults["guide_phases"], model_switch_phase=1
-            )
-            result = pipeline.generate(
-                input_prompt=prompt, image_start=start, image_end=end,
-                input_frames=control, video_prompt_type=guide_mode,
-                outpainting_dims=placement["dims"] if placement is not None else None,     # Z-669: the margins; None = no expansion
-                input_ref_images=ref_images, image_refs_relative_size=ref_size,     # Z-668: FastH3 only; None and 100 elsewhere
-                frame_num=snap_frames(family, frames_requested), height=height, width=width,
-                shift=defaults["shift"], sampling_steps=steps, seed=seed,
-                sample_solver=_solver_for(job, defaults), guide_phases=defaults["guide_phases"],
-                guide_scale=guide_scale_val, fps=int(spec["fps"]),
-                attention_sparsity=attention_sparsity_val,
-                loras_selected=lora_paths, loras_slists=loras_slists,
-                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
-                callback=callback,
-            )
-            x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
-            step_record = step_cache_record(getattr(pipeline.transformer, "cache", None))   # M458 Z-642 read-back
-            return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
-                    "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
-                    "seed": seed, "width": width, "height": height,
-                    "outpaint_applied": placement is not None,
-                    "attention_sparsity": attention_sparsity_val,
-                    "prompt_enhancer_applied": stage["applied"],
-                    "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
-                    **step_record, **(cont_record or {}),
-                    **(job.get("_reference_record") or {})})     # Z-671 (msg-568): FastH3 only; absent on every other family
-        if family.startswith("ltx") or family == "sulphur":
-            placement = _ltx_outpaint_placement(
-                guide_frames,
-                family,
-                guide_mode,
-                width,
-                height,
-                selected_size,
-                outpaint_enabled=job.get("outpaint_enabled"),
-                outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
-                outpaint_margins=job.get("outpaint_margins"),
-                expand_outward=True,
-            )     # Z-670: outward expansion, or none
-            if placement is not None:
-                width, height = placement["width"], placement["height"]
-            start = None
-            if image is not None:
-                start = _h3_canvas_tensor(image, width, height, placement) if placement is not None else _image_tensor(image, width, height, frame=False)
-            # Z-665: the LTX video encoder takes 1 + 8k guide pictures; the cut is recorded on the job (guide_plan)
-            end, control = _conditioning_tensors(end_image, guide_frames, width, height, guide_stride=_guide_clip.LTX_STRIDE, placement=placement)
-            guide_record = _guide_clip.guide_plan(len(guide_frames), _guide_clip.LTX_STRIDE) if guide_frames else {}
-            cont, cont_record = continuation_prefix(job, family, width, height)     # M458 Z-646: the prefix, or none
-            cont_record = {**(cont_record or {}), **guide_record}                   # Z-665: the cut rides the job's record
-            # Z-665 pass-through: the adapters the profile attached, named to the pipeline; the record names the factor it takes
-            steer_paths, steer_slists, steer_record = ltx_adapter_steering(list(job.get("_attached_loras") or []))
-            steer_record = {**steer_record, "ic_lora_downscale_factor": _ltx_ic_factor(steer_paths)}
-            cont_record = {**cont_record, **steer_record}
-            result = pipeline.generate(
-                input_prompt=prompt, n_prompt=negative, image_start=start, image_end=end,
-                input_frames=control, video_prompt_type=guide_mode,
-                sampling_steps=steps, frame_num=snap_frames(family, frames_requested),
-                height=height, width=width, fps=spec["fps"], seed=seed,
-                loras_selected=steer_paths, loras_slists=steer_slists,
-                sample_solver=_solver_for(job, defaults), guide_scale=guide_scale_val,
-                guide_phases=defaults["guide_phases"],
-                alt_guide_scale=defaults.get("alt_guide_scale", 1.0),
-                alt_scale=defaults.get("alt_scale", 0.0),
-                input_video=cont, prefix_frames_count=(cont_record or {}).get("continue_prefix_frames", 0),
-                input_video_strength=(1.0 if cont is not None else denoise_strength_val),   # the prefix is the source: full conditioning
-                denoising_strength=denoise_strength_val, masking_strength=0.0,
-                callback=callback,
-                **({"outpainting_dims": placement["dims"]} if placement is not None else {}),     # Z-670: the margins; no kwarg = no expansion
-            )
-            x, audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
-            return _with_raw_steps({"frames": _to_frame_list(x), "fps": spec["fps"], "audio": audio,
-                    "audio_sample_rate": spec.get("audio_sample_rate"), "family": family,
-                    "seed": seed, "width": width, "height": height,
-                    "outpaint_applied": placement is not None,
-                    "prompt_enhancer_applied": stage["applied"],
-                    "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": list(stage.get("notes") or []),
-                    **(cont_record or {}),
-                    **_stage_route_record(result)})     # Z-677 (msg-570): the LTX stage route, when the engine reports it
-        if family in ("krea_noct", "krea2_turbo", "krea2_raw"):
-            # one call for the three Krea 2 checkpoints: the reference pipeline reads "turbo" from the
-            # base model type (it forces CFG 1 and its own schedule) and "raw" from the same field (it
-            # keeps the CFG the request asked for)
-            extra_img = {}
-            notes = list(stage.get("notes") or [])
-            attached = list(job.get("_attached_loras") or [])
-            _, loras_slists = _build_loras_slists(attached, steps)
-            raw_refs = [r for r in (job.get("krea_ref_images") or []) if r]
-            ref_mode = (job.get("krea_ref_mode") or "").strip().upper()
-            raw_pose = job.get("krea_pose_image")
-            pose_mode = (job.get("krea_pose_mode") or "").strip().upper()
-            if raw_refs or raw_pose:
-                krea_refs = []
-                if raw_pose:
-                    if pose_mode != "V":
-                        # PV (a DWPose skeleton drawn from a photo) was the Python detector's, and krea_pose.py is gone (handoff 2026-12-20).
-                        # Refused by the route's own name, as admission and the native pre-stage refuse it - never drawn as V: that would
-                        # condition on the photo itself.
-                        raise ValueError(KREA_POSE_PV_UNAVAILABLE)
-                    krea_refs.append(_load_ref_image(raw_pose))
-                for ref_src in raw_refs:
-                    krea_refs.append(_load_ref_image(ref_src))
-                vpt = "KI" if raw_pose else (ref_mode if ref_mode in ("KI", "I") else "KI")
-                extra_img = {
-                    "input_ref_images": krea_refs,
-                    "video_prompt_type": vpt,
-                    "denoising_strength": denoise_strength_val,
-                }
-                if image is not None:
-                    extra_img["input_frames"] = image
-            elif image is not None:
-                # In-context reference token concatenation (`input_ref_images` / `video_prompt_type="I"`)
-                # adds frame-1 latents alongside the target canvas and requires a Krea 2 Edit/Style/Control
-                # LoRA; on base/Noct checkpoints without an edit adapter it overlays the source image over
-                # the generated frame, so ordinary runs use flow-matching img2img (`input_frames` + strength).
-                has_edit_lora = any(
-                    any(tag in str(entry.get("name") or entry.get("id") or entry.get("path") or "").lower()
-                        for tag in ("edit", "style_reference", "controlnet", "pose_control"))
-                    for entry in attached
-                )
-                if has_edit_lora:
-                    extra_img = {
-                        "input_frames": image,
-                        "input_ref_images": [image],
-                        "video_prompt_type": "I",
-                        "denoising_strength": denoise_strength_val,
-                    }
-                else:
-                    effective_denoise = denoise_strength_val
-                    if effective_denoise >= 1.0:
-                        effective_denoise = 0.75
-                        notes.append(
-                            "Krea 2 image-to-image: denoising strength defaulted to 0.75 "
-                            "(lower Denoise keeps more of the source image)"
-                        )
-                    extra_img = {
-                        "input_frames": image,
-                        "denoising_strength": effective_denoise,
-                    }
-            result = pipeline.generate(
-                seed=seed, input_prompt=prompt, n_prompt=negative or None,
-                sampling_steps=steps, width=width, height=height,
-                guide_scale=guide_scale_val, loras_slists=loras_slists, callback=callback,
-                **extra_img,
-            )
-            if result is None:
-                raise GenerationCancelled()
-            x, _audio = pipeline_output(result, cancel_flag is not None and cancel_flag.is_set())
-            return _with_raw_steps({"frames": _to_frame_list(x), "fps": 0.0, "audio": None,
-                    "audio_sample_rate": None, "family": family, "seed": seed,
-                    "width": width, "height": height,
-                    "prompt_enhancer_applied": stage["applied"],
-                    "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": notes})
-        if family.startswith("qwen21"):
-            guide = guide_scale_val
-            attached = list(job.get("_attached_loras") or [])
-            _, loras_slists = _build_loras_slists(attached, steps)
-            placement = _qwen21_outpaint_placement(
-                image,
-                family,
-                width,
-                height,
-                selected=selected_size,
-                outpaint_enabled=job.get("outpaint_enabled"),
-                outpaint_fit_aspect=job.get("outpaint_fit_aspect"),
-                outpaint_margins=job.get("outpaint_margins"),
-                repaint=repaint,
-            )
-            masked = {}
-            if repaint is not None:
-                # The pipeline's own masked denoising: every step the cells outside the mask are put back to the
-                # picture's latents at that step's noise level, so only the repainted cells are drawn. Strength 1
-                # starts them from pure noise. The picture it is shown has the area to replace painted red, which
-                # is how the model is told which part the prompt is about (see app/inpaint.py).
-                masked = {"input_frames": torch.from_numpy(repaint.guide).permute(2, 0, 1).unsqueeze(1),
-                          "input_masks": torch.from_numpy(repaint.cells).unsqueeze(0).unsqueeze(0),
-                          "denoising_strength": denoise_strength_val, "masking_strength": 1.0, "model_mode": 0}
-            elif placement is not None:
-                width, height = placement["width"], placement["height"]
-                canvas = _qwen21_outpaint_canvas(image, width, height, placement)
-                masked = {"input_ref_images": [canvas], "outpainting_dims": placement["dims"]}
-            elif image is not None:
-                image = _qwen21_ref_image(image, width, height)
-                masked = {"input_ref_images": [image]}
-            result = pipeline.generate(
-                input_prompt=rgba_prompt(prompt) if rgba else prompt, n_prompt=negative or None,
-                seed=seed, sampling_steps=steps, sample_solver=_solver_for(job, defaults),
-                width=width, height=height, guide_scale=guide, batch_size=1,
-                loras_slists=loras_slists, callback=callback,
-                set_progress_status=lambda _title: None,
-                custom_settings={"qwen21_kv_cache": "Disabled", "rgba": "Enabled" if rgba else "Disabled"},
-                **masked)
-            if result is None:
-                raise GenerationCancelled()
-            frames = image_planes_to_frames(result)
-            notes = list(stage["notes"])
-            if repaint is not None:
-                frames = [inpaint.paste_back(repaint, frames[0])]
-                width, height = repaint.size
-                if job.get("prompt_enhancer"):
-                    notes.append("Prompt+ does not apply to an inpaint; the prompt was used as written")
-                if job.get("rgba"):
-                    notes.append("RGBA does not apply to an inpaint; the picture is opaque")
-                notes.append(inpaint.describe(repaint))
-            if rgba and not any(has_transparency(frame) for frame in frames):
-                notes.append("RGBA: the picture came out with no transparent area; describe the subject on its own, "
-                             "without a setting, to get a cut-out")
-            return _with_raw_steps({"frames": frames, "fps": 0.0, "audio": None,
-                    "audio_sample_rate": None, "family": family, "seed": seed,
-                    "width": width, "height": height, "rgba_applied": rgba,
-                    "inpaint_applied": repaint is not None,
-                    "outpaint_applied": placement is not None,
-                    "prompt_enhancer_applied": stage["applied"],
-                    "prompt_used": prompt if stage["applied"] else None,
-                    "prompt_enhancer_seconds": stage["seconds"], "notes": notes})
-        raise ValueError(f"unknown family {family}")
-    finally:
-        torch.set_default_device(previous_device)
 
 
 # ---------------------------------------------------------------------------
@@ -3276,23 +1581,6 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     from .ipc import route_for as _route_for
     return _route_for(model_id, family, hardware=hardware, core_capabilities=core_capabilities, shape=shape, inputs=inputs)
 
-
-def _apply_step_cache(pipeline, job: dict, steps: int) -> None:
-    """M458 Z-642: set the first-block cache the job asks for as the H3 transformer's ``cache``, the object the pipeline
-    reads (pipeline.py: ``self.transformer.cache``). Set on every H3 job, to None when the job asks for none, so a job
-    never runs with the previous job's cache."""
-    from models.minimax_h3.step_cache import build_step_cache
-    strength = job.get("step_cache_strength")
-    pipeline.transformer.cache = build_step_cache(job.get("step_cache"), steps, None if strength is None else float(strength))
-
-
-def step_cache_record(cache) -> dict:
-    """M458 Z-642 read-back: what the first-block cache the job ran with reports, read from the cache object itself
-    (``pipeline.transformer.cache`` after the run), never from the request. A job that ran no cache reads "none", 0."""
-    if cache is None or getattr(cache, "cache_type", None) != "first_block":
-        return {"step_cache_applied": "none", "step_cache_threshold": None, "step_cache_skipped_steps": 0}
-    return {"step_cache_applied": "first_block", "step_cache_threshold": float(cache.threshold),
-            "step_cache_skipped_steps": int(cache.skipped_steps)}
 
 def with_live_card(hardware: dict | None, *, fresh: bool = False, worker_pid: int | None = None) -> dict | None:
     """The worker's hardware block with the card's free memory laid over it (owner msg-55), or the block itself when there is nothing to lay.
@@ -3522,25 +1810,12 @@ def device_counters(torch=None) -> dict:
 
 
 def _flush_worker_vram(note=None, policy: str = "full") -> dict:
-    """Release the resident pipeline and flush VRAM, in the order the directive names.
-    Torch is imported lazily: this runs in the worker process, never in the gateway.
+    """The pre-stage's flush phase: collect, return the runtime's free blocks, read the device counters.
 
-    ``policy`` (Z-185 commit 1): ``"full"`` tears the resident pipeline down (release ->
-    gc -> empty_cache, the pre-Z-185 behaviour every existing caller means); ``"demote"``
-    frees only the VRAM blocks and keeps the host weights + cache key, so the next
-    same-family job reuses the resident pipeline (the facts dict names what ran)."""
-    facts = {"policy": policy, "pipelines_released": 0, "pipelines_demoted": 0,
-             "pipelines_skipped": 0, "gc_collected": False, "cache_emptied": False}
-    ran = PipelineCache.release_all(policy)
-    facts["pipelines_released"] = ran["released"]
-    facts["pipelines_demoted"] = ran["demoted"]
-    facts["pipelines_skipped"] = ran["skipped"]
-    if note:
-        if policy == "demote":
-            note(f"hybrid: demoted {facts['pipelines_demoted']} resident pipeline(s) "
-                 f"(host weights kept), {facts['pipelines_skipped']} skipped")
-        else:
-            note(f"hybrid: released {facts['pipelines_released']} resident pipeline(s)")
+    Torch is imported lazily: this runs in the worker process, never in the gateway. ``policy`` is recorded for the callers
+    (``"full"`` everywhere): no Python pipeline is resident, so there is nothing to release or demote (the legacy generator
+    and its cache are deleted, handoff 2026-12-20). The phase stays so the pre-stage breakdown keeps its shape."""
+    facts = {"policy": policy, "gc_collected": False, "cache_emptied": False}
     import gc
     gc.collect()
     facts["gc_collected"] = True
@@ -3557,27 +1832,18 @@ def _flush_worker_vram(note=None, policy: str = "full") -> dict:
 
 
 def unstack_host_ram_before_core(note=None) -> dict:
-    """Z-819 (Ruling 921/922): complete teardown of Python worker host RAM before native core invocation.
+    """Z-819 (Ruling 921/922): the worker's own host RAM is trimmed before the native core is invoked.
 
-    Tears down resident pipelines, forces Python garbage collection, empties CUDA/HIP caches, and flushes the
-    process working set via Windows EmptyWorkingSet so zero Python weights/contexts sit in host RAM while
-    zethus_native_core.exe executes. Nothing Python maps a weight any more, so no memory manager's views are
-    closed here (the Python memory manager is off the job path, handoff 2026-12-20).
+    Forces Python garbage collection, empties the runtime's caches and flushes the process working set via Windows
+    EmptyWorkingSet, so what the worker's staging and tokenizers touched is back with the OS while zethus-core executes.
+    No Python pipeline is resident (the legacy generator and its cache are deleted, handoff 2026-12-20): there is no weight
+    to release and no memory manager's view to close.
     """
-    facts = {"pipelines_released": 0, "gc_collected": False, "working_set_emptied": False}
-    # 1. Release all resident pipeline models fully (no host weight retention)
-    try:
-        rel = PipelineCache.release_all("full")
-        facts["pipelines_released"] = rel.get("released", 0)
-    except Exception:
-        pass
-
-    # 2. Python garbage collection
+    facts = {"gc_collected": False, "working_set_emptied": False}
     import gc
     gc.collect()
     facts["gc_collected"] = True
 
-    # 3. Empty GPU runtime caches if present
     try:
         import torch
         if torch.cuda.is_available():
@@ -3585,7 +1851,6 @@ def unstack_host_ram_before_core(note=None) -> dict:
     except Exception:
         pass
 
-    # 4. Empty working set pages back to OS
     try:
         import ctypes
         h_proc = ctypes.windll.kernel32.GetCurrentProcess()
@@ -3595,8 +1860,7 @@ def unstack_host_ram_before_core(note=None) -> dict:
         pass
 
     if note:
-        note(f"unstack: pre-core host RAM teardown complete (pipelines={facts['pipelines_released']}, "
-             f"working_set_emptied={facts['working_set_emptied']})")
+        note(f"unstack: pre-core host RAM teardown complete (working_set_emptied={facts['working_set_emptied']})")
     return facts
 
 
@@ -3647,11 +1911,6 @@ def core_text_setting() -> str | None:
     if raw in ("0", "false", "no", "off"):
         return "off"
     return None
-
-
-def core_text_requested() -> bool:
-    """``ZETHUS_GEMMA_CORE=1`` asks for the core's own Gemma 4 text encoder by name, whatever state the core claims it at."""
-    return core_text_setting() == "on"
 
 
 def core_text_wanted(family: str, hybrid_components, core_capabilities: dict | None = None) -> bool:
@@ -4538,27 +2797,12 @@ def kept_components(staged: dict, route_mode: str) -> list[str]:
     return [HYBRID_TEXT_ENCODER] if route_mode == "hybrid" else []
 
 
-def engine_attention_state() -> str | None:
-    """What the legacy engine itself holds as its attention backend (``offload.shared_state["_attention"]``), or None.
-
-    Read from the module the worker already prepared; nothing is imported or prepared here, so the gateway stays torch-free and a
-    process that never ran the engine answers None."""
-    offload = _modules.get("offload")
-    state = getattr(offload, "shared_state", None)
-    value = state.get("_attention") if isinstance(state, dict) else None
-    return str(value) if value else None
-
-
-def attention_that_ran(family: str | None, result: dict | None = None, staged: dict | None = None, *,
-                       legacy: bool = False) -> tuple[str | None, str]:
+def attention_that_ran(family: str | None, result: dict | None = None, staged: dict | None = None) -> tuple[str | None, str]:
     """The attention a finished job reports, and where the word came from (Z-426, Z-436 option A).
 
     The receipt says what ran, never what the Studio picked. In order:
       core      the core's own report (``result["attention"]["ran"]``), the answer on a promoted H3 job where the wire mode is "auto";
       wire      the mode the pre-stage put on the wire (a hybrid H3 job without a core report);
-      engine    (``legacy=True``, a job the supervised Python worker ran) the legacy engine's own state after the job,
-                ``offload.shared_state["_attention"]``: the loader sets veda, vsa or flash and nothing else in the legacy engine reads the
-                Studio's pick, so a pick of sdpa or sage is not what ran there;
       manifest  the family's manifest ``attention_modes`` when the core reported none: the Studio's resolution if the family declares
                 it, else the family's first declared mode (the native LTX manifest declares sdpa only, so a Veda pick there ran sdpa);
       studio    a family with no report, no engine state and no manifest list: the Studio's resolution, and the source says so.
@@ -4570,10 +2814,6 @@ def attention_that_ran(family: str | None, result: dict | None = None, staged: d
     wire = (staged or {}).get("attention_mode")
     if wire:
         return str(wire), "wire"
-    if legacy:
-        state = engine_attention_state()
-        if state:
-            return state, "engine"
     manifest = family_manifest(family) if family else None
     declared = [str(m) for m in ((manifest or {}).get("attention_modes") or [])]
     if declared:
@@ -4593,13 +2833,13 @@ def job_started_attention(family: str | None, frames: int | None = None) -> dict
     return {"attention_resolved": config.attention_for(family, frames=frames), "attention_source": "studio"}
 
 
-def stamp_attention_record(result: dict | None, family: str | None, staged: dict | None = None, *, legacy: bool = False) -> dict | None:
+def stamp_attention_record(result: dict | None, family: str | None, staged: dict | None = None) -> dict | None:
     """Put the attention that ran on a finished result, with its source, unless the result already carries one (Z-426).
 
-    The one seam both routes pass: the native dispatch calls it with the pre-stage's record, the worker calls it with ``legacy=True`` for a
-    job the supervised Python worker ran. ``attention_source`` is core, wire, engine, manifest or studio (see :func:`attention_that_ran`)."""
+    The one seam both pass: the dispatch calls it with the pre-stage's record, the worker with the finished result.
+    ``attention_source`` is core, wire, manifest or studio (see :func:`attention_that_ran`)."""
     if isinstance(result, dict) and result.get("attention_resolved") in (None, ""):
-        attention, source = attention_that_ran(family, result, staged, legacy=legacy)
+        attention, source = attention_that_ran(family, result, staged)
         result["attention_resolved"], result["attention_source"] = attention, source
     return result
 

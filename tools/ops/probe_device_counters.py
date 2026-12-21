@@ -10,7 +10,7 @@ the memory manager's module global still names a manager. This probe pins the in
   C. `last_offload_obj_is_none` follows the manager's module global both ways.
   D. `EngineWorker._teardown_job` still does what it did (gc, synchronize, empty_cache once and in that order, lock released, `job_released`
      emitted) and the event now carries `device_after_teardown`; a counters failure drops the key and the event is still emitted.
-  E. `_flush_worker_vram` returns its old keys unchanged and adds `device_after_flush`.
+  E. `_flush_worker_vram` reports what it does and adds `device_after_flush`.
 
 CPU only, no GPU, no lease: the runtime is a fake object. Run with `backend\\.venv\\Scripts\\python.exe tools/ops/probe_device_counters.py`.
 """
@@ -429,12 +429,12 @@ def main(modules=None) -> int:
     # E. _flush_worker_vram
     fake = fake_torch(allocated=3 * MB, reserved=4 * MB, inactive=0)
     modules = {"torch": fake, **fake_mmgp(None)}
-    with patch.dict(sys.modules, modules), \
-            patch.object(engine_bridge.PipelineCache, "release_all", return_value={"released": 1, "demoted": 0, "skipped": 0}):
+    with patch.dict(sys.modules, modules):
         facts = engine_bridge._flush_worker_vram(None, policy="full")
-    old_keys_ok = (facts.get("policy") == "full" and facts.get("pipelines_released") == 1 and facts.get("gc_collected") is True
-                   and facts.get("cache_emptied") is True)
-    check("E1 the old keys read as before (policy, pipelines_released 1, gc_collected, cache_emptied)", old_keys_ok, str(facts))
+    old_keys_ok = (facts.get("policy") == "full" and facts.get("gc_collected") is True and facts.get("cache_emptied") is True
+                   and not any(key.startswith("pipelines_") for key in facts))
+    check("E1 the flush reads as before (policy full, gc_collected, cache_emptied) and reports no pipeline: none is resident",
+          old_keys_ok, str(facts))
     after = facts.get("device_after_flush") or {}
     check("E2 device_after_flush carries the runtime's figures (3.0 / 4.0)", after.get("allocated_mb") == 3.0 and after.get("reserved_mb") == 4.0, str(after))
 

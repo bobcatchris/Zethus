@@ -3,9 +3,9 @@
 Pins the 4 core guarantees ordered by RULING 921 and RULING 922:
   (a) no host weight retention: every pre-stage asks the flush for the full policy (the hybrid flush
       policy that used to answer this went with the worker's pre-stages, 2026-12-20).
-  (b) unstack_host_ram_before_core calls PipelineCache.release_all('full'), gc.collect(), and
-      EmptyWorkingSet before ZethusCoreClient.connect, and names no memory manager (nothing Python
-      maps a weight any more; handoff 2026-12-20).
+  (b) unstack_host_ram_before_core collects and empties the working set before
+      ZethusCoreClient.connect, releases no pipeline (none is resident: the legacy generator
+      and its cache are deleted) and names no memory manager (handoff 2026-12-20).
   (c) gpu_tier_for_vram(total_mb) maps:
       8192 -> '8GB', 12288 -> '12GB', 16384 -> '16GB', 24576 -> '24GB'.
   (d) byte_reduction 'w4' and gpu_tier pass through native_client._generate_spec.
@@ -48,7 +48,7 @@ def test_section_a(eb_module=None, quiet=False) -> bool:
 
 
 def test_section_b(eb_module=None, quiet=False) -> bool:
-    """(b) unstack_host_ram_before_core releases pipelines, gcs, empties the working set, names no memory
+    """(b) unstack_host_ram_before_core gcs and empties the working set, releases no pipeline, names no memory
     manager, and is placed before ZethusCoreClient.connect."""
     eb = eb_module
     if eb is None:
@@ -63,7 +63,6 @@ def test_section_b(eb_module=None, quiet=False) -> bool:
     # Check implementation calls the required functions
     fn_src = inspect.getsource(eb.unstack_host_ram_before_core)
     required_calls = [
-        "PipelineCache.release_all",
         "gc.collect",
         "EmptyWorkingSet",
     ]
@@ -72,8 +71,9 @@ def test_section_b(eb_module=None, quiet=False) -> bool:
             if not quiet:
                 print(f"  [FAIL] unstack_host_ram_before_core missing call: {call}")
             return False
-    # nothing Python maps a weight any more: the step that closed the memory manager's safetensors views went with it
-    for gone in ("safetensors2", "close_all", "mmgp"):
+    # nothing Python maps a weight or holds a pipeline any more: the memory manager's view close and the pipeline release went
+    # with the legacy generator (handoff 2026-12-20)
+    for gone in ("safetensors2", "close_all", "mmgp", "PipelineCache"):
         if gone in fn_src:
             if not quiet:
                 print(f"  [FAIL] unstack_host_ram_before_core still names the Python memory manager: {gone}")

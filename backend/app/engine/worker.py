@@ -36,7 +36,6 @@ import gc
 import logging
 import os
 import queue as _queue
-import sys
 import threading
 import time
 import uuid
@@ -345,8 +344,6 @@ class EngineWorker:
         self._shared_lock = threading.Lock()
         self._torch = None
         self._monitor_stop = threading.Event()
-        self._pipeline_cache = engine_bridge.PipelineCache()
-        self._idle_demoted = False              # Z-189/D6: the 180 s demote already ran this idle period
         self._prewarm_busy = False              # one prewarm at a time (Z-189/D6 prewarm)
         self._pending_settings: dict = {}        # asked by the studio, applied at the next job start (Z-050)
         self._idle_vram_at = 0.0                 # last idle VRAM sample (the OS figure only a job used to publish)
@@ -796,8 +793,6 @@ class EngineWorker:
         except ValueError as exc:
             self.emit({"event": "worker_error", "error": f"settings: {exc}"})
             return {}
-        if changed:
-            self._pipeline_cache.release()
         # confirm the consumption on the wire (Z-082): the gateway's settings view and its
         # pending flag key off this event, so it must arrive even when nothing changed
         # (asking for the value that is already active still ends the pending state)
@@ -857,112 +852,26 @@ class EngineWorker:
         threading.Thread(target=sample, daemon=True).start()
 
     def _maybe_idle_unload(self, stop: threading.Event | None = None) -> None:
-        """Z-034 (owner msg-007 item 8): after IDLE_UNLOAD_TIMEOUT_S without a job, unload the
-        resident pipeline so the 25-40 GB of host RAM its weights hold (and the VRAM their pinned
-        staging locks) goes back to the OS; the next job reloads on demand (PipelineCache.ensure).
-        Z-095: past IDLE_WORKER_EXIT_S of idleness the worker EXITS entirely - the HIP runtime on
-        Windows keeps ~3.2 GB of committed segments after a correct unload (the runtime view returns
-        to the context baseline, the OS commit does not move), and only process exit returns them to
-        the OS; the gateway respawns a fresh worker on the next job (ensure_worker). 0 on either knob
-        disables that knob. A running job is never touched - the serve loop only gets here between
-        jobs, and the idle clock restarts at every teardown."""
-        timeout_s = int(config.IDLE_UNLOAD_TIMEOUT_S)
+        """Z-095: past IDLE_WORKER_EXIT_S of idleness the worker EXITS - the HIP runtime on Windows keeps ~3.2 GB of
+        committed segments (the runtime view returns to the context baseline, the OS commit does not move), and only
+        process exit returns them to the OS; the gateway respawns a fresh worker on the next job (ensure_worker). 0 on the
+        knob disables it. A running job is never touched - the serve loop only gets here between jobs, and the idle clock
+        restarts at every teardown.
+
+        Z-034's idle unload and Z-189/D6's idle demote released the resident Python pipeline. No pipeline is resident
+        any more (the legacy generator and its cache are deleted, handoff 2026-12-20), so they have no subject and are gone."""
         exit_s = int(config.IDLE_WORKER_EXIT_S)
-        if self.active_job is not None or (timeout_s <= 0 and exit_s <= 0):
+        if self.active_job is not None or exit_s <= 0:
             return
         idle_s = time.monotonic() - self._last_active_time
-        if exit_s > 0 and idle_s >= exit_s:
-            # the exit subsumes the unload: everything the process holds goes back
-            family = self._pipeline_cache.key
-            if family is not None:
-                t0 = time.perf_counter()
-                try:
-                    before_mb, _shared = self._vram_sample()
-                except Exception:
-                    before_mb = None
-                self._pipeline_cache.release()
-                gc.collect()
-                try:
-                    torch = self.torch()
-                    if torch.cuda.is_initialized():
-                        torch.cuda.empty_cache()
-                except Exception:
-                    pass
-                try:
-                    after_mb, _shared = self._vram_sample()
-                except Exception:
-                    after_mb = None
-                self.emit({"event": "idle_unload", "family": family,
-                           "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
-                           "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
-                           "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
-            self._last_active_time = time.monotonic()
-            self.emit({"event": "worker_idle_exit", "idle_s": round(idle_s, 1),
-                       "note": "worker exits so the OS reclaims the HIP-retained segments; the gateway respawns on demand"})
-            if stop is not None:
-                stop.set()                              # serve() unwinds: the listener is joined (the queue's read lock is free), the hardware lock released, the pid unregistered
+        if idle_s < exit_s:
             return
-        # Z-199/E4 + plan v4 §5.5: the hybrid-only worker has no PipelineCache to demote (X4) -
-        # its standalone encoder slot (Z-198/C2) evicts on the same 600 s clock, and that check
-        # must run BEFORE the empty-cache early return. The slot lands with Z-198; the hook
-        # resolves it defensively and is a no-op until then.
-        self._maybe_evict_hybrid_slot(idle_s)
-        if timeout_s <= 0 or self._pipeline_cache.key is None:
-            return
-        # Z-189/D6 stage 1: at IDLE_DEMOTE_TIMEOUT_S of the same idle period, the memory manager's
-        # unload_all() frees the VRAM weights while the host keeps them - the pipeline object stays
-        # resident, so the next same-family job skips the reload. The 600 s clock keeps running from
-        # the last job: the demote is a stage of this idle period, not a new one.
-        demote_s = int(config.IDLE_DEMOTE_TIMEOUT_S)
-        if demote_s > 0 and idle_s >= demote_s and not self._idle_demoted:
-            self._idle_demote(idle_s)
-        if idle_s <= timeout_s:
-            return
-        family = self._pipeline_cache.key
-        t0 = time.perf_counter()
-        try:
-            before_mb, _shared = self._vram_sample()
-        except Exception:
-            before_mb = None
-        self._pipeline_cache.release()
-        gc.collect()
-        try:
-            torch = self.torch()
-            if torch.cuda.is_initialized():
-                torch.cuda.empty_cache()
-        except Exception:
-            pass
-        try:
-            after_mb, _shared = self._vram_sample()
-        except Exception:
-            after_mb = None
-        self._last_active_time = time.monotonic()       # one unload per idle period, not one per tick
-        self._idle_demoted = False                      # nothing resident: a fresh idle period starts clean
-        self.emit({"event": "idle_unload", "family": family,
-                   "idle_s": round(idle_s, 1), "unload_s": round(time.perf_counter() - t0, 2),
-                   "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
-                   "vram_after_mb": round(after_mb, 1) if after_mb is not None else None})
-        after_os_mb = self._fresh_dedicated_mb()        # Z-649 (a): a fresh reading, not the cached figure
-        self._arm_post_unload_exit(after_os_mb)
+        self._last_active_time = time.monotonic()
+        self.emit({"event": "worker_idle_exit", "idle_s": round(idle_s, 1),
+                   "note": "worker exits so the OS reclaims the HIP-retained segments; the gateway respawns on demand"})
+        if stop is not None:
+            stop.set()                              # serve() unwinds: the listener is joined (the queue's read lock is free), the hardware lock released, the pid unregistered
 
-
-    def _maybe_evict_hybrid_slot(self, idle_s: float) -> None:
-        """Z-199/E4 + plan v4 §5.5 (X4): the hybrid pre-stage's standalone encoder slot (Z-198/C2)
-        is not in the PipelineCache, so this cache-centric method would return before ever seeing
-        it. The slot is looked up defensively on the modules that own the hybrid path and evicted
-        on the same 600 s clock; absent slot (Z-198 not landed) = a named no-op."""
-        timeout_s = int(config.IDLE_UNLOAD_TIMEOUT_S)
-        if timeout_s <= 0 or idle_s < timeout_s:
-            return
-        for mod_name in ("h3_hybrid", "engine_bridge"):
-            mod = sys.modules.get(f"app.engine.{mod_name}")
-            slot = getattr(mod, "HYBRID_SLOT", None) if mod is not None else None
-            if slot is not None and hasattr(slot, "maybe_evict_idle"):
-                try:
-                    slot.maybe_evict_idle(idle_s)
-                except Exception:               # noqa: BLE001 - an idle evict must never kill the loop
-                    pass
-                return
 
     def _fresh_dedicated_mb(self) -> float | None:
         """Z-649 (a): this process's dedicated commit as the OS books it, sampled now. ``rocm_pacing.last_process_dedicated_mb``
@@ -980,7 +889,7 @@ class EngineWorker:
         only when nothing is resident and the fresh OS figure is over the recycle threshold. Returns whether it armed."""
         threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
         grace_s = getattr(config, "POST_UNLOAD_WORKER_EXIT_GRACE_S", 30.0)
-        armed = self._pipeline_cache.key is None and (fresh_mb or 0.0) > threshold and grace_s > 0
+        armed = (fresh_mb or 0.0) > threshold and grace_s > 0
         self._post_unload_exit_deadline = time.monotonic() + grace_s if armed else None
         return armed
 
@@ -1000,50 +909,6 @@ class EngineWorker:
         self._exit_cancelled_by_job = False
         armed = self._arm_post_unload_exit(self._fresh_dedicated_mb())
         self.emit({"event": "post_unload_exit_rearm", "job_id": job.get("job_id"), "armed": armed})
-
-    def _evict_hybrid_slot_now(self) -> str:
-        """Z-649 (a): the manual unload evicts the hybrid pre-stage slot through the same module lookup the idle clock uses
-        (_maybe_evict_hybrid_slot), with no idle clock in front of it. The slot's contract is an ``evict()`` hook. Returns
-        what happened: "evicted"; "absent" when no slot is defined (on this tree HYBRID_SLOT does not exist, Z-198 is
-        deferred, so this is a named no-op); or "error: <type>". Never raises: a slot that cannot evict is reported and
-        the pipeline release still runs."""
-        for mod_name in ("h3_hybrid", "engine_bridge"):
-            mod = sys.modules.get(f"app.engine.{mod_name}")
-            slot = getattr(mod, "HYBRID_SLOT", None) if mod is not None else None
-            if slot is None:
-                continue
-            try:
-                slot.evict()
-            except Exception as exc:                   # noqa: BLE001 - a failed evict is named in the event, the unload goes on
-                return f"error: {type(exc).__name__}"
-            return "evicted"
-        return "absent"
-
-    def _idle_demote(self, idle_s: float) -> None:
-        """Z-189/D6 stage 1, repaired per plan v4 erratum E4 (Z-199): demote through the cache's
-        own demote() - the loaders' real handles carry ``offloadobj`` (the ``_profile_pipe``
-        product), never a "transformer" key, so this stage's first lookup reached nothing for
-        every family. ``PipelineCache.demote()`` (Z-185 commit 1, probe_demote 11/11) is the
-        audited lookup: the manager's unload_all() frees the VRAM weights, the host keeps them,
-        the handle stays resident. Best effort by design: False (nothing resident, no manager)
-        leaves the pipeline as it is and the 600 s evict still runs."""
-        family = self._pipeline_cache.key
-        t0 = time.perf_counter()
-        try:
-            before_mb, _shared = self._vram_sample()
-        except Exception:
-            before_mb = None
-        demoted = self._pipeline_cache.demote()
-        self._idle_demoted = demoted
-        try:
-            after_mb, _shared = self._vram_sample()
-        except Exception:
-            after_mb = None
-        self.emit({"event": "idle_demote", "family": family, "demoted": demoted,
-                   "idle_s": round(idle_s, 1), "demote_s": round(time.perf_counter() - t0, 2),
-                   "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
-                   "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
-                   **({} if demoted else {"detail": "cache demote returned False (nothing resident or no manager)"})})
 
     def _prewarm_family(self, cmd: dict) -> None:
         """Z-189/D6 prewarm (plan §5.5 row 5): the Studio selected a family with no job yet, so the
@@ -1091,15 +956,12 @@ class EngineWorker:
         self._prewarm_busy = False
 
     def _manual_unload(self):
-        """Release resident diffusion pipeline and GPU scratchpad on operator request (Z-164)."""
-        family = self._pipeline_cache.key
+        """Release the worker's GPU scratchpad on operator request (Z-164): collect, then return the runtime's free blocks."""
         t0 = time.perf_counter()
         try:
             before_mb, _shared = self._vram_sample()
         except Exception:
             before_mb = None
-        self._pipeline_cache.release()
-        hybrid_slot = self._evict_hybrid_slot_now()     # Z-649 (a): the same slot the idle clock evicts, now
         gc.collect()
         try:
             torch = self.torch()
@@ -1115,21 +977,17 @@ class EngineWorker:
             after_mb = None
         after_os_mb = self._fresh_dedicated_mb()        # Z-649 (a): sampled after the release, not the cached figure
         self._last_active_time = time.monotonic()
-        self._idle_demoted = False                      # Z-189/D6: nothing resident after a manual unload
         unload_s = round(time.perf_counter() - t0, 3)
         self.emit({
             "event": "manual_unload",
-            "family": family,
             "unload_s": unload_s,
             "vram_before_mb": round(before_mb, 1) if before_mb is not None else None,
             "vram_after_mb": round(after_mb, 1) if after_mb is not None else None,
             "vram_after_os_mb": round(after_os_mb, 1) if after_os_mb is not None else None,
-            "hybrid_slot": hybrid_slot,
         })
-        # Z-412 (c): when an unload leaves nothing resident and OS dedicated memory > threshold,
-        # exit after a grace period (default 30s) unless a new job cancels it.
+        # Z-412 (c): when an unload leaves OS dedicated memory over the threshold, exit after a grace period (default
+        # 30 s) unless a new job cancels it.
         self._arm_post_unload_exit(after_os_mb)
-
 
 
     # Z-139: the lifecycle names this worker emits itself, once per job, from the path that carries
@@ -1197,7 +1055,6 @@ class EngineWorker:
             # Z-132: name the attention backend the job's family will really use (for h3 families
             # "auto" resolves to veda), so a receipt's first event already says what ran.
             job_family = engine_bridge.resolve_family(job.get("model_id") or "")
-            self._idle_demoted = False            # Z-189/D6: a job wakes the family; the next idle period may demote again
             self.emit({"event": "job_started", "job_id": job_id, "dispatch_ms": round(job.get("dispatch_ms", 0.0), 1),
                        "kind": job.get("kind", "generate"), **({"settings_applied": applied} if applied else {}),
                        # Z-189/D3: the resolution carries the job's own frame count, so auto honors
@@ -1246,9 +1103,9 @@ class EngineWorker:
                     # Z-272: the core's geometry record on a core-served job; None on the
                     # worker route, where the legacy engine's own size_snap applies
                     engine_bridge.stamp_geometry_record(result, job)
-                    # Z-426: a legacy-engine job carried no attention at all; the engine's own state after the job goes on the result (a
-                    # native or hybrid result already carries what the core or the pre-stage said, and setdefault leaves it)
-                    engine_bridge.stamp_attention_record(result, family, legacy=True)
+                    # Z-426: a result that carries no attention yet gets the one the manifest or the Studio names, with its source
+                    # (a result already carries what the core or the pre-stage said, and setdefault leaves it)
+                    engine_bridge.stamp_attention_record(result, family)
                     # Z-352: the memory profile this job ran under, at the seam BOTH routes pass -
                     # `set_profile_for_kind` writes the global at the job's start (engine_bridge.py
                     # :1413 for a family job, :2913 for the text-only encode) and the worker runs one
@@ -1402,10 +1259,10 @@ class EngineWorker:
                     # Z-412 (c): check if post-unload grace period expired
                     if (self._post_unload_exit_deadline is not None
                             and time.monotonic() >= self._post_unload_exit_deadline):
-                        # Ensure nothing resident and still over threshold
+                        # nothing Python is resident; the fresh reading decides
                         os_mb = self._fresh_dedicated_mb() or 0.0      # Z-649 (a): the expiry judges a fresh reading
                         threshold = getattr(config, "NATIVE_PREJOB_WORKER_RECYCLE_MB", 1024)
-                        if self._pipeline_cache.key is None and os_mb > threshold:
+                        if os_mb > threshold:
                             self.emit({
                                 "event": "worker_post_unload_exit",
                                 "vram_dedicated_os_mb": round(os_mb, 1),

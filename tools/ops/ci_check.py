@@ -5,9 +5,11 @@ Verifies:
 2. Backend compilation (py_compile on all backend/app files).
 3. Brand purity scan (checks for banned vendor/external tool strings in production files).
 4. Memory profile policy (owner msg-010 opened the choice msg-004 had locked, msg-011 set the split
-   defaults): only Profiles 1, 2 and 4 may run, still-image pipelines default to Profile 1 and video
-   pipelines to Profile 4, a user override is honoured, and ``pinnedMemory=False`` stays the only
-   override. The profile's own tuning knobs are forbidden. Static scan, no GPU, no torch.
+   defaults): only Profiles 1, 2 and 4 may be selected, still images default to Profile 1 and video to
+   Profile 4, a user override is honoured, and the worker sets the per-kind profile before every job.
+   Nothing applies it any more (the Python memory manager is deleted, handoff 2026-12-20): no code may
+   call a memory manager's profile, and its tuning knobs and ``pinnedMemory`` stay forbidden. Static
+   scan, no GPU, no torch.
 5. Desktop wrapper isolation (Z-015): the optional window in src-tauri/ must not touch the browser
    workflow. The studio sources and the dev scripts do not know it exists, the gateway serves the studio
    only when asked, the wrapper never restarts a running engine (Rule 1) and its build stays on S:.
@@ -307,12 +309,11 @@ def check_memory_profile():
                 profile_calls.append((rel, lno, code.strip()))
             if re.search(r"\bprofile_no\s*=\s*(?!config\.MEMORY_PROFILE\b)", code):
                 problems.append(f"{rel}:{lno}: profile_no must be config.MEMORY_PROFILE ({line.strip()})")
-    if len(profile_calls) != 1 or profile_calls[0][0].name != "engine_bridge.py":
-        problems.append(f"exactly one profile call, in engine_bridge._profile_pipe, is allowed; found: "
+    # handoff 2026-12-20: the Python memory manager that applied a profile is deleted; a call to one is the return of the
+    # legacy generator, not a second place that applies the policy
+    if profile_calls:
+        problems.append(f"no Python code may call a memory manager's profile (nothing applies a profile any more); found: "
                         f"{[f'{rel}:{lno}' for rel, lno, _ in profile_calls]}")
-    elif "profile_no=config.MEMORY_PROFILE" not in profile_calls[0][2]:
-        problems.append(f"{profile_calls[0][0]}:{profile_calls[0][1]}: the profile call must pass "
-                        f"profile_no=config.MEMORY_PROFILE on its first line")
     # owner msg-010 opens the choice: Profiles 1, 2 and 4 may run, 4 stays the default, and nothing else
     cfg = (app / "config.py").read_text(encoding="utf-8")
     if not re.search(r"^MEMORY_PROFILES\s*=\s*\(1,\s*2,\s*4\)\s*(?:#.*)?$", cfg, re.M):
@@ -328,9 +329,10 @@ def check_memory_profile():
         problems.append("backend/app/config.py: MEMORY_PROFILE_VIDEO_DEFAULT must be 4 (owner msg-011)")
     if not re.search(r"def set_profile_for_kind\(kind", cfg):
         problems.append("backend/app/config.py: set_profile_for_kind(kind) is missing")
-    bridge = (app / "engine" / "engine_bridge.py").read_text(encoding="utf-8")
-    if not re.search(r"config\.set_profile_for_kind\(", bridge):
-        problems.append("backend/app/engine/engine_bridge.py: the loader must apply the per-kind default "
+    # Z-355: the one call before every job is the worker's (the loader that also made it is deleted)
+    worker = (app / "engine" / "worker.py").read_text(encoding="utf-8")
+    if not re.search(r"config\.set_profile_for_kind\(", worker):
+        problems.append("backend/app/engine/worker.py: the worker must set the per-kind default "
                         "(config.set_profile_for_kind) before every job")
 
     # Z-101: the split policy is enforced by BEHAVIOUR, not only by the presence of the constants.
@@ -413,7 +415,8 @@ def check_memory_profile():
         for item in problems:
             log(item, ok=False)
         return False
-    log("Memory profile policy passed (Profiles 1/2/4; image=1, video=4; pinnedMemory=False is the only override).")
+    log("Memory profile policy passed (Profiles 1/2/4; image=1, video=4; the worker sets the per-kind profile before every job; "
+             "no code calls a memory manager, and its tuning knobs and pinnedMemory stay forbidden).")
     return True
 
 
@@ -1239,7 +1242,7 @@ def check_cheap_cpu_probes():
     """Stage 16 (tranche 2, Argon 23:06 item 2): the OpenCode-admitted cheap CPU probes (the original
     five; the set has grown since - every entry here stays under a few seconds, no card, no gateway).
 
-    probe_gate_judge_unique, probe_ltx_stage_route, probe_z665_pass_through, probe_z465_tool_gate
+    probe_gate_judge_unique, probe_z465_tool_gate
     and probe_poster_recheck: together under ten seconds, no card, no gateway, writes only under
     Temp. Judged on exit code AND on the word SKIP: a probe that skipped anything reads as a
     failure of this stage (a skip is a hole in the gate, not a pass).
@@ -1247,8 +1250,6 @@ def check_cheap_cpu_probes():
     print("\n--- [16/16] Cheap CPU probes (tranche 2) ---")
     probes = (
         "probe_gate_judge_unique.py",
-        "probe_ltx_stage_route.py",
-        "probe_z665_pass_through.py",
         "probe_z465_tool_gate.py",
         "probe_poster_recheck.py",
         # Z-407 (Agent-6 11-11): the runner's --image-end contract joins the gate - the plain probe
@@ -1268,7 +1269,6 @@ def check_cheap_cpu_probes():
         # tracked plan and pack, and reproduces Veda's pooled reference-budget
         # starvation on invented CPU scores with a source mutant. No card, no
         # gateway, no hybrid or legacy re-run.
-        "probe_z437_h3_eros_first_last.py",
         # Z-479 (Agent 2 11-11): the HUD's two unwritten readouts stay hidden. Reads the guard out of
         # HardwareHUD.tsx, evaluates it against 0 / absent / a real reading, and requires the label, the value
         # and the colour inside it, so a shipped zero cannot come back as a measurement. Four source mutants.
@@ -1333,8 +1333,8 @@ def check_cheap_cpu_probes():
                                             ZETHUS_CKPTS_DIR=str(ROOT / "ckpts"), PYTHONIOENCODING="utf-8"))
             out = (proc.stdout or "") + (proc.stderr or "")
             # a skip VERDICT (a line that starts with [SKIP / SKIP: / NOT RUN), not the word
-            # 'skip' inside a feature name or a PASS label (probe_ltx_stage_route pins
-            # result["skip_stage_2"] - a pin, not a skip)
+            # 'skip' inside a feature name or a PASS label (a PASS label that quotes the word
+            # is a pass, not a skip)
             skipped = any(re.match(r"\s*\[?\s*(SKIP\b|NOT RUN\b)", line, re.I)
                           for line in out.splitlines())
             if proc.returncode == 0 and not skipped:

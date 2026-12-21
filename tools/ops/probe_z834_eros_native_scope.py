@@ -13,7 +13,8 @@ head, so the row can say which one is closed and which one is not:
     P4  ipc_engine.cpp refuses an unbuildable "veda" instead of falling back silently
     P5  the receipt words veda_predictor as "native" when it ran and "not_used" when it did not
     P6  backend config maps h3_eros's automatic attention to veda
-    P7  engine_bridge gates veda on the family's own veda_predictor file being in its spec
+    P7  a family is mapped to veda only when it ships its own veda_predictor file: FAMILY_SPECS names the file for every
+        such family, and h3_eros's native manifest hands it to the core (the Python loader's gate went with the loader)
     P8  the Veda reference-budget gate (Z-623) this card's qualification would extend is in ci_check
 
   MEASURED (printed, never asserted: these are the card's remaining work, not a pass/fail)
@@ -47,6 +48,15 @@ def pin(name: str, ok: bool, why: str) -> None:
     print(f"[{'PASS' if ok else 'FAIL'}] {name}: {why}")
 
 
+def _spec_entry(bridge: str, family: str, table: int) -> str:
+    """FAMILY_SPECS[family] as source text: from the family's own key to the next family's key (same indentation)."""
+    start = bridge.find(f'"{family}": {{', table)
+    if start < 0:
+        return ""
+    nxt = re.compile(r'\n    "[\w.]+": \{').search(bridge, start + 1)
+    return bridge[start:] if nxt is None else bridge[start:nxt.start()]
+
+
 def read(rel: str) -> str:
     path = ROOT / rel
     if not path.is_file():
@@ -63,6 +73,7 @@ def check_pins(sources: dict[str, str] | None = None) -> None:
         "ipc": read("native/core/src/ipc_engine.cpp"),
         "config": read("backend/app/config.py"),
         "bridge": read("backend/app/engine/engine_bridge.py"),
+        "manifest": read("native/manifests/h3_eros.json"),
         "ci": read("tools/ops/ci_check.py"),
     }
 
@@ -107,14 +118,22 @@ def check_pins(sources: dict[str, str] | None = None) -> None:
         if re.search(r'ATTENTION_FAMILY_AUTO\s*=\s*\{[^}]*"h3_eros":\s*"veda"', config, re.S)
         else "h3_eros no longer defaults to veda: the card's premise about its attention is stale")
 
+    # the Python loader that gated veda on spec["files"] by hand is deleted (handoff 2026-12-20); the rule itself stands:
+    # a family config maps to veda names its predictor file in FAMILY_SPECS (the prewarm reads it, the catalogue names it),
+    # and the native manifest hands the file to the core, which refuses a veda it cannot run (P4)
     bridge = src["bridge"]
-    gate = re.search(r'veda\s*=\s*config\.attention_for\(family\)\s*==\s*"veda"\s*and\s*"veda_predictor"\s+in\s+spec\["files"\]', bridge)
-    spec = re.search(r'"h3_eros".*?"veda_predictor":\s*"[^"]+"', bridge, re.S) is not None
-    pin("P7 engine_bridge gates veda on the family's predictor file",
-        gate is not None and spec,
-        "a family that ships no predictor file cannot take the veda wiring"
-        if gate is not None and spec
-        else "the predictor-file gate or h3_eros's veda_predictor entry changed: veda would be claimed without its file")
+    auto = re.search(r"ATTENTION_FAMILY_AUTO\s*=\s*\{([^}]*)\}", config, re.S)
+    veda_families = re.findall(r'"([\w.]+)"\s*:\s*"veda"', auto.group(1)) if auto else []
+    table = bridge.find("FAMILY_SPECS")
+    missing = [family for family in veda_families if not re.search(
+        r'"veda_predictor"\s*:\s*"[^"]+\.safetensors"', _spec_entry(bridge, family, table))]
+    manifest_predictor = re.search(r'"id"\s*:\s*"veda_predictor"\s*,\s*"path"\s*:\s*"[^"]+\.safetensors"', src["manifest"]) is not None
+    pin("P7 a family is mapped to veda only when it ships its predictor file",
+        bool(veda_families) and not missing and manifest_predictor,
+        f"{', '.join(veda_families)}: each names its predictor file in FAMILY_SPECS; h3_eros's manifest hands it to the core"
+        if veda_families and not missing and manifest_predictor
+        else f"no predictor file for {missing or 'any veda family'}."
+             f"{'' if manifest_predictor else ' h3_eros\'s manifest no longer names its veda_predictor file.'}")
 
     ci = src["ci"]
     gated = [name for name in ("probe_z623_veda_budget.py", "probe_sparse_gate.py") if name in ci]
@@ -157,7 +176,8 @@ MUTANTS = (
     ("P5", "ipc", 'w.key("veda_predictor").value(veda ? "native" : "not_used");',
      'w.key("veda_predictor").value("native");'),
     ("P6", "config", '"h3_eros": "veda"', '"h3_eros": "vsa"'),
-    ("P7", "bridge", '"veda_predictor" in spec["files"]', 'True'),
+    ("P7", "bridge", '"veda_predictor": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"',
+     '"veda_predictor_file": "minimax_h3/minimax_h3_t2va_veda_predictor_int8_convrot.safetensors"'),
     ("P8", "ci", "probe_z623_veda_budget.py", "probe_z623_budget_retired.py"),
 )
 
@@ -170,6 +190,7 @@ def run_mutants() -> int:
         "ipc": read("native/core/src/ipc_engine.cpp"),
         "config": read("backend/app/config.py"),
         "bridge": read("backend/app/engine/engine_bridge.py"),
+        "manifest": read("native/manifests/h3_eros.json"),
         "ci": read("tools/ops/ci_check.py"),
     }
     check_pins(base)

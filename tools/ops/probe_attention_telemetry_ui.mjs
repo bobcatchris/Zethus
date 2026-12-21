@@ -248,20 +248,25 @@ check(
     /no dense mode/i.test(lib.attentionHint("auto")),
   lib.attentionHint("auto")
 );
-// Z-158: `_load_h3` sets `offload.shared_state["_attention"]` from the wiring it loaded, not from the setting,
-// so an explicit chip is a request. "on every family" was false for FastH3 (always vsa) and for the other H3
-// families (dense unless the choice is Veda). Pin the table against the loader's own source.
+// Z-158: the Python loader that set `offload.shared_state["_attention"]` from the wiring it loaded is deleted
+// (handoff 2026-12-20); the core reports what ran. What labels a job before that report is the rule in
+// config.attention_ran, and the panel's table mirrors it: an explicit chip is a request ("on every family" is
+// false for FastH3, always vsa, and for the other H3 families, dense unless the choice is Veda).
 const bridgePy = readSrc(path.join(root, "backend", "app", "engine", "engine_bridge.py"));
 check(
-  "the loader forces vsa for the FastH3 student, as the panel's table says",
-  /if fasth3:\s*\n\s*offload\.shared_state\["_attention"\] = "vsa"/.test(bridgePy) &&
+  "no Python loader wires an attention word any more",
+  !/offload\.shared_state\["_attention"\]/.test(bridgePy) && !/def _load_h3\(/.test(bridgePy)
+);
+check(
+  "the label rule forces vsa for the FastH3 student, as the panel's table says",
+  /if family in \("h3_fasth3_omni", "h3_fasth3_omni_w4a8"\):\s*\n\s*return "vsa"/.test(configPy) &&
     JSON.stringify(Object.entries(lib.ATTENTION_CHOICE_FORCED)) ===
       JSON.stringify([["h3_fasth3_omni", "vsa"], ["h3_fasth3_omni_w4a8", "vsa"]]),
   JSON.stringify(lib.ATTENTION_CHOICE_FORCED)
 );
 check(
-  "the loader takes the sparse wiring only for veda, which the panel's list mirrors",
-  /veda = config\.attention_for\(family\) == "veda"/.test(bridgePy) &&
+  "the label rule names veda only for an H3 family, which the panel's list mirrors",
+  /if resolved == "veda" and family\.startswith\("h3_"\):\s*\n\s*return "veda"/.test(configPy) &&
     JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA) === JSON.stringify(["h3_eros", "h3_fl2va", "h3_fl2va_w4a8"]),
   JSON.stringify(lib.H3_SPARSE_ONLY_BY_VEDA)
 );
@@ -1289,7 +1294,8 @@ const workerPySrc = readSrc(path.join(root, "backend", "app", "engine", "worker.
 
 check("gateway defines POST /api/v1/system/unload", /@app\.post\("\/api\/v1\/system\/unload"\)/.test(mainPySrc));
 check("worker serve loop handles unload command", /cmd\.get\("cmd"\) == "unload"/.test(workerPySrc));
-check("worker implements _manual_unload releasing pipeline cache", /def _manual_unload\(self\):/.test(workerPySrc) && /self\._pipeline_cache\.release\(\)/.test(workerPySrc));
+check("worker implements _manual_unload (collect and return the runtime's free blocks; no Python pipeline is resident)",
+  /def _manual_unload\(self\):/.test(workerPySrc) && !/_pipeline_cache/.test(workerPySrc));
 check("gateway.ts exports dispatchUnloadGpu", /export async function dispatchUnloadGpu/.test(gatewaySrc) && /\/api\/v1\/system\/unload/.test(gatewaySrc));
 check("HardwareDock renders 1-click Unload GPU button", /className="hw-unload-btn"[\s\S]{0,250}Unload GPU/.test(dockSrc));
 check("HardwareDock disables unload button during active generation", /disabled=\{isGenerating \|\| isUnloading\}/.test(dockSrc));
@@ -1486,8 +1492,8 @@ check(
     && /effective_denoise = denoise_strength_val[\s\S]*?extra_img = \{\s*\n\s*"input_frames": image,\s*\n\s*"denoising_strength": effective_denoise/.test(bridgeSrc)
 );
 check(
-  "the engine still reads a reference image on the Qwen Image path (aligned to the grid first)",
-  /elif image is not None:\s*\n\s*image = _qwen21_ref_image\(image, width, height\)\s*\n\s*masked = \{"input_ref_images": \[image\]\}/.test(bridgeSrc)
+  "the native image pre-stage reads the job's reference image as raw pixels; the Python Qwen ref-image builder is gone",
+  /_load_ref_image\(/.test(bridgeSrc) && !/_qwen21_ref_image\(/.test(bridgeSrc)
 );
 // The panel says "the next run is conditioned on this image" on every image checkpoint, so every runnable
 // image family has to be one of the two branches above - a new family would make that sentence false.
@@ -1581,15 +1587,11 @@ check(
   /\*\*\(\{"solver": gen\["solver"\]\} if gen\.get\("solver"\) else \{\}\)/.test(bridgeSrc) &&
     /\*\*\(\{"shift": gen\["shift"\]\} if gen\.get\("shift"\) is not None else \{\}\)/.test(bridgeSrc)
 );
-// The legacy route is why the line is printed at all: it passes the family's own figures, unconditionally.
+// The legacy route that passed the family's own figures unconditionally is deleted (handoff 2026-12-20): the catalogue's
+// figures are what a request may name, and the core decides what a request that names none runs.
 check(
-  "the legacy route passes the family's own sampler and shift",
-  // Z-380: the legacy pipelines read the sampler through _solver_for, which prefers the one the request named and
-  // falls back to the family's own - so a request that names none still runs exactly what it ran before the key.
-  (bridgeSrc.match(/shift=defaults\["shift"\], sample_solver=_solver_for\(job, defaults\)/g) || []).length === 1 &&
-    /sample_solver=_solver_for\(job, defaults\), guide_phases=defaults\["guide_phases"\]/.test(bridgeSrc) &&
-    /return job\.get\("solver"\) or defaults\["solver"\]/.test(bridgeSrc),
-  String((bridgeSrc.match(/shift=defaults\["shift"\]/g) || []).length) + " generate() calls"
+  "no legacy generate() is left to pass a sampler and a shift",
+  !/sample_solver=_solver_for\(/.test(bridgeSrc) && !/def _generate_family\(/.test(bridgeSrc) && !/def _solver_for\(/.test(bridgeSrc)
 );
 // ...and the native core is why it is withheld there: it substitutes its own shift for a request that names none.
 check(

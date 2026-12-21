@@ -10,7 +10,8 @@ Pins the core guarantees ordered by RULING 921 and ticket Z-819:
   (3) Host-RAM accounting: peak host-RAM dips remain strictly below 8.0 GB throughout
       a job run (target <= 8 GB, killing the legacy 25.7-34.4 GB dips).
   (4) Code-level unmap and working-set flush hooks:
-      - engine_bridge: unstack_host_ram_before_core before ZethusCoreClient.connect
+      - engine_bridge: unstack_host_ram_before_core (collect, trim the working set; no pipeline is resident to release)
+        before ZethusCoreClient.connect
       - h3_hybrid: no post-stage flush is left (the pre-stages stage a job's inputs only, f975d091b) and
         the module names no memory manager
       - worker: _teardown_job collects, empties the runtime caches and trims the working set; no mapped
@@ -106,15 +107,15 @@ def test_bridge_unstack_contract(eb_module=None, quiet=False) -> bool:
         return False
 
     fn_src = inspect.getsource(eb.unstack_host_ram_before_core)
-    for required in ["PipelineCache.release_all", "gc.collect", "EmptyWorkingSet"]:
+    for required in ["gc.collect", "EmptyWorkingSet"]:
         if required not in fn_src:
             if not quiet:
                 print(f"  [FAIL] unstack_host_ram_before_core missing required call: {required}")
             return False
-    for gone in ("safetensors2", "close_all", "mmgp"):
+    for gone in ("safetensors2", "close_all", "mmgp", "PipelineCache"):
         if gone in fn_src:
             if not quiet:
-                print(f"  [FAIL] unstack_host_ram_before_core still names the Python memory manager: {gone}")
+                print(f"  [FAIL] unstack_host_ram_before_core still names the Python memory manager or its pipeline cache: {gone}")
             return False
 
     disp_fn = getattr(eb, "_dispatch_generate", getattr(eb, "dispatch_generate", None))

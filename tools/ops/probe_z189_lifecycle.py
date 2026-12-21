@@ -11,11 +11,11 @@ a family whose gate set has passed; below that, or without a gate pass, the plat
 mode runs. frames=None keeps the pre-D3 answer (callers that do not know frames yet). An
 explicit studio choice is never overruled.
 
-D6 (plan §5.5): 180 s idle -> demote (the memory manager's unload_all frees VRAM, host keeps
-the weights, the pipeline stays resident; the 600 s clock keeps running from the last job);
-600 s idle -> the existing full evict; a job start re-arms the demote. Prewarm: the
-``prewarm`` command reads the family's checkpoint files sequentially on its own thread -
-page cache only, no GPU - and reports bytes/missing.
+D6 (plan §5.5): the 180 s demote and the 600 s evict released the resident Python pipeline. No pipeline is
+resident any more (the legacy generator and its cache are deleted, handoff 2026-12-20), so nothing is demoted or
+unloaded on those lines and the idle worker's one stage left is the exit of Z-095. Prewarm: the ``prewarm``
+command reads the family's checkpoint files sequentially on its own thread - page cache only, no GPU - and
+reports bytes/missing.
 """
 from __future__ import annotations
 
@@ -133,25 +133,7 @@ def test_d3_table():
         config.SPARSE_ATTENTION_GATES.clear()
 
 
-# ------------------------------------------------------------- 2. D6: the demote stage
-class _RecordingOffload:
-    """Stands in for the mmgp offload object the loaders really put in the handle
-    (`offloadobj` = the `_profile_pipe` product), recording unload_all calls."""
-
-    def __init__(self):
-        self.unload_all_calls = 0
-
-    def unload_all(self):
-        self.unload_all_calls += 1
-
-
-def real_handle(offloadobj):
-    """The handle keys the loaders really return (engine_bridge: `family, pipeline, pipe,
-    offloadobj, interrupt` - there is no "transformer" key; erratum E4)."""
-    return {"family": "h3_fl2va", "pipeline": object(), "pipe": object(),
-            "offloadobj": offloadobj, "interrupt": None}
-
-
+# ------------------------------------------------------------- 2. D6: the idle worker
 def fresh_worker():
     w = worker_mod.EngineWorker(queue.Queue(), queue.Queue())
     w.describe_gpu = lambda: {"gpu": "stub", "total_vram_mb": 24564.0, "vram_cap_mb": 20876.0,
@@ -160,68 +142,33 @@ def fresh_worker():
     return w
 
 
-def test_demote_stage():
-    offload = _RecordingOffload()
-    try:
-        w = fresh_worker()
-        w._pipeline_cache.key = "h3_fl2va"
-        w._pipeline_cache.handle = real_handle(offload)
-        w._last_active_time = time.monotonic() - 200.0        # past the 180 s demote line
-        w._maybe_idle_unload()
-        events = drain(w)
-        demotes = [e for e in events if e.get("event") == "idle_demote"]
-        check("D6: the demote fires at 200 s idle", len(demotes) == 1, f"{len(demotes)} events")
-        check("D6: the demote reached the handle's own offloadobj.unload_all (erratum E4)",
-              offload.unload_all_calls == 1 and demotes and demotes[0].get("demoted") is True)
-        check("D6: the demote does NOT release the pipeline (host keeps the weights)",
-              w._pipeline_cache.key == "h3_fl2va" and w._pipeline_cache.handle is not None)
-        check("D6: the demote does not reset the idle clock (the 600 s evict still runs from the last job)",
-              time.monotonic() - w._last_active_time >= 199.0)
-        check("D6: the demote is once per idle period", w._idle_demoted is True)
-
-        w._maybe_idle_unload()
-        events2 = drain(w)
-        check("D6: a second tick does not re-demote",
-              len([e for e in events2 if e.get("event") == "idle_demote"]) == 0
-              and offload.unload_all_calls == 1)
-
-        w._last_active_time = time.monotonic() - 700.0        # past the 600 s evict line
-        w._maybe_idle_unload()
-        events3 = drain(w)
-        check("D6: past 600 s the existing full evict still runs",
-              any(e.get("event") == "idle_unload" for e in events3)
-              and w._pipeline_cache.key is None and w._pipeline_cache.handle is None)
-        check("D6: the evict re-arms the demote for the next idle period", w._idle_demoted is False)
-    finally:
-        pass
-
-
-def test_demote_without_manager_is_harmless():
+def test_idle_worker():
+    """No Python pipeline is resident: the idle clock demotes and unloads nothing, and past IDLE_WORKER_EXIT_S the worker exits."""
     w = fresh_worker()
-    # a handle whose offloadobj has no unload_all (or is absent) is the demote's False path
-    w._pipeline_cache.key = "h3_fl2va"
-    w._pipeline_cache.handle = real_handle(None)
-    w._last_active_time = time.monotonic() - 200.0
-    w._maybe_idle_unload()
+    for idle in (200.0, 700.0):                           # past the old 180 s demote line and the old 600 s evict line
+        w._last_active_time = time.monotonic() - idle
+        w._maybe_idle_unload()
     events = drain(w)
-    demotes = [e for e in events if e.get("event") == "idle_demote"]
-    check("D6: a demote with no manager records the detail and never crashes",
-          len(demotes) == 1 and demotes[0].get("demoted") is False and demotes[0].get("detail"))
-    check("D6: the pipeline survives a no-manager demote (the 600 s evict remains the backstop)",
-          w._pipeline_cache.key == "h3_fl2va")
+    check("D6: nothing is demoted or unloaded on the 180 s and 600 s lines (no pipeline is resident)",
+          not [e for e in events if e.get("event") in ("idle_demote", "idle_unload")], str([e.get("event") for e in events]))
+    check("D6: the worker holds no pipeline cache and no demote flag",
+          not hasattr(w, "_pipeline_cache") and not hasattr(w, "_idle_demoted"))
+    stop = threading.Event()
+    w._last_active_time = time.monotonic() - 3700.0       # past IDLE_WORKER_EXIT_S (3600)
+    w._maybe_idle_unload(stop)
+    events = drain(w)
+    check("D6: past IDLE_WORKER_EXIT_S the worker exits (Z-095) and the serve loop is told to stop",
+          any(e.get("event") == "worker_idle_exit" for e in events) and stop.is_set(), str([e.get("event") for e in events]))
 
 
-# ------------------------------------------------------------- 3. D6: the job start re-arms the demote
-def test_job_start_rearms():
+# ------------------------------------------------------------- 3. D6: the job start
+def test_job_start():
     w = fresh_worker()
-    w._idle_demoted = True
-    orig = worker_mod.engine_bridge
     saved = (worker_mod.engine_bridge.resolve_family, worker_mod.engine_bridge.dispatch_generate)
     try:
         worker_mod.engine_bridge.resolve_family = lambda mid: "ltx25_distilled"
         worker_mod.engine_bridge.dispatch_generate = lambda job, emit=None, cancel_flag=None, hardware=None: {"ok": True}
         w.run_job({"job_id": "zethus_job_z189rearm", "kind": "generate", "model_id": "ltx-2.5", "steps": 2})
-        check("D6: a job start re-arms the demote for the next idle period", w._idle_demoted is False)
         events = drain(w)
         started = next((e for e in events if e.get("event") == "job_started"), None)
         check("D6: job_started carries the frames-aware attention_resolved",
@@ -229,7 +176,6 @@ def test_job_start_rearms():
               f"{started and started.get('attention_resolved')}")
     finally:
         worker_mod.engine_bridge.resolve_family, worker_mod.engine_bridge.dispatch_generate = saved
-        _ = orig
 
 
 # ------------------------------------------------------------- 4. D6: the prewarm command
@@ -292,7 +238,8 @@ def test_prewarm(tmp: Path):
 
 # ------------------------------------------------------------- 5. the knobs as the plan states them
 def test_knobs():
-    check("D6: IDLE_DEMOTE_TIMEOUT_S defaults to the plan's 180 s", config.IDLE_DEMOTE_TIMEOUT_S == 180)
+    # kept as settings (nothing that names them breaks); the worker reads them no more - there is no pipeline to demote or evict
+    check("D6: IDLE_DEMOTE_TIMEOUT_S still defaults to the plan's 180 s", config.IDLE_DEMOTE_TIMEOUT_S == 180)
     check("D6: the 600 s evict knob is unchanged", config.IDLE_UNLOAD_TIMEOUT_S == 600)
     check("D6: HOST_RAM_MIN_FREE_GB defaults to the plan's 8 GiB", config.HOST_RAM_MIN_FREE_GB == 8.0)
 
@@ -302,9 +249,8 @@ def main() -> int:
     tmp.mkdir(parents=True, exist_ok=True)
     try:
         test_d3_table()
-        test_demote_stage()
-        test_demote_without_manager_is_harmless()
-        test_job_start_rearms()
+        test_idle_worker()
+        test_job_start()
         test_prewarm(tmp)
         test_knobs()
     finally:

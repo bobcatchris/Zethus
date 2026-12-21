@@ -51,9 +51,6 @@ def section_worker() -> None:
     from app.engine import engine_bridge
     from app.engine.worker import EngineWorker
 
-    # the real release() imports torch; this probe runs on a torch-free interpreter
-    original_release = engine_bridge.PipelineCache.release
-    engine_bridge.PipelineCache.release = lambda self: None
     try:
         worker = EngineWorker(_queue.Queue(), _queue.Queue())
         saved = (config.MEMORY_PROFILE, config.attention_mode())
@@ -93,7 +90,7 @@ def section_worker() -> None:
             config.set_attention_mode(saved[1])
             config.set_memory_profile(saved[0])
     finally:
-        engine_bridge.PipelineCache.release = original_release
+        pass
 
 
 def _drain(q) -> list[dict]:

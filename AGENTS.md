@@ -61,18 +61,22 @@ diagnostic override, not a setting. The raw figure, the pinned figures and the a
 
 ## 6. Profiles are the memory manager's own: override, then model, then kind (split image 1, video 4)
 
-The engine runs every family on the memory manager's own profiles, never a re-tuned layout.
-Precedence: a user override chosen in Studio Settings, applied at the next job start; then, while
-the model layer is on, the model's own stated default from its vendored model default; then the
-per-kind split (image 1, video 4). One switch, `config`'s model-layer setting, turns the model
-layer off and restores the kind split exactly; the stated defaults live in one table, and a job's
-record names the layer that decided its profile. `config.MEMORY_PROFILES`,
-`MEMORY_PROFILE_IMAGE_DEFAULT` and `MEMORY_PROFILE_VIDEO_DEFAULT` hold the kind split,
-`config.set_profile_for_kind` composes the layers, and `engine_bridge._profile_pipe` is the only
-place that applies the result. The single permitted override remains `pinnedMemory=False`.
-Profile 1 is `HighRAM_HighVRAM` and Profile 4 is `LowRAM_LowVRAM`; `python tools/ops/ci_check.py`
-enforces this statically (stage 4), and the `pinnedMemory=False` override exists because Windows
-books pinned host RAM as shared GPU memory (rule 4).
+A job's memory profile is selected, never re-tuned. Precedence: a user override chosen in Studio
+Settings, applied at the next job start; then, while the model layer is on, the model's own stated
+default from its vendored model default; then the per-kind split (image 1, video 4). One switch,
+`config`'s model-layer setting, turns the model layer off and restores the kind split exactly; the
+stated defaults live in one table, and a job's record names the layer that decided its profile.
+`config.MEMORY_PROFILES`, `MEMORY_PROFILE_IMAGE_DEFAULT` and `MEMORY_PROFILE_VIDEO_DEFAULT` hold the
+kind split, `config.set_profile_for_kind` composes the layers, and the worker calls it before every
+job.
+
+Nothing applies the result any more (handoff 2026-12-20): the native core owns its own memory, and
+the Python memory manager that consumed the profiles, with `engine_bridge._profile_pipe`, is
+deleted. The selection stays so a job's record keeps naming the profile and its layer. Profile 1 is
+`HighRAM_HighVRAM` and Profile 4 is `LowRAM_LowVRAM`; `python tools/ops/ci_check.py` enforces this
+statically (stage 4): the split constants, the selector, the worker's call, and that no Python code
+calls or tunes a memory manager (the `pinnedMemory=False` rule existed because Windows books pinned
+host RAM as shared GPU memory, rule 4).
 
 ## 7. Adding a model family means adding files, not editing shared registration lists
 
