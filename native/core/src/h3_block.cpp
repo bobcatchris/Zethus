@@ -1754,8 +1754,15 @@ Status H3Block::Impl::make_resident(std::uint32_t blocks,
     resident_sets_[j] = std::move(fresh);
     resident_vectors_[j] = std::move(fresh_vectors);
     // Drain each block's upload so the vendor runtime reuses one staging buffer instead of
-    // accumulating concurrent pinned staging allocations across 20+ blocks.
-    (void)ctx->synchronize();
+    // accumulating concurrent pinned staging allocations across 20+ blocks. A drain the device refuses means
+    // this set's upload is not known to have landed: the error comes back and the table does not keep the set
+    // as a usable one (the block goes back to its born set, as after any other load that stopped).
+    if (Status s = ctx->synchronize(); !s.ok()) {
+      give_up();
+      Error e = std::move(s).take_error();
+      e.message = strf("%s, the drain after its upload: ", what_for(j).c_str()) + e.message;
+      return e;
+    }
   }
   return {};
 }

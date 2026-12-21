@@ -29,6 +29,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_block.hpp"
 #include "zethus/core/ltx25_weights.hpp"
+#include "zethus/runtime/dynlib.hpp"
 #include "h3_reference.hpp"
 #include "zethus/runtime/float_convert.hpp"
 #include "zethus/runtime/strutil.hpp"
@@ -408,6 +409,75 @@ ZT_TEST(h3_block, a_provided_attention_without_a_provider_is_refused_and_a_provi
     ZT_CHECK(result.error().message.find("no sparse tables for this layer") != std::string::npos);
     ZT_CHECK(result.error().message.find("attention") != std::string::npos);
   }
+}
+
+// The mock's own arm (zethus_mock_arm_sync_fault, an export of the plugin): the k-th synchronize after it fails once; 0 disarms. It is
+// called, not set in the environment: each binary here has its own static C runtime, so a variable this test sets after the plugin
+// loaded never reaches the plugin.
+const auto arm_sync_fault = [](int k) {
+  auto lib = DynLib::open(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+  ZT_REQUIRE_OK(lib);
+  const auto arm = lib.value().symbol_as<void (*)(int)>("zethus_mock_arm_sync_fault");
+  ZT_REQUIRE_OK(arm);
+  arm.value()(k);
+};
+
+// make_resident drains each set's upload so the vendor runtime reuses one staging buffer. A drain the device refuses (a lost context, a
+// fault) means that set's upload is not known to have landed: the error comes back, the table does not keep the set as a usable one, and
+// the block runs on its born set as after any other load that stopped (the contract on make_resident). The mock refuses the drain on
+// demand: a set's reload is the first synchronize after arming and its drain the second.
+ZT_TEST(h3_block, a_refused_drain_after_a_resident_upload_is_not_ignored) {
+  const BlockDims d = small_dims();
+  SyntheticWeights born(d, 31);
+  const Sequence s = make_sequence(d, 10, 2, three_segments(), 111);
+  host::Context ctx = mock_context();
+  Result<H3Block> block = H3Block::create(ctx, d, DType::F32, born);
+  ZT_REQUIRE_OK(block);
+  Result<RopeTables> rope = RopeTables::create(ctx, d, DType::F32, s.tokens, s.cos, s.sin);
+  ZT_REQUIRE_OK(rope);
+  const auto run_born = [&]() {
+    BlockInputs in;
+    in.tokens = s.tokens;
+    in.x = s.x;
+    in.time_embedding = s.temb;
+    in.segments = s.segments;
+    in.rope = &rope.value();
+    in.attention = Attention::Dense;
+    return block.value().run(in, false);
+  };
+  Result<BlockResult> before = run_born();
+  ZT_REQUIRE_OK(before);
+  const std::vector<float> expected = before.value().x;
+  const auto source_for = [&](std::uint32_t j) {
+    return std::unique_ptr<BlockWeightSource>(new SyntheticWeights(d, 500 + j));
+  };
+
+  arm_sync_fault(2);
+  Status made = block.value().make_resident(3, source_for, {});
+  arm_sync_fault(0);
+  if (made.ok()) {
+    // A made-resident block has empty working vectors until use_resident swaps a set in, so nothing else can be checked on this one.
+    ::zt::record_failure(__FILE__, __LINE__, "make_resident returned Ok after the drain of resident set 1 was refused");
+    return;
+  }
+  // the drain after set 1 was refused: the load stopped there, with the device's words and the set named
+  ZT_CHECK(made.error().code == Errc::Device);
+  ZT_CHECK(made.error().message.find("injected synchronize failure") != std::string::npos);
+  ZT_CHECK(made.error().message.find("resident set 1") != std::string::npos);
+  ZT_CHECK(made.error().message.find("drain") != std::string::npos);
+  ZT_CHECK(!block.value().resident_ready());
+  // the block is on its born set: the same answer as before, through the streaming path
+  Result<BlockResult> after = run_born();
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(after.value().x == expected);
+  // and it is whole: a load that is not interrupted makes it resident, and set 0 (the born set) answers as it did
+  Status again = block.value().make_resident(3, source_for, {});
+  ZT_REQUIRE_OK(again);
+  ZT_CHECK(block.value().resident_ready());
+  ZT_REQUIRE_OK(block.value().use_resident(0));
+  Result<BlockResult> resident = run_born();
+  ZT_REQUIRE_OK(resident);
+  ZT_CHECK(resident.value().x == expected);
 }
 
 ZT_TEST(h3_block, runs_again_over_other_lengths_and_layouts) {

@@ -19,6 +19,7 @@
 //
 // It is not a fallback: nothing selects it unless the host loads it by name, it reports itself as a
 // non-device backend, and its arithmetic is a triple loop.
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -46,6 +47,10 @@ namespace {
 
 using namespace zethus;
 using namespace zethus::backend;
+
+// The synchronize fault the host tests arm (zethus_mock_arm_sync_fault, exported below): how many synchronizes are left on the mock
+// contexts of this process before one fails. Zero is disarmed.
+std::atomic<int> g_sync_fault_left{0};
 
 // The pretend device size. Allocations beyond it fail like a full device would.
 constexpr std::uint64_t kDefaultMockMemoryBytes = 4ull << 30;
@@ -164,7 +169,21 @@ class MockContext final : public DeviceContext {
     return out;
   }
 
-  Status synchronize() override { return {}; }
+  // Fault injection for the host tests, in the family of the faulting GEMMs: once zethus_mock_arm_sync_fault(k) has been called, the
+  // k-th synchronize on a mock context of this process fails, with the record the faulting GEMMs give (a device error), and the counter
+  // is spent. h3_block_test (a refused drain after a resident upload) is what it exists for.
+  Status synchronize() override {
+    int left = g_sync_fault_left.load();
+    while (left > 0 && !g_sync_fault_left.compare_exchange_weak(left, left - 1)) {
+    }
+    if (left == 1) {
+      Error e = make_error(Errc::Device, "injected synchronize failure");
+      e.vendor_api = "mock_fault_injection";
+      e.vendor_code = 4243;
+      return e;
+    }
+    return {};
+  }
 
   Result<void*> allocate(std::uint64_t bytes) override {
     if (bytes > capacity_ - used_) {
@@ -428,4 +447,10 @@ extern "C" ZETHUS_EXPORT zethus_status zethus_backend_nvfp4_decode(
     std::uint32_t in_features, zethus_dtype output_dtype, zethus_error* err) {
   return zethus::backend::dispatch_nvfp4_decode(ctx, packed, scales, tensor_scale, out, out_features, in_features, output_dtype, err);
 }
+
+// Test hook, a side-channel export like the decodes; nothing in the engine calls it. A host test arms the mock's synchronize fault
+// through it: the k-th synchronize on a mock context after this call fails once, and zero or less disarms. It is an export and not an
+// environment variable because every binary here is on its own static C runtime: a variable the test sets after the plugin loaded never
+// reaches the plugin's getenv.
+extern "C" ZETHUS_EXPORT void zethus_mock_arm_sync_fault(int fail_at) { g_sync_fault_left.store(fail_at > 0 ? fail_at : 0); }
 
