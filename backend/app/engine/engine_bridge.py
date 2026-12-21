@@ -2452,6 +2452,23 @@ def _resolution_pair(resolution) -> tuple[int, int]:
     return int(left), int(right)
 
 
+def prompt_plus_job(job: dict, family: str) -> dict:
+    """The rewrite the inline Prompt+ stage asks the core for a generate job (``native_client.run_enhance_prompt``'s job).
+
+    The seed travels as it came: 0 is a seed (the core's sampler takes it), and only a job without one gets 42. It did not
+    used to - ``job.get("seed") or 42`` read a 0 as "none" here, on the standalone route and in the client (handoff Section 5)."""
+    has_image = bool(job.get("image_b64") or job.get("image_path"))
+    return {
+        "job_id": job.get("job_id") or "",
+        "prompt": job.get("prompt") or "",
+        "mode": "text_image" if has_image else "text",
+        "image": job.get("image_b64") or job.get("image_path"),
+        "seed": 42 if job.get("seed") is None else job["seed"],
+        "family": family,
+        "generation_kind": FAMILY_SPECS.get(family, {}).get("kind", "image"),
+    }
+
+
 def core_geometry(resolution, multiple: int) -> dict:
     """The geometry record of a core-served job (Z-272): what was asked and what is served.
 
@@ -2817,17 +2834,7 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                                        "notes": ["Using accepted Prompt+ rewrite"]}
         else:
             from .ipc import native_client as _nc
-            _kind = FAMILY_SPECS.get(family, {}).get("kind", "image")
-            _has_image = bool(job.get("image_b64") or job.get("image_path"))
-            _eje = {
-                "job_id": job.get("job_id") or "",
-                "prompt": job.get("prompt") or "",
-                "mode": "text_image" if _has_image else "text",
-                "image": job.get("image_b64") or job.get("image_path"),
-                "seed": job.get("seed") or 42,
-                "family": family,
-                "generation_kind": _kind,
-            }
+            _eje = prompt_plus_job(job, family)
             try:
                 _ec = _nc.ZethusCoreClient.connect()
                 try:

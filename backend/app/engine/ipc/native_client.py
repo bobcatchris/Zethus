@@ -410,7 +410,8 @@ class ZethusCoreClient:
             "prompt": str(job.get("prompt") or ""),
             "mode": str(job.get("mode") or "cinematic"),
             "image": image_ref,
-            "seed": int(job.get("seed") or 42),
+            # 0 is a seed (the core's sampler takes it): only a job without one gets 42.
+            "seed": 42 if job.get("seed") is None else int(job["seed"]),
             "family": str(job.get("family") or "qwen21_turbo"),
             "generation_kind": str(job.get("generation_kind") or "image"),
         }

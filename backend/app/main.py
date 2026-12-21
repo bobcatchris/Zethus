@@ -2239,18 +2239,12 @@ ENHANCE_IDLE_S = 90.0
 ENHANCE_CEILING_S = 3600.0
 
 
-@app.post("/api/v1/prompt/enhance")
-async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
-    if not await state.ensure_worker():
-        raise HTTPException(status_code=503, detail=state.unavailable_detail())
-    if state.active_job_id is not None or state.unloading:
-        raise HTTPException(status_code=409, detail=_admission_detail())
-    job_id = config.JOB_ID_PREFIX + f"enh_{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:4]
-    state.active_job_id = job_id
-    loop = asyncio.get_running_loop()
-    fut = loop.create_future()
-    state.pending_enhancements[job_id] = fut
+def enhance_queue_job(req: EnhanceRequest, job_id: str) -> tuple[dict, str, str]:
+    """The job the standalone Prompt+ route queues for a request, with the family and the generation kind it resolved.
 
+    The seed travels as it came: 0 is a seed (the core's sampler takes it), and only a request without one gets 42. It did not
+    used to - ``req.seed or 42`` read a 0 as "none" (handoff Section 5), here as on the inline stage and in the client.
+    ``sent_at`` is the dispatch clock's start and is stamped by the route at the queue."""
     family = "qwen21_turbo"
     kind = "image"
     if req.model_id:
@@ -2264,20 +2258,35 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
                 kind = entry_kind
         except Exception:
             pass
-
-    state.cmd_q.put({
+    return {
         "cmd": "enhance_prompt",
         "job_id": job_id,
         "kind": "enhance_prompt",
-        "sent_at": time.perf_counter(),
         "prompt": req.prompt,
         "mode": req.mode,
         "image": req.image_b64 or req.image_path,
-        "seed": req.seed or 42,
+        "seed": 42 if req.seed is None else req.seed,
         "duration_seconds": req.duration_seconds,
         "family": family,
         "generation_kind": kind,
-    })
+    }, family, kind
+
+
+@app.post("/api/v1/prompt/enhance")
+async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
+    if not await state.ensure_worker():
+        raise HTTPException(status_code=503, detail=state.unavailable_detail())
+    if state.active_job_id is not None or state.unloading:
+        raise HTTPException(status_code=409, detail=_admission_detail())
+    job_id = config.JOB_ID_PREFIX + f"enh_{int(time.time() * 1000) % 100000:05d}" + uuid.uuid4().hex[:4]
+    state.active_job_id = job_id
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+    state.pending_enhancements[job_id] = fut
+
+    job, family, _kind = enhance_queue_job(req, job_id)
+    job["sent_at"] = time.perf_counter()
+    state.cmd_q.put(job)
     # Z-387: a header on the FINAL response cannot be read during the wait, which was the point of
     # naming the job - so the id is announced on the live socket the moment the job is queued, and
     # the same call starts the hub's progress clock for it (an enhancer that has not spoken yet is
