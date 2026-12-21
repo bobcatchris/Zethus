@@ -1,4 +1,5 @@
-// The exact port of engine_bridge._outpaint_placement (Z-841 Step 1c.1). Each helper below mirrors
+// The exact port of native/tools/media_reference.py's _outpaint_placement (Z-841 Step 1c.1; it was the gateway's
+// engine_bridge._outpaint_placement until 2026-12-20). Each helper below mirrors
 // one function of the reference chain operation-for-operation; the comments name the Python source.
 // Two details carry the parity: Python's int() truncates toward zero (C++ static_cast does too), and
 // Python's round() is round-half-to-even, which std::round (half-away-from-zero) is not — py_round
@@ -145,7 +146,7 @@ FrameLocation frame_location(int final_height, int final_width, const OutpaintDi
   return {out_height, out_width, margin_top, margin_left};
 }
 
-// engine_bridge._round_half_up_grid: floor(value/grid + 0.5)*grid, floored at minimum.
+// media_reference._round_half_up_grid: floor(value/grid + 0.5)*grid, floored at minimum.
 int round_half_up_grid(double value, int grid, int minimum) {
   const int snapped = static_cast<int>(std::floor(value / grid + 0.5)) * grid;
   return std::max(minimum, snapped);

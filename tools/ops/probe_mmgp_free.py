@@ -6,14 +6,14 @@ native core's now, so nothing on a job path may import it. CPU only: no card, no
 
   A  source, over backend/app: no module imports the memory manager in any form - ``import mmgp``, ``from mmgp import x``,
      ``from engine.mmgp import x``, ``from engine import mmgp``, or ``importlib.import_module("mmgp...")`` - at module level
-     or inside a function; and no requirements file lists it. The outpaint helper chain the dispatch calls
-     (app.engine.outpaint_math) is the reference's, text for text.
+     or inside a function; and no requirements file lists it. The outpaint helper chain the native media library is ported
+     from (native/tools/media_reference.py, an oracle) is the reference's, text for text.
   B  runtime, under an import blocker (a sitecustomize on the subprocess's path refuses the vendored engine's top-level
      names - mmgp, engine, shared, models - and records every attempt): the gateway package, the worker, the bridge, the H3
      pre-stage and the ipc package import; a job goes through the real gateway request, the real dispatch, the real client
      and the mock core (probe_native_only_generate); the real worker's run_job runs its standalone jobs and its teardown
-     (probe_standalone_terminal_events); the LTX outpaint decision for a guide clip runs. Each run must pass and leave the
-     blocker's log empty.
+     (probe_standalone_terminal_events); an LTX job with a guide clip and outpaint options goes through the real dispatch
+     seam as far as staging. Each run must pass and leave the blocker's log empty.
   C  the gate catches what it is for: against a planted ``mmgp`` and ``engine.mmgp`` that import fine without the blocker,
      the blocker refuses both and records the attempts; and the source check reads every import form.
 
@@ -92,9 +92,11 @@ check("A1 no module under backend/app imports the memory manager, in any form, a
       not offenders, "; ".join(offenders))
 listed = [path.relative_to(ROOT).as_posix() for path in sorted(BACKEND.glob("requirements*.txt")) if re.search(r"(?i)mmgp", read(path))]
 check("A2 no requirements file lists it", not listed, ", ".join(listed))
-# the dispatch's outpaint arithmetic calls a torch-free copy of the reference's helper chain; the copy must stay the reference's
+# the gateway has no outpaint code (owner, 2026-12-20: the video models need none); the arithmetic the native media library is
+# ported from is the oracle native/tools/media_reference.py, whose helper chain is a copy of the reference's and must stay so
 CHAIN = ("parse_outpainting_ratio", "_split_outpainting_padding", "resolve_outpainting_dims",
          "_quantize_outpainting_axis", "get_outpainting_frame_location")
+ORACLE = ROOT / "native" / "tools" / "media_reference.py"
 
 
 def function_texts(text: str, names: tuple) -> dict:
@@ -107,9 +109,9 @@ def function_texts(text: str, names: tuple) -> dict:
     return found
 
 
-ours = function_texts(read(APP / "engine" / "outpaint_math.py"), CHAIN)
+ours = function_texts(read(ORACLE), CHAIN)
 reference = function_texts(read(BACKEND / "engine" / "shared" / "utils" / "utils.py"), CHAIN)
-check("A3 the torch-free helper chain (app.engine.outpaint_math) is the reference's, function for function and text for text",
+check("A3 the oracle's helper chain (native/tools/media_reference.py) is the reference's, function for function and text for text",
       ours == reference and len(ours) == len(CHAIN),
       f"copied {sorted(ours)}; reference {sorted(reference)}; differing {sorted(k for k in CHAIN if ours.get(k) != reference.get(k))}")
 
@@ -148,25 +150,38 @@ check("B2 a job through the real gateway request, the real dispatch, the real cl
 code, attempts, tail = run("standalone", ["tools/ops/probe_standalone_terminal_events.py", "--no-receipt"], ROOT)
 check("B3 the real worker's run_job (its standalone jobs and its teardown) passes under the blocker",
       code == 0 and not attempts, f"exit {code}; attempts {attempts}; {tail[-300:]}")
-# the dispatch asks _ltx_outpaint_adapter for every job; an LTX job with a V/VG guide clip and outpaint not disabled goes on to
-# the placement arithmetic, whose helper chain was imported lazily from the reference package (torchvision at its top)
-LTX_DECISION = (
+# an LTX job with a V/VG guide clip used to reach an outpaint decision whose helper chain was imported lazily from the
+# reference package (torchvision at its top). The gateway has no outpaint code now: the same job goes through the real dispatch
+# seam, as far as its first staging call, and attaches nothing for it
+LTX_GUIDE_JOB = (
     "import base64, io, sys\n"
     "from PIL import Image\n"
     "from app.engine import engine_bridge as eb\n"
-    "def png(w, h):\n"
-    "    buf = io.BytesIO(); Image.new('RGB', (w, h), (20, 140, 220)).save(buf, format='PNG')\n"
-    "    return base64.b64encode(buf.getvalue()).decode('ascii')\n"
-    "job = {'guide_frames': [png(768, 1024)], 'guide_mode': 'V', 'resolution': '1280x720'}\n"
-    "expanding = [row['name'] for row in eb._ltx_outpaint_adapter(job, 'ltx25_distilled')]\n"
-    "matching = eb._ltx_outpaint_adapter({**job, 'guide_frames': [png(1280, 720)]}, 'ltx25_distilled')\n"
-    "off = eb._ltx_outpaint_adapter({**job, 'outpaint_enabled': False}, 'ltx25_distilled')\n"
-    "print('DECISION', expanding, matching, off, 'torch' in sys.modules)\n"
+    "buf = io.BytesIO(); Image.new('RGB', (768, 1024), (20, 140, 220)).save(buf, format='PNG')\n"
+    "job = {'job_id': 'j-outpaint', 'model_id': 'ltx-2.5-22b-distilled_diffusion_model_int8_convrot', 'resolution': '1280x720',\n"
+    "       'guide_frames': [base64.b64encode(buf.getvalue()).decode('ascii')], 'guide_mode': 'V',\n"
+    "       'outpaint_enabled': True, 'outpaint_fit_aspect': True, 'outpaint_margins': [0.0, 0.0, 25.0, 25.0]}\n"
+    "class Staged(Exception):\n"
+    "    pass\n"
+    "def staged(*args, **kw):\n"
+    "    raise Staged()\n"
+    "Decision = type('Decision', (), {'mode': 'native', 'reason': '', 'camera_motion': False, 'hybrid_components': (),\n"
+    "                                 'as_dict': lambda self: {'mode': 'native', 'reason': ''}})\n"
+    "eb.route_for = lambda *a, **k: Decision()\n"
+    "for name in ('_native_wan22_prestage', 'native_dit2d_prestage', 'core_text_prestage', 'hybrid_prestage',\n"
+    "             'first_frame_pixels_prestage', 'last_frame_pixels_prestage'):\n"
+    "    setattr(eb, name, staged)\n"
+    "reached = False\n"
+    "try:\n"
+    "    eb._dispatch_generate(job, emit=lambda event: None, core_capabilities={})\n"
+    "except Staged:\n"
+    "    reached = True\n"
+    "print('DISPATCH', reached, job.get('_attached_loras'), [n for n in dir(eb) if 'outpaint' in n.lower()], 'torch' in sys.modules)\n"
 )
-code, attempts, tail = run("ltx_outpaint", ["-c", LTX_DECISION], BACKEND)
-check("B4 the LTX outpaint decision for a guide clip (asked of every job) runs with the vendored engine refused and loads no torch: "
-      "an expanding clip gets the IC-LoRA, a matching clip and a disabled toggle get nothing",
-      code == 0 and not attempts and "DECISION ['ltx-2.3-22b-ic-lora-outpaint.safetensors'] [] [] False" in tail,
+code, attempts, tail = run("ltx_outpaint", ["-c", LTX_GUIDE_JOB], BACKEND)
+check("B4 an LTX job with a guide clip and outpaint options goes through the real dispatch seam with the vendored engine refused "
+      "and loads no torch: it reaches staging, attaches no adapter, and the bridge defines no outpaint name",
+      code == 0 and not attempts and "DISPATCH True [] [] False" in tail,
       f"exit {code}; attempts {attempts}; {tail[-300:]}")
 
 # -- C. the gate catches what it is for --------------------------------------------------------------------------

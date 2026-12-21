@@ -1,6 +1,6 @@
-// Outward spatial-outpainting placement (Z-841 Step 1c.1): the exact C++ port of the gateway's
-// engine_bridge._outpaint_placement and its helper chain (app/engine/outpaint_math.py, the reference's
-// shared/utils/utils.py functions verbatim). Given a source
+// Outward spatial-outpainting placement (Z-841 Step 1c.1): the exact C++ port of the Python reference
+// native/tools/media_reference.py (_outpaint_placement and its helper chain; until 2026-12-20 these were the gateway's
+// engine_bridge functions). Given a source
 // frame, a target canvas and the Studio's outpaint options, it returns the expanded canvas size, the
 // inner box the control image occupies, and the top/left margins — or nothing when no expansion is
 // warranted (the Python None). Pure host arithmetic: no GPU, no image decode, no allocation beyond

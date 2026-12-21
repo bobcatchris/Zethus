@@ -9,8 +9,9 @@ Host CTest `media_image_test` decodes and processes every case natively via zeth
   * lossless PNG / WebP decode, EXIF transpose after decode, and fill borders match bit-for-bit;
   * lossy JPEG/WebP decode and resize (Bilinear / Bicubic / Lanczos) hold tight MAE/max bounds vs PIL.
 
-CPU-only: imports engine_bridge cleanly with zero GPU work.
-Run:  backend/.venv/Scripts/python.exe tools/ops/gen_media_image_parity.py
+CPU-only: the alignment and the placement are native/tools/media_reference.py (the reference arithmetic, an oracle); the
+data-URL decode is the gateway's own ``engine_bridge._load_image_bytes`` (what the native pre-stages call). No GPU work.
+Run:  python tools/ops/gen_media_image_parity.py
 """
 from __future__ import annotations
 
@@ -23,12 +24,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
-sys.path.insert(0, str(ROOT / "backend" / "engine"))
+sys.path.insert(0, str(ROOT / "native" / "tools"))
 
 OUT = ROOT / "native" / "tests" / "data" / "media_image_parity.json"
 
 import numpy as np                                      # noqa: E402
 from PIL import Image, ImageOps                         # noqa: E402
+import media_reference as media_ref                  # noqa: E402
 from app.engine import engine_bridge as eb              # noqa: E402
 
 ORIENTATION_TAG = 0x0112
@@ -236,7 +238,7 @@ def resize_cases() -> list[dict]:
     ]
     for name, dst_size, filter_name, pil_filter in configs:
         if filter_name == "qwen21_ref":
-            ref = eb._qwen21_ref_image(src, 64, 64)
+            ref = media_ref._qwen21_ref_image(src, 64, 64)
             tw, th = ref.size
         else:
             tw, th = dst_size
@@ -259,7 +261,7 @@ def resize_cases() -> list[dict]:
 
 def outpaint_canvas_case() -> dict:
     src = make_smooth_rgb(64, 64)
-    placement = eb._h3_outpaint_placement(
+    placement = media_ref._h3_outpaint_placement(
         [src], "h3_fl2va", "V", 128, 64,
         outpaint_enabled=True, outpaint_margins=(20.0, 20.0, 20.0, 20.0), expand_outward=True,
     )

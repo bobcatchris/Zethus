@@ -9,7 +9,7 @@ preprocessing bit-for-bit:
     decoded RGBA buffer plus the orientation integer; this golden pins the exact pixel permutation
     and the output dimensions for each tag, including the alpha channel.
 
-  * Qwen Image 2.1 grid alignment — engine_bridge._qwen21_ref_image's 32-pixel patch/VAE grid
+  * Qwen Image 2.1 grid alignment — media_reference._qwen21_ref_image's 32-pixel patch/VAE grid
     dimension arithmetic (target-area scaling, banker's round() to multiples of 32, minimum 32).
     The native side returns the (new_w, new_h) the reference's resized image would have; this
     golden pins those integers across a source x target matrix.
@@ -17,10 +17,11 @@ preprocessing bit-for-bit:
 These are the pure, bit-exact-portable parts of media preprocessing. The stb decode/resize/write
 path (which cannot be bit-identical to PIL for lossy formats) is increment 2 with a tolerance gate.
 
-CPU-only: imports engine_bridge but loads no GPU weights and starts no server.
+CPU-only: the arithmetic is native/tools/media_reference.py (the reference's _qwen21_ref_image, an oracle); no torch, no GPU
+weights, no server.
 The golden is committed; refresh by hand when the case matrix changes.
 
-Run:  backend/.venv/Scripts/python.exe tools/ops/gen_media_geometry_parity.py
+Run:  python tools/ops/gen_media_geometry_parity.py
 """
 from __future__ import annotations
 
@@ -29,13 +30,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend"))
-sys.path.insert(0, str(ROOT / "backend" / "engine"))
+sys.path.insert(0, str(ROOT / "native" / "tools"))
 
 OUT = ROOT / "native" / "tests" / "data" / "media_geometry_parity.json"
 
 from PIL import Image, ImageOps                          # noqa: E402
-from app.engine import engine_bridge as eb              # noqa: E402
+import media_reference as media_ref                          # noqa: E402
 
 ORIENTATION_TAG = 0x0112
 
@@ -87,7 +87,7 @@ def grid_cases() -> list[dict]:
             cache[(sw, sh)] = Image.new("RGB", (sw, sh))
         src = cache[(sw, sh)]
         for (tw, th) in targets:
-            aligned = eb._qwen21_ref_image(src, tw, th)
+            aligned = media_ref._qwen21_ref_image(src, tw, th)
             nw, nh = aligned.size
             cases.append({"src_w": sw, "src_h": sh, "width": tw, "height": th,
                           "new_w": nw, "new_h": nh})

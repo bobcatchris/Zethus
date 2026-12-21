@@ -2,17 +2,18 @@
 
 The native media library (native/media) must reproduce the reference outward spatial-outpainting
 placement bit-for-bit: the same expanded canvas size, inner box, and top/left margins, or the same
-no-op (None). This script is the reference side: it calls engine_bridge._outpaint_placement (the
-authority the Studio dispatch uses) across a broad, deterministic case matrix and captures the
-placement dict (or null). The host ctest reads the committed golden, computes the placement natively,
-and compares every field exactly.
+no-op (None). This script is the writer: it calls native/tools/media_reference.py (the reference
+arithmetic, an oracle: the gateway's job path has no outpaint code) across a broad, deterministic
+case matrix and captures the placement dict (or null). The host ctest reads the committed golden,
+computes the placement natively, and compares every field exactly. ``python
+native/tools/media_reference.py`` replays the committed golden through the same arithmetic.
 
 The core arithmetic chain ported is: parse_outpainting_ratio, _split_outpainting_padding,
 resolve_outpainting_dims, _quantize_outpainting_axis, get_outpainting_frame_location,
 _round_half_up_grid, and _outpaint_placement. Python's banker's round() (round-half-to-even) and
 int() truncation-toward-zero are the parity-critical details; the golden pins them.
 
-CPU-only: imports engine_bridge and loads no torch (the helper chain is app.engine.outpaint_math), no GPU weights, no server.
+CPU-only: loads no torch, no GPU weights, no server.
 The golden is committed; refresh by hand when the case matrix changes.
 
 Run:  python tools/ops/gen_outpaint_parity.py
@@ -26,37 +27,17 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend"))
+sys.path.insert(0, str(ROOT / "native" / "tools"))
 
 OUT = ROOT / "native" / "tests" / "data" / "outpaint_parity.json"
 
-from PIL import Image                                   # noqa: E402
-from app.engine import engine_bridge as eb              # noqa: E402
+import media_reference as ref                           # noqa: E402
 
-DEF_EDGE = eb.OUTPAINT_MAX_EDGE
-DEF_AREA = eb.OUTPAINT_MAX_AREA
-Q21_EDGE = eb.QWEN21_OUTPAINT_MAX_EDGE
-Q21_AREA = eb.QWEN21_OUTPAINT_MAX_AREA
-
-
-def placement(inp: dict):
-    img = Image.new("RGB", (max(0, inp["source_width"]), max(0, inp["source_height"])))
-    sel = inp["selected"]
-    return eb._outpaint_placement(
-        [img],
-        inp["guide_mode"],
-        inp["width"],
-        inp["height"],
-        inp["quantize_margins"],
-        tuple(sel) if sel is not None else None,
-        grid_snap=inp["grid_snap"],
-        max_edge=inp["max_edge"],
-        max_area=inp["max_area"],
-        outpaint_enabled=inp["outpaint_enabled"],
-        outpaint_fit_aspect=inp["outpaint_fit_aspect"],
-        outpaint_margins=inp["outpaint_margins"],
-        expand_outward=inp["expand_outward"],
-    )
+DEF_EDGE = ref.OUTPAINT_MAX_EDGE
+DEF_AREA = ref.OUTPAINT_MAX_AREA
+Q21_EDGE = ref.QWEN21_OUTPAINT_MAX_EDGE
+Q21_AREA = ref.QWEN21_OUTPAINT_MAX_AREA
+placement = ref.placement          # the one call the writer and the oracle's replay share
 
 
 def case(source_width, source_height, width, height, *, guide_mode="V", quantize_margins=32,
