@@ -34,6 +34,7 @@
 #include <windows.h>
 #endif
 
+#include "zethus/abi/copy_stats.h"
 #include "zethus/backend/adapter.hpp"
 #include "zethus/backend/host_gemm.hpp"
 #include "zethus/backend/host_ops.hpp"
@@ -170,21 +171,22 @@ class MockContext final : public DeviceContext {
   // refused drain after a resident upload) is what it exists for.
   Status synchronize() override {
     const std::string gate = process_env("ZETHUS_MOCK_SYNC_FAIL_AT");
-    if (gate.empty()) {
+    if (!gate.empty()) {
+      if (sync_fault_arm_ != gate) {
+        sync_fault_arm_ = gate;
+        sync_fault_left_ = std::atoi(gate.c_str());
+      }
+      if (sync_fault_left_ > 0 && --sync_fault_left_ == 0) {
+        Error e = make_error(Errc::Device, "injected synchronize failure");
+        e.vendor_api = "mock_fault_injection";
+        e.vendor_code = 4243;
+        return e;
+      }
+    } else {
       sync_fault_arm_.clear();
       sync_fault_left_ = 0;
-      return {};
     }
-    if (sync_fault_arm_ != gate) {
-      sync_fault_arm_ = gate;
-      sync_fault_left_ = std::atoi(gate.c_str());
-    }
-    if (sync_fault_left_ > 0 && --sync_fault_left_ == 0) {
-      Error e = make_error(Errc::Device, "injected synchronize failure");
-      e.vendor_api = "mock_fault_injection";
-      e.vendor_code = 4243;
-      return e;
-    }
+    ++copies_.syncs;  // the waits for the device this context made; one that was refused is not among them
     return {};
   }
 
@@ -249,14 +251,54 @@ class MockContext final : public DeviceContext {
     return make_error(Errc::Unsupported, "the mock does not count the device memory it holds (ZETHUS_MOCK_MEMORY_COUNTERS=1 makes it)");
   }
 
+  // The mock has one stream and no staging ring: a copy is a memcpy made at once, so a call is a submission, and the ring's fields of CopyStats
+  // stay at zero. Counted where the copy is made, as a device backend counts where it hands the copy to the driver.
   Status upload(void* device_dst, const void* host_src, std::uint64_t bytes) override {
     std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes));
+    ++copies_.sync_uploads;
+    copies_.sync_upload_bytes += bytes;
+    ++copies_.submits;
+    copies_.submit_bytes += bytes;
+    return {};
+  }
+
+  // The default would route this through upload() and count a synchronous upload. The mock counts it as what it was asked to be, a logical
+  // upload_async request (`calls`) that it makes at once, which satisfies every rule of ABI 1.10.
+  Status upload_async(void* device_dst, const void* host_src, std::uint64_t bytes, std::uint64_t after_mark) override {
+    (void)after_mark;
+    std::memcpy(device_dst, host_src, static_cast<std::size_t>(bytes));
+    ++copies_.calls;
+    copies_.bytes += bytes;
+    ++copies_.submits;
+    copies_.submit_bytes += bytes;
     return {};
   }
 
   Status download(void* host_dst, const void* device_src, std::uint64_t bytes) override {
     std::memcpy(host_dst, device_src, static_cast<std::size_t>(bytes));
+    ++copies_.downloads;
+    copies_.download_bytes += bytes;
     return {};
+  }
+
+  // The context's copy bookkeeping (the side-channel export zethus_backend_copy_stats). ZETHUS_MOCK_COPY_STATS, read at every question like
+  // the mock's other test switches, makes it lie in one way, each a way a counter can pretend, and only when the process has the fault
+  // injectors on (ZETHUS_MOCK_FAULTS=1); with any other value, or without them, the answer is the truth:
+  //   submits_missing   the uploads are all reported and no submission for any of them;
+  //   calls_missing     the upload_async calls the host made are not reported.
+  // ("declines" is the backend's, in MockBackend::copy_stats.)
+  Result<CopyStats> copy_stats() override {
+    CopyStats s = copies_;
+    if (!faults_enabled_) return s;
+    const std::string lie = process_env("ZETHUS_MOCK_COPY_STATS");
+    if (lie == "submits_missing") {
+      s.submits = 0;
+      s.submit_bytes = 0;
+    } else if (lie == "calls_missing") {
+      s.calls = 0;
+      s.bytes = 0;
+    }
+    return s;
   }
 
   ~MockContext() override {
@@ -273,6 +315,7 @@ class MockContext final : public DeviceContext {
   const bool faults_enabled_;
   std::string sync_fault_arm_;   // ZETHUS_MOCK_SYNC_FAIL_AT as last read (synchronize, above)
   int sync_fault_left_{0};       // synchronizes left until the armed one fails
+  CopyStats copies_;             // what this context's copies cost (copy_stats, above)
 };
 
 GemmImplInfo make_info(const char* name, std::vector<GemmCombo> combos) {
@@ -383,6 +426,15 @@ class MockBackend final : public Backend {
     }
   }
 
+  // The mock counts its copies in every mode. With the fault injectors on, ZETHUS_MOCK_COPY_STATS=declines has the backend say it does not:
+  // the kit's answer is then Unsupported, exactly what it gives for a plugin that has the export and nothing to say.
+  Result<CopyStats> copy_stats(DeviceContext& context) override {
+    if (faults_enabled_ && process_env("ZETHUS_MOCK_COPY_STATS") == "declines") {
+      return make_error(Errc::Unsupported, "mock fault: the backend declines its copy counters");
+    }
+    return static_cast<MockContext&>(context).copy_stats();
+  }
+
   Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) override {
     if (options.device_ordinal != 0) {
       return make_error(Errc::InvalidArgument,
@@ -451,5 +503,10 @@ extern "C" ZETHUS_EXPORT zethus_status zethus_backend_nvfp4_decode(
     float tensor_scale, const zethus_buffer_ref* out, std::uint32_t out_features,
     std::uint32_t in_features, zethus_dtype output_dtype, zethus_error* err) {
   return zethus::backend::dispatch_nvfp4_decode(ctx, packed, scales, tensor_scale, out, out_features, in_features, output_dtype, err);
+}
+
+// The copy counters (a side-channel export like the two above): what this context's copies cost by the mock's own count.
+extern "C" ZETHUS_EXPORT zethus_status zethus_backend_copy_stats(zethus_context* ctx, zethus_context_copy_stats* out, zethus_error* err) {
+  return zethus::backend::dispatch_copy_stats(ctx, out, err);
 }
 

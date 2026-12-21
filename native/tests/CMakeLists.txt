@@ -506,11 +506,20 @@ zethus_add_test(quant_gemm_nvfp4_test
     SOURCES backends/quant_gemm_nvfp4_test.cpp
     LIBS zethus_backend_kit)
 
+# A plugin from before the copy counters existed (no zethus_backend_copy_stats to resolve), for mock_backend_test's case on a plugin
+# that lacks the export. Under bin/test-only/, which plugin discovery does not walk: nothing loads it but that test.
+add_library(zethus_backend_copyless SHARED backends/copyless_plugin.cpp)
+target_link_libraries(zethus_backend_copyless PRIVATE zethus_backend_kit zethus_build_info)
+zethus_target_defaults(zethus_backend_copyless)
+set_target_properties(zethus_backend_copyless PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/test-only"
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/test-only")
+
 # The conformance suite against the host-only mock plugin, on every build and every machine.
 zethus_add_test(mock_backend_test
     SOURCES backends/mock_backend_test.cpp
     LIBS zethus_backend_host zethus_formats
-    DEPENDS zethus_backend_mock)
+    DEPENDS zethus_backend_mock zethus_backend_copyless)
 
 # The mock with its fault injectors listed: device errors, C++ exceptions and bad_alloc must cross the
 # C boundary as statuses. A separate binary because the plugin reads its switch once.

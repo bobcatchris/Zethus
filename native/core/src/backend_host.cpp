@@ -28,11 +28,14 @@ using Nvfp4DecodeFn = zethus_status (*)(zethus_context*, const zethus_buffer_ref
                                         float, const zethus_buffer_ref*, std::uint32_t,
                                         std::uint32_t, zethus_dtype, zethus_error*);
 
+using CopyStatsFn = zethus_status (*)(zethus_context*, zethus_context_copy_stats*, zethus_error*);
+
 struct PluginImpl {
   DynLib library;
   const zethus_backend_api* api{nullptr};
   W4a8DecodeFn w4a8_decode{nullptr};
   Nvfp4DecodeFn nvfp4_decode{nullptr};
+  CopyStatsFn copy_stats{nullptr};
   std::filesystem::path path;
 };
 
@@ -458,6 +461,9 @@ Result<Plugin> Plugin::load(const std::filesystem::path& absolute_path) {
   if (auto nvfp4 = impl->library.symbol_as<detail::Nvfp4DecodeFn>("zethus_backend_nvfp4_decode"); nvfp4.ok()) {
     impl->nvfp4_decode = nvfp4.value();
   }
+  if (auto copies = impl->library.symbol_as<detail::CopyStatsFn>("zethus_backend_copy_stats"); copies.ok()) {
+    impl->copy_stats = copies.value();
+  }
   impl->path = absolute_path;
 
   return Plugin(std::move(impl));
@@ -720,6 +726,60 @@ Result<DeviceMemory> Context::device_memory() const {
   out.allocations = counters.allocations;
   out.frees = counters.frees;
   return out;
+}
+
+Result<CopyStats> Context::copy_stats() const {
+  if (raw() == nullptr) return moved_from("the context").take_error();
+  if (state_->plugin->copy_stats == nullptr) {
+    return make_error(Errc::Unsupported, "this backend does not count its copies");
+  }
+  CopyStats counters;
+  std::memset(&counters, 0, sizeof counters);
+  counters.struct_size = static_cast<std::uint32_t>(sizeof counters);
+  if (Status s = call_abi("copy_stats", [&](zethus_error* err) { return state_->plugin->copy_stats(raw(), &counters, err); }); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  // The plugin's numbers as they are: the shared kit's adapter has already held a counting plugin to what it can see (the copy calls this
+  // wrapper's own calls made on the context, and the arithmetic of the numbers) before it answered.
+  counters.struct_size = static_cast<std::uint32_t>(sizeof counters);  // the caller's, whatever a plugin wrote
+  counters.reserved = 0;
+  counters.reserved2 = 0;
+  return counters;
+}
+
+CopyStats copy_stats_delta(const CopyStats& before, const CopyStats& after) noexcept {
+  const auto less = [](std::uint64_t a, std::uint64_t b) noexcept { return a >= b ? a - b : 0; };
+  CopyStats d;
+  std::memset(&d, 0, sizeof d);
+  d.struct_size = static_cast<std::uint32_t>(sizeof d);
+  d.calls = less(after.calls, before.calls);
+  d.bytes = less(after.bytes, before.bytes);
+  d.submits = less(after.submits, before.submits);
+  d.submit_bytes = less(after.submit_bytes, before.submit_bytes);
+  d.sync_uploads = less(after.sync_uploads, before.sync_uploads);
+  d.sync_upload_bytes = less(after.sync_upload_bytes, before.sync_upload_bytes);
+  d.pad_bytes = less(after.pad_bytes, before.pad_bytes);
+  d.graph_copies = less(after.graph_copies, before.graph_copies);
+  d.graph_plays = less(after.graph_plays, before.graph_plays);
+  d.downloads = less(after.downloads, before.downloads);
+  d.download_bytes = less(after.download_bytes, before.download_bytes);
+  d.memcpy_ns = less(after.memcpy_ns, before.memcpy_ns);
+  d.ring_wait_ns = less(after.ring_wait_ns, before.ring_wait_ns);
+  d.ring_waits = less(after.ring_waits, before.ring_waits);
+  d.sync_ns = less(after.sync_ns, before.sync_ns);
+  d.syncs = less(after.syncs, before.syncs);
+  d.download_ns = less(after.download_ns, before.download_ns);
+  d.sync_upload_ns = less(after.sync_upload_ns, before.sync_upload_ns);
+  d.mark_enqueue_ns = less(after.mark_enqueue_ns, before.mark_enqueue_ns);
+  d.mark_stall_ns = less(after.mark_stall_ns, before.mark_stall_ns);
+  d.mark_stalls = less(after.mark_stalls, before.mark_stalls);
+  d.dma_ns = less(after.dma_ns, before.dma_ns);
+  d.dma_slots = less(after.dma_slots, before.dma_slots);
+  d.dma_dropped = less(after.dma_dropped, before.dma_dropped);
+  d.stall_dropped = less(after.stall_dropped, before.stall_dropped);
+  d.slot_opens = less(after.slot_opens, before.slot_opens);
+  d.slots_in_flight_peak = after.slots_in_flight_peak;
+  return d;
 }
 
 Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out) {

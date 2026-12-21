@@ -8,8 +8,11 @@
 // The plugin reads ZETHUS_MOCK_FAULTS once, when it first builds its backend, so this binary sets the
 // variable before any test loads it and lives apart from mock_backend_test.
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <thread>
+#include <vector>
 
 #include "gemm_conformance_cases.hpp"
 #include "memory_counter_conformance.hpp"
@@ -252,6 +255,78 @@ ZT_TEST(mock_faults_memory, a_context_with_nothing_in_it_may_say_zero) {
   auto held = f.ctx().allocate(64);
   ZT_REQUIRE_OK(held);
   ZT_CHECK_ERR(f.ctx().device_memory(), Errc::Internal);  // and the first allocation exposes it
+}
+
+// An environment variable of the process for the length of a scope (an empty value removes it), in the process's own block, which is
+// where the plugin reads.
+class ScopedProcessVariable {
+ public:
+  ScopedProcessVariable(const char* name, const char* value) : name_(name) { set(value); }
+  ~ScopedProcessVariable() { set(""); }
+  ScopedProcessVariable(const ScopedProcessVariable&) = delete;
+  ScopedProcessVariable& operator=(const ScopedProcessVariable&) = delete;
+
+ private:
+  void set(const char* value) {
+#if defined(_WIN32)
+    (void)_putenv_s(name_, value);
+#else
+    if (*value == '\0') {
+      (void)unsetenv(name_);
+    } else {
+      (void)setenv(name_, value, 1);
+    }
+#endif
+  }
+  const char* name_;
+};
+
+// ------------------------------------------------------------------------------- the copy counters (the side-channel export)
+
+const std::vector<std::byte> sixtyfour_bytes(64, std::byte{0x5A});
+
+// One upload_async on a fresh context: a counter has to have something to lie about.
+void one_async_upload(Fixture& f) {
+  auto b = f.ctx().allocate(256);
+  ZT_REQUIRE_OK(b);
+  ZT_REQUIRE_OK(f.ctx().upload_async(b.value(), 0, std::span<const std::byte>(sixtyfour_bytes)));
+  ZT_REQUIRE_OK(f.ctx().fence_uploads());
+}
+
+ZT_TEST(mock_faults_copy_stats, each_lie_is_refused_as_internal) {
+  struct Lie {
+    const char* mode;
+    const char* says;  // a part of the message that names the broken rule
+  };
+  const Lie lies[] = {
+      {"submits_missing", "at least one copy"},
+      {"calls_missing", "upload_async calls"},
+  };
+  for (const Lie& lie : lies) {
+    Fixture f = Fixture::make(mock_plugin(), true);
+    one_async_upload(f);
+    ScopedProcessVariable mode("ZETHUS_MOCK_COPY_STATS", lie.mode);
+    const auto s = f.ctx().copy_stats();
+    ZT_CHECK_ERR_MSG(s, Errc::Internal, lie.says);
+  }
+}
+
+ZT_TEST(mock_faults_copy_stats, with_the_injectors_on_and_no_lie_named_the_counters_are_true) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  one_async_upload(f);
+  ScopedProcessVariable quiet("ZETHUS_MOCK_COPY_STATS", "no such mode");
+  const auto s = f.ctx().copy_stats();
+  ZT_REQUIRE_OK(s);
+  ZT_CHECK_EQ(s.value().calls, std::uint64_t{1});
+  ZT_CHECK_EQ(s.value().submits, std::uint64_t{1});
+  ZT_CHECK_EQ(s.value().submit_bytes, std::uint64_t{64});
+}
+
+ZT_TEST(mock_faults_copy_stats, a_backend_that_declines_is_unsupported) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  one_async_upload(f);
+  ScopedProcessVariable mode("ZETHUS_MOCK_COPY_STATS", "declines");
+  ZT_CHECK_ERR(f.ctx().copy_stats(), Errc::Unsupported);
 }
 
 ZT_TEST(mock_faults_memory, an_unmodified_mock_still_declines_with_the_injectors_on) {

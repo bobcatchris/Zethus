@@ -9,12 +9,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <initializer_list>
 #include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
 #include <thread>
+#include <vector>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -25,6 +27,7 @@
 #include "memory_counter_conformance.hpp"
 #include "ops_conformance.hpp"
 #include "zethus/formats/nvfp4.hpp"
+#include "zethus/runtime/dynlib.hpp"
 
 using namespace zethus;
 using namespace zethus::conformance;
@@ -647,6 +650,194 @@ ZT_TEST(mock_memory_counting, destroying_a_context_ends_its_counters_and_a_new_o
   ZT_CHECK_EQ(m.value().live_bytes, std::uint64_t{0});
   ZT_CHECK_EQ(m.value().peak_bytes, std::uint64_t{0});
   ZT_CHECK_EQ(m.value().allocations, std::uint64_t{0});
+}
+
+// ------------------------------------------------------------------ the copy counters (the side-channel export)
+
+using CopyStatsFn = zethus_status (*)(zethus_context*, zethus_context_copy_stats*, zethus_error*);
+
+// The counters a copy moves. A reading in which none of them changed says that no copy was made.
+bool no_copy_moved(const host::CopyStats& d) {
+  return d.calls == 0 && d.bytes == 0 && d.submits == 0 && d.submit_bytes == 0 && d.sync_uploads == 0 && d.sync_upload_bytes == 0 &&
+         d.downloads == 0 && d.download_bytes == 0;
+}
+
+const std::vector<std::byte> hundred_bytes(100, std::byte{0x5A});
+
+ZT_TEST(mock_copy_stats, a_new_context_has_made_no_copies) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  const auto s = f.ctx().copy_stats();
+  ZT_REQUIRE_OK(s);
+  const host::CopyStats& c = s.value();
+  ZT_CHECK_EQ(c.struct_size, static_cast<std::uint32_t>(sizeof(host::CopyStats)));
+  ZT_CHECK_EQ(ZETHUS_CONTEXT_COPY_STATS_SIZE_1, static_cast<std::uint32_t>(sizeof(host::CopyStats)));
+  ZT_CHECK_EQ(c.reserved, 0u);
+  ZT_CHECK_EQ(c.reserved2, 0u);
+  ZT_CHECK(no_copy_moved(c));
+  ZT_CHECK_EQ(c.syncs, std::uint64_t{0});
+  ZT_CHECK_EQ(c.slot_opens, std::uint64_t{0});
+  ZT_CHECK_EQ(c.slots_in_flight_peak, 0u);
+}
+
+ZT_TEST(mock_copy_stats, every_copy_is_one_call_and_one_submission_and_the_delta_is_the_jobs_own) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  host::Context& ctx = f.ctx();
+  auto dst = ctx.allocate(4096);
+  ZT_REQUIRE_OK(dst);
+  const auto before = ctx.copy_stats();
+  ZT_REQUIRE_OK(before);
+
+  ZT_REQUIRE_OK(ctx.upload(dst.value(), 0, std::span<const std::byte>(hundred_bytes)));
+  // The buffer was used since the last synchronization, so the asynchronous copies name the mark taken after that use (ABI 1.10).
+  const auto mark = ctx.mark();
+  ZT_REQUIRE_OK(mark);
+  ZT_REQUIRE_OK(ctx.upload_async(dst.value(), 256, std::span<const std::byte>(hundred_bytes), mark.value()));
+  ZT_REQUIRE_OK(ctx.upload_async(dst.value(), 512, std::span<const std::byte>(hundred_bytes), mark.value()));
+  ZT_REQUIRE_OK(ctx.fence_uploads());
+  std::vector<std::byte> back(100);
+  ZT_REQUIRE_OK(ctx.download(dst.value(), 0, std::span<std::byte>(back)));
+  ZT_REQUIRE_OK(ctx.synchronize());
+
+  const auto after = ctx.copy_stats();
+  ZT_REQUIRE_OK(after);
+  // The mock has one stream: a request is one submission. A device backend that splits a request over pieces reports more submissions
+  // than calls, which is the number the host's own calls cannot give.
+  ZT_CHECK_EQ(after.value().sync_uploads, std::uint64_t{1});
+  ZT_CHECK_EQ(after.value().sync_upload_bytes, std::uint64_t{100});
+  ZT_CHECK_EQ(after.value().calls, std::uint64_t{2});
+  ZT_CHECK_EQ(after.value().bytes, std::uint64_t{200});
+  ZT_CHECK_EQ(after.value().submits, std::uint64_t{3});
+  ZT_CHECK_EQ(after.value().submit_bytes, std::uint64_t{300});
+  ZT_CHECK_EQ(after.value().downloads, std::uint64_t{1});
+  ZT_CHECK_EQ(after.value().download_bytes, std::uint64_t{100});
+  ZT_CHECK_EQ(after.value().syncs, std::uint64_t{1});
+
+  // Two readings of a context that lives across jobs: the difference is the job's own...
+  const host::CopyStats job = host::copy_stats_delta(before.value(), after.value());
+  ZT_CHECK_EQ(job.sync_uploads, std::uint64_t{1});
+  ZT_CHECK_EQ(job.calls, std::uint64_t{2});
+  ZT_CHECK_EQ(job.submits, std::uint64_t{3});
+  ZT_CHECK_EQ(job.submit_bytes, std::uint64_t{300});
+  ZT_CHECK_EQ(job.downloads, std::uint64_t{1});
+  ZT_CHECK_EQ(job.syncs, std::uint64_t{1});
+  ZT_CHECK_EQ(job.struct_size, static_cast<std::uint32_t>(sizeof(host::CopyStats)));
+  // ...a reading that follows no copy is zero, and a high-water mark is carried as it is (it has no delta)...
+  const host::CopyStats idle = host::copy_stats_delta(after.value(), after.value());
+  ZT_CHECK(no_copy_moved(idle));
+  ZT_CHECK_EQ(idle.syncs, std::uint64_t{0});
+  ZT_CHECK_EQ(idle.slots_in_flight_peak, after.value().slots_in_flight_peak);
+  // ...and counters that went backwards (a replaced context) read as zero, never as a huge number.
+  const host::CopyStats backwards = host::copy_stats_delta(after.value(), before.value());
+  ZT_CHECK(no_copy_moved(backwards));
+  ZT_CHECK_EQ(backwards.syncs, std::uint64_t{0});
+}
+
+ZT_TEST(mock_copy_stats, a_call_that_copies_nothing_or_is_refused_moves_no_counter) {
+  Fixture f = Fixture::make(mock_plugin(), true);
+  host::Context& ctx = f.ctx();
+  auto dst = ctx.allocate(4096);
+  ZT_REQUIRE_OK(dst);
+  const auto before = ctx.copy_stats();
+  ZT_REQUIRE_OK(before);
+
+  ZT_REQUIRE_OK(ctx.upload(dst.value(), 0, std::span<const std::byte>()));  // zero bytes: the device is not asked
+  // Past the end of the buffer: refused before the plugin is asked.
+  ZT_CHECK_ERR(ctx.upload(dst.value(), 4096 - 50, std::span<const std::byte>(hundred_bytes)), Errc::InvalidArgument);
+  std::vector<std::byte> back(100);
+  ZT_CHECK_ERR(ctx.download(dst.value(), 4096 - 50, std::span<std::byte>(back)), Errc::InvalidArgument);
+  const auto after = ctx.copy_stats();
+  ZT_REQUIRE_OK(after);
+  ZT_CHECK(no_copy_moved(host::copy_stats_delta(before.value(), after.value())));
+}
+
+ZT_TEST(mock_copy_stats, contexts_count_separately) {
+  Fixture first = Fixture::make(mock_plugin(), true);
+  Fixture second = Fixture::make(mock_plugin(), true);
+  auto a = first.ctx().allocate(4096);
+  ZT_REQUIRE_OK(a);
+  ZT_REQUIRE_OK(first.ctx().upload(a.value(), 0, std::span<const std::byte>(hundred_bytes)));
+  const auto in_first = first.ctx().copy_stats();
+  const auto in_second = second.ctx().copy_stats();
+  ZT_REQUIRE_OK(in_first);
+  ZT_REQUIRE_OK(in_second);
+  ZT_CHECK_EQ(in_first.value().submits, std::uint64_t{1});
+  ZT_CHECK_EQ(in_second.value().submits, std::uint64_t{0});
+}
+
+ZT_TEST(mock_copy_stats, the_export_takes_the_rules_of_every_entry_point) {
+  // Resolved by name, as the host resolves it.
+  auto lib = DynLib::open(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
+  ZT_REQUIRE_OK(lib);
+  const auto export_fn = lib.value().symbol_as<CopyStatsFn>("zethus_backend_copy_stats");
+  ZT_REQUIRE_OK(export_fn);
+  const CopyStatsFn read = export_fn.value();
+  Fixture f = Fixture::make(mock_plugin(), true);
+  zethus_context* ctx = f.ctx().raw();
+  zethus_error record;
+  zethus_error_init(&record);
+  const auto status_of = [&](zethus_status s) { return static_cast<int>(s); };
+
+  // A caller's sentinel: no honest answer fills every field with it.
+  zethus_context_copy_stats sentinel;
+  std::memset(&sentinel, 0xA7, sizeof sentinel);
+  sentinel.struct_size = static_cast<std::uint32_t>(sizeof sentinel);
+  const auto same = [](const zethus_context_copy_stats& a, const zethus_context_copy_stats& b) {
+    return std::memcmp(&a, &b, sizeof a) == 0;
+  };
+
+  ZT_CHECK_EQ(status_of(read(ctx, nullptr, &record)), static_cast<int>(ZETHUS_ERROR_INVALID_ARGUMENT));
+  for (const std::uint32_t size : {0u, 4u, 8u, ZETHUS_CONTEXT_COPY_STATS_SIZE_1 - 1u}) {
+    zethus_context_copy_stats s = sentinel;
+    s.struct_size = size;
+    const zethus_context_copy_stats was = s;
+    ZT_CHECK_EQ(status_of(read(ctx, &s, &record)), static_cast<int>(ZETHUS_ERROR_INVALID_ARGUMENT));
+    ZT_CHECK(same(s, was));  // a refusal leaves the caller's bytes as they were
+  }
+  zethus_context_copy_stats s = sentinel;
+  zethus_context_copy_stats was = s;
+  ZT_CHECK_EQ(status_of(read(nullptr, &s, &record)), static_cast<int>(ZETHUS_ERROR_INVALID_HANDLE));
+  ZT_CHECK(same(s, was));
+  auto second = f.plugin.create_context(0);
+  ZT_REQUIRE_OK(second);
+  zethus_context* stale = second.value().raw();
+  ZT_REQUIRE_OK(second.value().destroy());
+  ZT_CHECK_EQ(status_of(read(stale, &s, &record)), static_cast<int>(ZETHUS_ERROR_INVALID_HANDLE));
+  ZT_CHECK(same(s, was));
+
+  // A good reading: every field written (not one sentinel byte is left), the reserved words 0, struct_size the caller's, and the host
+  // wrapper reads the same bytes.
+  ZT_CHECK_EQ(status_of(read(ctx, &s, &record)), static_cast<int>(ZETHUS_OK));
+  ZT_CHECK_EQ(s.struct_size, static_cast<std::uint32_t>(sizeof s));
+  ZT_CHECK(s.reserved == 0 && s.reserved2 == 0);
+  const auto* bytes = reinterpret_cast<const std::uint8_t*>(&s);
+  bool sentinel_left = false;
+  for (std::size_t i = sizeof(std::uint32_t); i < sizeof s; ++i) sentinel_left = sentinel_left || bytes[i] == 0xA7;
+  ZT_CHECK(!sentinel_left);
+  const auto by_wrapper = f.ctx().copy_stats();
+  ZT_REQUIRE_OK(by_wrapper);
+  ZT_CHECK(same(s, by_wrapper.value()));
+}
+
+ZT_TEST(mock_copy_stats, a_plugin_without_the_export_is_unsupported_and_never_a_row_of_zeros) {
+  // Built for this test (native/tests/CMakeLists.txt): the host reference arithmetic behind the same kit, from before the export existed.
+  const std::filesystem::path file = std::filesystem::path(ZETHUS_BIN_DIR) / "test-only" / host::plugin_file_name("copyless");
+  auto plugin = host::Plugin::load(file);
+  ZT_REQUIRE_OK(plugin);
+  const auto description = plugin.value().describe();
+  ZT_REQUIRE_OK(description);
+  ZT_CHECK_EQ(description.value().name, std::string("copyless"));
+  auto ctx = plugin.value().create_context(0);
+  ZT_REQUIRE_OK(ctx);
+  auto dst = ctx.value().allocate(4096);
+  ZT_REQUIRE_OK(dst);
+  std::vector<std::byte> back(100);
+  ZT_REQUIRE_OK(ctx.value().upload(dst.value(), 0, std::span<const std::byte>(hundred_bytes)));  // the plugin works...
+  ZT_REQUIRE_OK(ctx.value().download(dst.value(), 0, std::span<std::byte>(back)));
+  ZT_CHECK(back == hundred_bytes);
+  // ...and has no copy counters to read: the host says so, and never a row of zeros in their place.
+  ZT_CHECK_ERR(ctx.value().copy_stats(), Errc::Unsupported);
+  ZT_REQUIRE_OK(ctx.value().destroy());
+  ZT_CHECK_ERR(ctx.value().copy_stats(), Errc::InvalidHandle);  // and nothing to read from a destroyed context either
 }
 
 ZT_TEST(mock_nvfp4, nvfp4_decode_through_context_matches_host_reference) {

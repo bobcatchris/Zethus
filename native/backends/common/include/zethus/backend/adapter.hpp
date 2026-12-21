@@ -13,7 +13,10 @@
 //     UNSUPPORTED, an unnamed request takes the first that can, and nothing is ever substituted;
 //   - the device-memory counter (ABI 1.16) is honest both ways: a backend that does not count answers UNSUPPORTED and writes
 //     nothing, one that does is held to what the host's own buffer calls put on the context and to its own arithmetic, so a counter
-//     that counts nothing is refused (INTERNAL) rather than believed.
+//     that counts nothing is refused (INTERNAL) rather than believed;
+//   - the copy counters (the side-channel export zethus_backend_copy_stats) are held the same way: a backend that does not count
+//     answers UNSUPPORTED, one that counts reports at least the copy calls the host's own calls made on the context and at least one
+//     submission for every upload.
 //
 // Vendor code stays in the interface implementations; this file never includes a vendor header.
 #pragma once
@@ -24,6 +27,7 @@
 #include <string>
 
 #include "zethus/abi/backend.h"
+#include "zethus/abi/copy_stats.h"
 #include "zethus/backend/gemm.hpp"
 #include "zethus/backend/ops.hpp"
 #include "zethus/backend/status.hpp"
@@ -60,6 +64,48 @@ struct DeviceMemoryStats {
   std::uint64_t allocations{0};   // successful allocations since the context was created
   std::uint64_t frees{0};         // successful releases since the context was created
 };
+
+// What a context's copies cost, by the plugin's own bookkeeping. The side-channel export zethus_backend_copy_stats carries it across as
+// zethus_context_copy_stats, whose header (zethus/abi/copy_stats.h) says what each field counts; dispatch_copy_stats copies them one by
+// one, so the two stay in step. Cumulative since the context was created.
+//
+// Count where the work is handed over, never where it is known to have finished: `submits` moves when the runtime accepted a copy call, so a
+// request split over three pieces is three submissions. A backend that stages its copies through a ring of its own fills the ring's fields
+// (pad_bytes, memcpy_ns, ring_wait_ns, slot_opens, the two device-timed ones); one that hands each copy straight to the driver fills the
+// submit fields and leaves the ring's at zero. The time fields are nanoseconds: host ones on the steady clock, device ones between GPU events.
+struct CopyStats {
+  std::uint64_t calls{0};                // upload_async calls that succeeded: logical requests, not submissions
+  std::uint64_t bytes{0};                // the bytes they asked for
+  std::uint64_t submits{0};              // host to device submissions the runtime accepted at the enqueue, split pieces one each; a copy a step graph recorded
+                                         // is counted at the recording (graph_copies) and again at every play of the graph
+  std::uint64_t submit_bytes{0};         // the bytes those carry
+  std::uint64_t sync_uploads{0};         // upload calls that succeeded (the synchronous ones)
+  std::uint64_t sync_upload_bytes{0};    // the bytes they asked for
+  std::uint64_t pad_bytes{0};            // staging room the alignment of the next copy took and no submission carried
+  std::uint64_t graph_copies{0};         // copies recorded into step graphs
+  std::uint64_t graph_plays{0};          // step graphs played
+  std::uint64_t downloads{0};            // download calls that succeeded
+  std::uint64_t download_bytes{0};       // the bytes they carried
+  std::uint64_t memcpy_ns{0};            // host: the memcpy into the staging ring
+  std::uint64_t ring_wait_ns{0};         // host: stood waiting for a staging slot the DMA engine was still reading
+  std::uint64_t ring_waits{0};           // the times it did
+  std::uint64_t sync_ns{0};              // host: stood inside synchronize()
+  std::uint64_t syncs{0};                // the times it did
+  std::uint64_t download_ns{0};          // host: stood inside download()
+  std::uint64_t sync_upload_ns{0};       // host: stood inside upload(): a backend whose synchronous upload waits for the stream times that wait; one that
+                                         // stages through a ring times the staging and any wait for a slot
+  std::uint64_t mark_enqueue_ns{0};      // host: queueing the wait behind a mark. A CPU enqueue time and not a stall (mark_stall_ns is)
+  std::uint64_t mark_stall_ns{0};        // device: the copy stream stood waiting for a mark
+  std::uint64_t mark_stalls{0};          // the waits so timed
+  std::uint64_t dma_ns{0};               // device: the DMA of the staging slots
+  std::uint64_t dma_slots{0};            // the slots so timed
+  std::uint64_t dma_dropped{0};          // spans the runtime would not time: an unmeasured span, never a zero
+  std::uint64_t stall_dropped{0};        // mark waits the runtime would not time
+  std::uint64_t slot_opens{0};           // staging slots opened
+  std::uint32_t slots_in_flight_peak{0}; // the most staging slots the DMA engine held at once
+};
+
+static_assert(sizeof(zethus_context_copy_stats) == ZETHUS_CONTEXT_COPY_STATS_SIZE_1, "zethus_context_copy_stats grew: give it a new size name");
 
 // One device, one stream. Used from one thread at a time. Device addresses are plain pointers here;
 // the C ABI never shows them to the host.
@@ -113,6 +159,14 @@ class DeviceContext {
   // ZETHUS_ERROR_UNSUPPORTED; a backend that cannot count never answers with zeros instead.
   virtual Result<DeviceMemoryStats> memory_stats() {
     return make_error(Errc::Unsupported, "this backend does not count the device memory it holds");
+  }
+
+  // ---- The context's copy bookkeeping (CopyStats above; the side-channel export zethus_backend_copy_stats). ----
+  //
+  // Read bookkeeping only: no vendor call, no wait for queued work, so a host may ask between the rounds of a run. The default is the honest
+  // "not counted", which the adapter answers as ZETHUS_ERROR_UNSUPPORTED; a backend that cannot count never answers with zeros instead.
+  virtual Result<CopyStats> copy_stats() {
+    return make_error(Errc::Unsupported, "this backend does not count its copies");
   }
 };
 
@@ -183,6 +237,12 @@ class Backend {
     (void)operands;
     return make_error(Errc::Unsupported, "this backend does not implement NVFP4 weight decoding");
   }
+  // Optional copy counters entry point (side-channel export zethus_backend_copy_stats, outside the frozen ABI table): the context's CopyStats.
+  // The default answers for every context of a backend that does not count; one that counts asks its context (DeviceContext::copy_stats()).
+  virtual Result<CopyStats> copy_stats(DeviceContext& context) {
+    (void)context;
+    return make_error(Errc::Unsupported, "this backend does not count its copies");
+  }
 
   // The first call that may touch the vendor runtime.
   virtual Result<std::unique_ptr<DeviceContext>> create_context(const ContextOptions& options) = 0;
@@ -222,6 +282,10 @@ zethus_status dispatch_nvfp4_decode(zethus_context* ctx, const zethus_buffer_ref
                                     float tensor_scale, const zethus_buffer_ref* out,
                                     std::uint32_t out_features, std::uint32_t in_features,
                                     zethus_dtype output_dtype, zethus_error* err) noexcept;
+
+// Adapter-validated dispatch for the optional copy counters export (zethus_backend_copy_stats): the rules of the argument and the handle are
+// the adapter's, and a counting plugin is held to what the host's own copy calls put on the context and to its own arithmetic (dispatch_copy_stats).
+zethus_status dispatch_copy_stats(zethus_context* ctx, zethus_context_copy_stats* out, zethus_error* err) noexcept;
 
 
 }  // namespace zethus::backend

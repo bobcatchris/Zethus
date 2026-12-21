@@ -55,6 +55,15 @@ struct ContextBox {
   std::uint64_t buffers_allocated{0};
   std::uint64_t buffers_freed{0};
   std::uint64_t buffer_bytes_live{0};
+
+  // What the host's own copy calls on this context made: the calls that succeeded and were not the zero-byte one (which asks the device for
+  // nothing), and their bytes. A plugin that counts its copies is held to it (dispatch_copy_stats): it reports at least these.
+  std::uint64_t uploads{0};
+  std::uint64_t upload_bytes{0};
+  std::uint64_t uploads_async{0};
+  std::uint64_t upload_async_bytes{0};
+  std::uint64_t downloads{0};
+  std::uint64_t download_bytes{0};
 };
 
 struct State {
@@ -459,6 +468,8 @@ zethus_status c_buffer_upload(zethus_context* ctx, zethus_buffer dst, std::uint6
     if (Status s = box.value()->device->upload(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes); !s.ok()) {
       return s;
     }
+    ++box.value()->uploads;
+    box.value()->upload_bytes += size_bytes;
     BufferRecord* used = rec.value();
     note_use(*box.value(), &used, 1);
     return {};
@@ -487,7 +498,11 @@ zethus_status c_buffer_download(zethus_context* ctx, zethus_buffer src, std::uin
     if (dst == nullptr) return invalid("buffer_download: the host destination pointer is null");
     Status s = box.value()->device->download(dst, static_cast<const char*>(rec.value()->ptr) + src_offset_bytes, size_bytes);
     // A download returns after all the work queued before it, and (ABI 1.10) after the copy stream.
-    if (s.ok()) note_all_finished(*box.value());
+    if (s.ok()) {
+      note_all_finished(*box.value());
+      ++box.value()->downloads;
+      box.value()->download_bytes += size_bytes;
+    }
     return s;
   });
 }
@@ -688,7 +703,12 @@ zethus_status c_buffer_upload_async(zethus_context* ctx, zethus_buffer dst, std:
       b.pending.push_back(dst);
     }
     b.async_in_flight = true;
-    return b.device->upload_async(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes, after_mark);
+    if (Status s = b.device->upload_async(static_cast<char*>(rec.value()->ptr) + dst_offset_bytes, src, size_bytes, after_mark); !s.ok()) {
+      return s;
+    }
+    ++b.uploads_async;
+    b.upload_async_bytes += size_bytes;
+    return {};
   });
 }
 
@@ -977,6 +997,101 @@ zethus_status dispatch_nvfp4_decode(zethus_context* ctx, const zethus_buffer_ref
     operands.output_dtype = out_dt;
     if (Status s = backend().nvfp4_decode(*box.value()->device, operands); !s.ok()) return s;
     note_use(*box.value(), used, 3);
+    return {};
+  });
+}
+
+namespace {
+
+Error copy_contradiction(std::string message) { return make_error(Errc::Internal, "copy_stats: " + std::move(message)); }
+
+// a + b, stopping at the largest value rather than round to a small one: the two are counters that have run for the life of a context.
+std::uint64_t saturated_add(std::uint64_t a, std::uint64_t b) noexcept {
+  const std::uint64_t sum = a + b;
+  return sum < a ? ~std::uint64_t{0} : sum;
+}
+
+// Into the caller's struct, field by field: a field added to one of the two and not the other does not compile here, and never reads as a zero.
+void write_copy_stats(const CopyStats& s, zethus_context_copy_stats* out) noexcept {
+  out->reserved = 0;
+  out->calls = s.calls;
+  out->bytes = s.bytes;
+  out->submits = s.submits;
+  out->submit_bytes = s.submit_bytes;
+  out->sync_uploads = s.sync_uploads;
+  out->sync_upload_bytes = s.sync_upload_bytes;
+  out->pad_bytes = s.pad_bytes;
+  out->graph_copies = s.graph_copies;
+  out->graph_plays = s.graph_plays;
+  out->downloads = s.downloads;
+  out->download_bytes = s.download_bytes;
+  out->memcpy_ns = s.memcpy_ns;
+  out->ring_wait_ns = s.ring_wait_ns;
+  out->ring_waits = s.ring_waits;
+  out->sync_ns = s.sync_ns;
+  out->syncs = s.syncs;
+  out->download_ns = s.download_ns;
+  out->sync_upload_ns = s.sync_upload_ns;
+  out->mark_enqueue_ns = s.mark_enqueue_ns;
+  out->mark_stall_ns = s.mark_stall_ns;
+  out->mark_stalls = s.mark_stalls;
+  out->dma_ns = s.dma_ns;
+  out->dma_slots = s.dma_slots;
+  out->dma_dropped = s.dma_dropped;
+  out->stall_dropped = s.stall_dropped;
+  out->slot_opens = s.slot_opens;
+  out->slots_in_flight_peak = s.slots_in_flight_peak;
+  out->reserved2 = 0;
+}
+
+}  // namespace
+
+// The body of zethus_backend_copy_stats, the side-channel export a host resolves by name (the layout and the rules of the fields are in
+// zethus/abi/copy_stats.h). As for context_memory: the adapter answers for the backend as a whole before it asks the context, holds a counting
+// plugin to what it can see (the copy calls the host's own calls made on the context, and the arithmetic of the numbers), and writes the caller's
+// struct only after all of it has held, so a refusal leaves the caller's bytes as they were. Reading the counters makes no vendor call and
+// waits for nothing, so a host may ask between two jobs of a context that lives across them.
+zethus_status dispatch_copy_stats(zethus_context* ctx, zethus_context_copy_stats* out, zethus_error* err) noexcept {
+  return guarded(err, [&]() -> Status {
+    if (out == nullptr) return invalid("copy_stats: the output pointer is null");
+    if (out->struct_size < ZETHUS_CONTEXT_COPY_STATS_SIZE_1) {
+      return invalid(strf("copy_stats: struct_size %u is smaller than the layout this plugin writes (%u bytes)", static_cast<unsigned>(out->struct_size),
+                          static_cast<unsigned>(ZETHUS_CONTEXT_COPY_STATS_SIZE_1)));
+    }
+    auto box = lookup_context(ctx);
+    if (!box) return std::move(box).take_error();
+    if (state().backend == nullptr) return make_error(Errc::Internal, "copy_stats: backend is not initialized");
+    Result<CopyStats> stats = backend().copy_stats(*box.value()->device);
+    if (!stats) return std::move(stats).take_error();
+    const CopyStats& s = stats.value();
+    const ContextBox& b = *box.value();
+    const auto n = [](std::uint64_t v) { return static_cast<unsigned long long>(v); };
+    // Never below what the host's own calls made.
+    if (s.calls < b.uploads_async) {
+      return copy_contradiction(strf("the plugin reports %llu upload_async calls, but the host's own calls on this context made %llu", n(s.calls),
+                                     n(b.uploads_async)));
+    }
+    if (s.bytes < b.upload_async_bytes) {
+      return copy_contradiction(strf("the plugin reports %llu bytes of upload_async, but the host's own calls on this context made %llu", n(s.bytes),
+                                     n(b.upload_async_bytes)));
+    }
+    if (s.sync_uploads < b.uploads || s.sync_upload_bytes < b.upload_bytes) {
+      return copy_contradiction(strf("the plugin reports %llu synchronous uploads of %llu bytes, but the host's own calls on this context made %llu of %llu",
+                                     n(s.sync_uploads), n(s.sync_upload_bytes), n(b.uploads), n(b.upload_bytes)));
+    }
+    if (s.downloads < b.downloads || s.download_bytes < b.download_bytes) {
+      return copy_contradiction(strf("the plugin reports %llu downloads of %llu bytes, but the host's own calls on this context made %llu of %llu",
+                                     n(s.downloads), n(s.download_bytes), n(b.downloads), n(b.download_bytes)));
+    }
+    // And never fewer submissions than the uploads need: every upload hands the driver at least one copy, directly or in a step graph.
+    const std::uint64_t uploads = saturated_add(s.calls, s.sync_uploads);
+    const std::uint64_t handed = saturated_add(s.submits, s.graph_copies);
+    if (handed < uploads) {
+      return copy_contradiction(strf("the plugin reports %llu submissions and %llu copies recorded into step graphs for %llu successful uploads: every upload "
+                                     "hands the driver at least one copy",
+                                     n(s.submits), n(s.graph_copies), n(uploads)));
+    }
+    write_copy_stats(s, out);
     return {};
   });
 }
