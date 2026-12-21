@@ -646,7 +646,8 @@ struct K2DiT::Impl {
   };
   mutable std::vector<Prepared> prepared;
   mutable std::uint64_t text_encodes{0};  // the text fusion's prepares (diagnostic, see header)
-  mutable bool free_prompt_weights{false};  // release the prompt-only weights after the text encode
+  mutable bool free_prompt_weights{false};  // release the prompt-only weights once the job's contexts are prepared
+  std::uint32_t free_after_contexts{1};      // how many prepared contexts that is: one, or CFG's two
   // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of
   // a job - so they are built once and reused (the per-step rebuild cost ~80K transcendentals
   // plus a full-table upload for nothing).
@@ -884,10 +885,9 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     im.prepared.push_back({context, std::move(encoded)});
     prepared_at = im.prepared.size() - 1;
     ++im.text_encodes;
-    if (im.free_prompt_weights) {
-      // The prompt-only weights and text scratch did their one precompute; free them before the
-      // block loop allocates its run scratch (a single-context job; with CFG the next call would
-      // have to re-upload them anyway, so the flag stays off there).
+    if (im.free_prompt_weights && im.prepared.size() >= im.free_after_contexts) {
+      // The prompt-only weights and text scratch did their precompute for every context the job brings; free them before the
+      // block loop goes on (with CFG that is after the second leg's first preparation, the first still needing them).
       const auto release_lin = [](const Lin& l) { l.dev_w.reset(); l.dev_b.reset(); };
       const auto release_fusion = [&](const TextFusionBlockW& b) {
         release_lin(b.wq); release_lin(b.wk); release_lin(b.wv); release_lin(b.wo); release_lin(b.gate);
@@ -1201,6 +1201,9 @@ void K2DiT::release_transient() {
   if (im.block) (void)im.block->release_scratch();
 }
 
-void K2DiT::free_prompt_weights_after_encode(bool enable) noexcept { impl_->free_prompt_weights = enable; }
+void K2DiT::free_prompt_weights_after_encode(bool enable, std::uint32_t contexts) noexcept {
+  impl_->free_prompt_weights = enable;
+  impl_->free_after_contexts = contexts == 0 ? 1u : contexts;
+}
 
 }  // namespace zethus::core::dit2d

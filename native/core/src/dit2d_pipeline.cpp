@@ -1064,7 +1064,11 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   host::trace_mark("dit_ready", resident_blocks, static_cast<std::uint32_t>(resident_weight_bytes >> 20));
   dit_route = stage_log.end("transformer", "denoise");  // the model's load, or a cache hit's absence of one
   stage_log.begin();                                     // the decoder's buffers, prepared below, are the decoder's
-  if (krea && model.krea_dit) model.krea_dit->free_prompt_weights_after_encode(!cfg);
+  if (krea && model.krea_dit) {
+    // The prompt-only weights are let go once the job's contexts are prepared: one, or CFG's two when its legs differ. A repeated
+    // prompt is one context, prepared once.
+    model.krea_dit->free_prompt_weights_after_encode(true, cfg && text != negative_text_hidden ? 2u : 1u);
+  }
   Result<std::vector<float>> latent = h3::torch_randn_f32(static_cast<std::uint64_t>(job.seed), tokens * 64);
   if (!latent) return std::move(latent).take_error();
   const std::vector<double> sigmas = ladder_for(spec_.id, plan_res->steps, tokens);

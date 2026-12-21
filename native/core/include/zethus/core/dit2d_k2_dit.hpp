@@ -74,9 +74,11 @@ class K2DiT {
   // the decoder's working set in VRAM.
   void release_transient();
   // When enabled, the prompt-only device weights (the text-fusion blocks and txtmlp) are freed
-  // right after the text stack is encoded, before the block loop allocates its scratch. Only for
-  // a single-context job (no CFG): with two alternating legs the next call re-uploads them.
-  void free_prompt_weights_after_encode(bool enable) noexcept;
+  // once the job's contexts are prepared, before the block loop goes on: after the first for a
+  // job of one context (`contexts` 1), after the second for CFG's two legs (`contexts` 2), where
+  // the second leg still needs them. A context beyond those uploads them again and lets them go
+  // again after its preparation.
+  void free_prompt_weights_after_encode(bool enable, std::uint32_t contexts = 1) noexcept;
 
   // The K2 DiT forward (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt):
   // img_tokens [T, 64] (the patchified latent) and context [L, 12, 2560] (the text encoder's

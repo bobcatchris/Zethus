@@ -635,3 +635,57 @@ ZT_TEST(dit2d_k2_dit, the_text_fusion_prepares_a_context_once_and_keeps_two_for_
     ZT_REQUIRE(one == (which == 0 ? a1 : b1));
   }
 }
+
+// With CFG the prompt-only weights wait for both preparations: the second leg still needs them. They are let go after the second
+// context is prepared, not the first, and a job's preparations are its own across a transient release. The legs may differ in
+// length; a repeated prompt is one context, prepared once and let go after.
+ZT_TEST(dit2d_k2_dit, with_cfg_the_prompt_weights_wait_for_both_preparations) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  std::vector<float> img(static_cast<std::size_t>(2) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const auto text = [](std::uint32_t tokens, int period, int shift) {
+    std::vector<float> context(static_cast<std::size_t>(tokens) * 12 * 2560);
+    for (std::size_t i = 0; i < context.size(); ++i) context[i] = 0.02F * static_cast<float>(static_cast<int>(i % period) - shift);
+    return context;
+  };
+  const std::vector<float> a = text(2, 11, 5), b = text(3, 13, 6);  // unequal lengths
+  const auto run = [&](K2DiT& dit, const std::vector<float>& context) {
+    Result<std::vector<float>> out = dit.run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    return std::move(out).value();
+  };
+  {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(dit);
+    dit.value().free_prompt_weights_after_encode(true, 2);
+    (void)run(dit.value(), a);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{1});
+    const std::uint64_t live_after_a = ctx.allocation_stats().live_bytes;
+    (void)run(dit.value(), b);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{2});
+    const std::uint64_t live_after_b = ctx.allocation_stats().live_bytes;
+    if (!(live_after_b < live_after_a)) {  // the prompt-only weights are gone, and the longer step's buffers are the smaller part
+      zt::record_failure(__FILE__, __LINE__, "the prompt-only weights stayed on the card after both preparations");
+    }
+    (void)run(dit.value(), a);
+    (void)run(dit.value(), b);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{2});
+    dit.value().release_transient();  // a warm job prepares its own
+    (void)run(dit.value(), b);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{3});
+  }
+  {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(dit);
+    dit.value().free_prompt_weights_after_encode(true, 1);  // a repeated prompt: the pipeline asks for one context
+    (void)run(dit.value(), a);
+    const std::uint64_t live_after_first = ctx.allocation_stats().live_bytes;
+    (void)run(dit.value(), a);
+    (void)run(dit.value(), a);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{1});
+    ZT_REQUIRE(ctx.allocation_stats().live_bytes <= live_after_first);
+  }
+}

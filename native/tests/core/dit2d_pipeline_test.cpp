@@ -992,3 +992,65 @@ ZT_TEST(dit2d_pipeline, a_start_picture_with_a_partial_denoise_makes_another_pic
     zt::record_failure(__FILE__, __LINE__, "a start picture with a half denoise gave the plain job's picture");
   }
 }
+
+// A Krea job with guidance prepares its two legs once, however many steps it runs, with legs of different lengths; its picture is
+// not the unguided one; and a guided job cancelled after its first step leaves the next one whole, to the same bytes.
+ZT_TEST(dit2d_pipeline, a_krea_cfg_job_runs_both_legs_and_a_cancelled_one_leaves_the_next_whole) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "krea_noct";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 3;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.02F);
+  const std::uint32_t negative_tokens = 2;  // a shorter negative leg
+  job.negative_text_hidden.assign(static_cast<std::size_t>(negative_tokens) * 12 * 2560, -0.01F);
+  job.guide_scale = 2.0F;
+  job.block_count = 1;
+  const auto render = [&](const char* name, const std::function<bool()>& cancel) {
+    const std::filesystem::path out_file = zt::scratch_dir() / name;
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, cancel);
+    ZT_REQUIRE_OK(res);
+    ZT_REQUIRE_EQ(res.value().steps_executed, 3u);
+    std::ifstream in(out_file, std::ios::binary);
+    ZT_REQUIRE(in.good());
+    return std::vector<char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  const std::vector<char> guided = render("dit2d_krea_cfg.png", {});
+  job.guide_scale = 1.0F;
+  const std::vector<char> unguided = render("dit2d_krea_cfg_off.png", {});
+  if (guided == unguided) {
+    zt::record_failure(__FILE__, __LINE__, "the guided Krea job gave the unguided one's picture");
+  }
+  job.guide_scale = 2.0F;
+  int asked = 0;
+  const auto cancel_after_a_step = [&asked]() { return ++asked > 1; };
+  {
+    const std::filesystem::path out_file = zt::scratch_dir() / "dit2d_krea_cfg_cancelled.png";
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, cancel_after_a_step);
+    ZT_CHECK_ERR(res, Errc::Cancelled);
+    ZT_CHECK(!std::filesystem::exists(out_file));
+  }
+  const std::vector<char> whole = render("dit2d_krea_cfg_again.png", {});
+  if (whole != guided) {
+    zt::record_failure(__FILE__, __LINE__, "the job after a cancelled guided one is not the guided one's picture");
+  }
+}
