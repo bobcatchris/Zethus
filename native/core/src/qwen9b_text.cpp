@@ -268,6 +268,28 @@ std::uint32_t answer_token_budget(std::string_view family) {
   return 300u;
 }
 
+RewriteBudget rewrite_budget_for(std::string_view family) {
+  const std::string fam = to_lower_str(family);
+  if (fam == "ph3_image" || fam == "minimax_h3_image" || fam == "minimax_h3_image_hybrid") return {128u, 384u};
+  // The Krea 2 routes' target is Brief thinking (kBriefThinkingTokens). It is not their default until a device run has shown
+  // parity, cancellation and the context budget (handoff Section 5): a default is promoted on a receipt, never on a mock.
+  return {0u, answer_token_budget(family)};
+}
+
+const char* assistant_turn_open(const RewriteBudget& budget) noexcept {
+  return budget.thinking > 0 ? "<|im_start|>assistant\n<think>\n" : "<|im_start|>assistant\n<think>\n\n</think>\n";
+}
+
+const char* thinking_end_name(ThinkingEnd end) noexcept {
+  switch (end) {
+    case ThinkingEnd::None: return "none";
+    case ThinkingEnd::Natural: return "natural";
+    case ThinkingEnd::Capped: return "capped";
+    case ThinkingEnd::EarlyStop: return "early_stop";
+  }
+  return "none";
+}
+
 std::string strip_thinking(std::string_view text) {
   std::string out(text);
   // The answer follows the first closing tag: the H3 image families generate their thinking inside
@@ -297,6 +319,55 @@ std::string strip_thinking(std::string_view text) {
   const std::size_t last = out.find_last_not_of(" \t\r\n");
   return out.substr(first, last - first + 1);
 }
+
+namespace detail {
+
+RewriteState::RewriteState(const RewriteBudget& budget, const RewriteTokens& tokens) noexcept
+    : budget_(budget), tokens_(tokens), thinking_(budget.thinking > 0) {}
+
+RewriteStep RewriteState::next() const noexcept {
+  if (done_) return RewriteStep::Stop;
+  if (thinking_) return thought_ + 1 >= budget_.thinking ? RewriteStep::Close : RewriteStep::Sample;
+  return answered_ < budget_.answer ? RewriteStep::Sample : RewriteStep::Stop;
+}
+
+RewriteState::Taken RewriteState::take(std::int64_t token) noexcept {
+  const bool ends_turn = token == tokens_.im_end || token == tokens_.end_of_text;
+  if (thinking_) {
+    if (token == tokens_.think_close) {
+      ++thought_;
+      thinking_ = false;
+      end_ = ThinkingEnd::Natural;
+      return {false, false};
+    }
+    if (ends_turn) {  // the turn ended inside the reasoning block: there is no answer
+      thinking_ = false;
+      done_ = true;
+      end_ = ThinkingEnd::EarlyStop;
+      return {false, true};
+    }
+    ++thought_;
+    return {false, false};
+  }
+  if (ends_turn) {
+    done_ = true;
+    return {false, true};
+  }
+  ++answered_;
+  return {true, false};
+}
+
+void RewriteState::closed_by_cap() noexcept {
+  ++thought_;
+  thinking_ = false;
+  end_ = ThinkingEnd::Capped;
+}
+
+std::uint32_t RewriteState::thought() const noexcept { return thought_; }
+std::uint32_t RewriteState::answered() const noexcept { return answered_; }
+ThinkingEnd RewriteState::thinking_end() const noexcept { return end_; }
+
+}  // namespace detail
 
 namespace {
 
@@ -2030,7 +2101,8 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
                                                   std::string_view family, std::string_view generation_kind,
                                                   const std::vector<float>* image_feats,
                                                   std::uint32_t image_tokens, std::int64_t seed,
-                                                  const ProgressCallback& on_progress, const CancelFn& cancel) {
+                                                  const ProgressCallback& on_progress, const CancelFn& cancel,
+                                                  std::optional<std::uint32_t> thinking) {
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
   }
@@ -2050,15 +2122,33 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
                     "user's text for what to change or add.";
   }
 
-  // The three H3 still-image families think privately (a live <think> block the decode strips);
-  // every other family runs with the empty think block, like the reference's thinking=False path.
+  // The two allowances of this rewrite: the family's own (rewrite_budget_for - the three H3 still families think for 128 tokens, a
+  // hard cap, and answer in 384; every other family runs without thinking) unless the request named a thinking allowance. 0 is none;
+  // more than a rewrite takes is refused by name.
   const std::string fam = to_lower_str(family);
   const bool h3_image = fam == "ph3_image" || fam == "minimax_h3_image" || fam == "minimax_h3_image_hybrid";
+  RewriteBudget budget = rewrite_budget_for(family);
+  if (thinking) {
+    if (*thinking > kMaxThinkingTokens) {
+      return make_error(Errc::InvalidArgument, "qwen9b: a thinking allowance of " + std::to_string(*thinking) +
+                                                    " tokens is over the " + std::to_string(kMaxThinkingTokens) + " a rewrite takes");
+    }
+    budget.thinking = *thinking;
+  }
+  // ZETHUS_QWEN9B_MAX_TOKENS, a diagnostic: the answer's allowance in place of the family's. 0 is the prefill alone: no token is
+  // sampled, and nothing is thought either.
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_MAX_TOKENS")) {
+    const int limit = std::atoi(env);
+    if (limit >= 0 && limit < 3200) {
+      budget.answer = static_cast<std::uint32_t>(limit);
+      if (limit == 0) budget.thinking = 0;
+    }
+  }
 
-  // The tokenizer chat template (enable_thinking=False) ends the assistant turn with the
-  // empty think block. Without it the model is in an unexpected state and emits garbage.
-  const std::string assistant_open = h3_image ? "<|im_start|>assistant\n<think>\n"
-                                              : "<|im_start|>assistant\n<think>\n\n</think>\n";
+  // A rewrite that thinks opens the reasoning block and leaves it open: the model closes it, or the loop does at the allowance.
+  // One that does not runs with the empty think block, the tokenizer chat template's turn for enable_thinking=False; without it
+  // the model is in an unexpected state and emits garbage.
+  const std::string assistant_open = assistant_turn_open(budget);
   std::string full_prompt = "<|im_start|>system\n" + instructions + "<|im_end|>\n<|im_start|>user\n"
       + std::string(prompt) + "<|im_end|>\n" + assistant_open;
   // The oracle seam (Z-845 item 5): ZETHUS_QWEN9B_RAW_IDS pins the exact prefill id sequence
@@ -2134,16 +2224,9 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
   auto cache_built = build_weight_cache(*impl_, *impl_->gguf_file, on_progress);
   if (!cache_built) return std::move(cache_built).take_error();
 
-  // The reference budgets and sampler (prompt_plus.py): temperature 1.0 / top-p 0.9 for every
-  // family; the H3 image families 128 thinking + 384 answer tokens at 0.85. The answer budget is
-  // the family's instruction's word target plus headroom (the old flat 320 let every family run
-  // to ~240 words, past the LTX/Wan/H3 lengths); ZETHUS_QWEN9B_MAX_TOKENS still overrides.
-  std::uint32_t max_new_tokens = h3_image ? (128u + 384u) : answer_token_budget(family);
-  if (const char* env = std::getenv("ZETHUS_QWEN9B_MAX_TOKENS")) {
-    const int limit = std::atoi(env);
-    // 0 = prefill only (the oracle prefill run): no sampling step is taken at all.
-    if (limit >= 0 && limit < 3200) max_new_tokens = static_cast<std::uint32_t>(limit);
-  }
+  // The reference sampler (prompt_plus.py): temperature 1.0 / top-p 0.9 for every family; the H3 image families at 0.85.
+  // The answer's allowance is the family's instruction's word target plus headroom (the old flat 320 let every family run to
+  // ~240 words, past the LTX/Wan/H3 lengths).
   float sample_temp = h3_image ? 0.85f : 1.0f;
   float sample_top_p = 0.9f;
   if (const char* env = std::getenv("ZETHUS_QWEN9B_TEMP")) {
@@ -2154,9 +2237,16 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
     const float v = static_cast<float>(std::atof(env));
     if (v > 0.0f && v <= 1.0f) sample_top_p = v;
   }
-  // eos / im_end end the answer for every family; the think close token is generated through
-  // and stripped after the decode (248044 <|endoftext|>, 248046 <|im_end|>, 248069 </think>).
-  const std::int64_t eos_text = 248044, eos_im_end = 248046;
+  // The turn's delimiters (248044 <|endoftext|>, 248046 <|im_end|>, 248069 </think>). A rewrite that thinks feeds </think>
+  // through the state by id when the allowance runs out, so the installed tokenizer has to spell it as that one token.
+  const RewriteTokens tokens;
+  if (budget.thinking > 0) {
+    Result<tokenizers::Encoding> close = impl_->tokenizer->encode("</think>", true);
+    if (!close || close->ids.size() != 1 || close->ids[0] != tokens.think_close) {
+      return make_error(Errc::Unsupported,
+                        "qwen9b: the installed tokenizer does not spell </think> as the one token the thinking allowance closes with");
+    }
+  }
   std::mt19937_64 rng(static_cast<std::uint64_t>(seed));
   std::vector<float> logits;
 
@@ -2164,22 +2254,6 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
   // yields the logits for the first generated token. Z-845 stage D: when the whole-step device path
   // is up, the prompt runs as enqueued chunks (one submission series per chunk, no per-op sync) and
   // the decode likewise, with only the embedding rows up and the sampled logits row down.
-  bool dev_stage = impl_->device_enabled && impl_->device_stage;
-  if (dev_stage) {
-    if (const char* env = std::getenv("ZETHUS_QWEN9B_DEVICE_STAGE"); env != nullptr && std::string_view(env) == "0") dev_stage = false;
-    if (prefill_ids.size() + max_new_tokens + 2 > kDevCap) dev_stage = false;  // the KV arenas are fixed
-    if (dev_stage) {
-      auto init = q9b_dev_init(*impl_, *impl_->gguf_file, config_);
-      if (!init) {
-        std::fprintf(stderr, "[qwen9b] device stage off: %s\n", init.error().message.c_str());
-        dev_stage = false;
-      } else if (Status r = q9b_dev_reset(*impl_, config_); !r.ok()) {
-        std::fprintf(stderr, "[qwen9b] device stage off: reset %s\n", r.error().message.c_str());
-        dev_stage = false;
-      }
-    }
-  }
-  if (on_progress) on_progress(0, max_new_tokens, "prefill");
   // Vision splice: build the full prefill embedding rows once when a picture rides, so both
   // paths below consume the same rows (image positions carry the tower's merger output).
   std::vector<float> pinned_all;
@@ -2193,9 +2267,25 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
                   pinned_all.begin() + static_cast<std::ptrdiff_t>(i * config_.hidden_size));
       }
     }
-    // The device-stage KV arenas are fixed-size; an image can push the prefill past them.
-    if (prefill_ids.size() + 64 > kDevCap) dev_stage = false;
   }
+  // The device stage's context is a fixed arena. Whether it takes the job is judged on the rows the prefill prepared - the
+  // picture's vision rows included, not an estimate of them - and on both allowances, the closing token's slot among them.
+  bool dev_stage = impl_->device_enabled && impl_->device_stage;
+  if (dev_stage) {
+    if (const char* env = std::getenv("ZETHUS_QWEN9B_DEVICE_STAGE"); env != nullptr && std::string_view(env) == "0") dev_stage = false;
+    if (!detail::device_context_takes(prefill_ids.size(), budget)) dev_stage = false;
+    if (dev_stage) {
+      auto init = q9b_dev_init(*impl_, *impl_->gguf_file, config_);
+      if (!init) {
+        std::fprintf(stderr, "[qwen9b] device stage off: %s\n", init.error().message.c_str());
+        dev_stage = false;
+      } else if (Status r = q9b_dev_reset(*impl_, config_); !r.ok()) {
+        std::fprintf(stderr, "[qwen9b] device stage off: reset %s\n", r.error().message.c_str());
+        dev_stage = false;
+      }
+    }
+  }
+  if (on_progress) on_progress(0, budget.thinking + budget.answer, "prefill");
   if (dev_stage) {
     for (std::size_t i = 0; i < prefill_ids.size();) {
       if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
@@ -2227,78 +2317,51 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
     }
   }
 
-  std::vector<std::int64_t> generated;
-  generated.reserve(max_new_tokens);
-  std::vector<std::pair<float, std::size_t>> ranked;  // reused across tokens to avoid a fresh multi-MB alloc each step
-  for (std::uint32_t step_i = 0; step_i < max_new_tokens; ++step_i) {
-    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
-    if (on_progress) on_progress(step_i + 1, max_new_tokens, "enhancing");
-    if (step_i == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_LOGITS")) {
-      std::vector<std::pair<float, std::int64_t>> top;
-      for (std::size_t i = 0; i < logits.size(); ++i) top.emplace_back(logits[i], static_cast<std::int64_t>(i));
-      std::nth_element(top.begin(), top.begin() + 10, top.end(),
-                       [](const auto& a, const auto& b) { return a.first > b.first; });
-      std::sort(top.begin(), top.begin() + 10, [](const auto& a, const auto& b) { return a.first > b.first; });
-      std::fprintf(stderr, "[qwen9b logits]");
-      for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %lld:%.3f", static_cast<long long>(top[i].second), top[i].first);
-      std::fprintf(stderr, "\n");
-      std::FILE* f = std::fopen("Temp/q9b_logits.bin", "wb");
-      if (f != nullptr) { std::fwrite(logits.data(), sizeof(float), logits.size(), f); std::fclose(f); }
-    }
-
-    // Nucleus sampling at the reference temperature: sort by temperature-scaled logit, take the
-    // smallest prefix whose probability mass reaches top-p, draw from it (prompt_plus.py's
-    // temperature/top-p pairs; the exact RNG stream differs from the engine's, the support matches).
-    const auto sample_t0 = std::chrono::steady_clock::now();
-    const std::size_t chosen = detail::nucleus_pick(logits, sample_temp, sample_top_p, rng, ranked);
-    const auto token = static_cast<std::int64_t>(chosen);
-    if (std::getenv("ZETHUS_QWEN9B_STEP_TIME"))
-      std::fprintf(stderr, "[q9b sample] %.2f ms (vocab %zu)\n",
-                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sample_t0).count(), logits.size());
-    if (token == eos_text || token == eos_im_end) break;
-    generated.push_back(token);
-    std::vector<float> next;
+  // The decode: the loop is the token state's (detail::decode_rewrite) and the forward is the device stage's or the host's.
+  const detail::RewriteForward forward = [&](std::int64_t token) -> Result<std::vector<float>> {
     if (dev_stage) {
       auto rows = q9b_embed_rows(*impl_, {&token, 1}, config_.hidden_size);
       if (!rows) return std::move(rows).take_error();
-      auto step = q9b_dev_step(*impl_, config_, rows.value(), 1, cancel);
-      if (!step) return std::move(step).take_error();
-      next = std::move(step).value();
-    } else {
-      auto step = forward_token(*impl_, config_, token, cancel);
-      if (!step) return std::move(step).take_error();
-      next = std::move(step).value();
+      return q9b_dev_step(*impl_, config_, rows.value(), 1, cancel);
     }
-    logits = std::move(next);
-  }
+    return forward_token(*impl_, config_, token, cancel);
+  };
+  Result<detail::RewriteTrace> trace = detail::decode_rewrite(budget, tokens, std::move(logits), sample_temp, sample_top_p, rng,
+                                                              forward, cancel, on_progress);
+  if (!trace) return std::move(trace).take_error();
 
   const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   EnhanceOutcome outcome;
-  auto decoded = impl_->tokenizer->decode(generated);
+  // Only the answer's tokens were kept and decoded: a rewrite that thought never had its reasoning block in them. A rewrite that
+  // did not think may still print a whole <think>...</think> of its own (seen on the Qwen3.8 Heretic GGUF).
+  auto decoded = impl_->tokenizer->decode(trace->answer);
   if (!decoded) return std::move(decoded).take_error();
   outcome.text = std::move(decoded).value();
-  // A think block never reaches the image model, for any family: the H3 image families think
-  // inside the prompt's open <think>, and the other families occasionally print a whole
-  // <think>...</think> of their own (seen on the Qwen3.8 Heretic GGUF). A cut-off or unclosed
-  // think block means the budget ran out mid-reasoning - fall back to the user's prompt rather
-  // than leak reasoning.
+  // A think block never reaches the image model, for any family. One left unclosed means the budget ran out mid-reasoning: the
+  // answer is empty, and the caller gets the user's prompt rather than leaked reasoning.
   outcome.text = strip_thinking(outcome.text);
   // The H3 video model parses the three-field grammar and the <d>[Language] ...</d> dialogue tags,
   // so the 9B model's tag/field slips are repaired deterministically before the answer leaves.
   if (!outcome.text.empty() && !h3_image && fam.find("h3") != std::string::npos) {
     outcome.text = normalize_h3_prompt(outcome.text);
   }
+  // A rewrite is applied only when the model wrote something that is not the prompt as it came; otherwise the prompt goes on,
+  // as it always did, and the outcome says so.
+  outcome.rewritten = !outcome.text.empty() && outcome.text != std::string(trim_view(prompt));
   if (outcome.text.empty()) outcome.text = std::string(prompt);
   outcome.duration_seconds = elapsed;
-  outcome.tokens_generated = static_cast<std::uint32_t>(generated.size());
+  outcome.tokens_generated = trace->answered;
+  outcome.thinking_tokens = trace->thought;
+  outcome.thinking_end = trace->end;
+  outcome.on_device = dev_stage;
   return outcome;
 }
 
 Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt, std::string_view mode,
                                                    std::string_view family, std::string_view generation_kind,
                                                    std::int64_t seed, const ProgressCallback& on_progress,
-                                                   const CancelFn& cancel) {
-  return enhance_impl(prompt, mode, family, generation_kind, nullptr, 0, seed, on_progress, cancel);
+                                                   const CancelFn& cancel, std::optional<std::uint32_t> thinking) {
+  return enhance_impl(prompt, mode, family, generation_kind, nullptr, 0, seed, on_progress, cancel, thinking);
 }
 
 Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt_with_image(std::string_view prompt, std::string_view mode,
@@ -2307,7 +2370,8 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt_with_image(std::string_view 
                                                               std::span<const std::uint8_t> image_bytes,
                                                               std::int64_t seed,
                                                               const ProgressCallback& on_progress,
-                                                              const CancelFn& cancel) {
+                                                              const CancelFn& cancel,
+                                                              std::optional<std::uint32_t> thinking) {
   if (cancel && cancel()) {
     return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
   }
@@ -2363,7 +2427,80 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt_with_image(std::string_view 
     return make_error(Errc::Corrupt, "qwen9b: the vision tower returned the wrong feature count");
   }
   return enhance_impl(prompt, mode, family, generation_kind, &feats.value(), image_tokens, seed, on_progress,
-                      cancel);
+                      cancel, thinking);
 }
+
+Result<EnhanceOutcome> Qwen9bEngine::rewrite(const RewriteJob& job) {
+  if (job.image_bytes.empty()) {
+    return enhance_prompt(job.prompt, job.mode, job.family, job.generation_kind, job.seed, job.on_progress, job.cancel, job.thinking);
+  }
+  return enhance_prompt_with_image(job.prompt, job.mode, job.family, job.generation_kind, job.image_bytes, job.seed, job.on_progress,
+                                   job.cancel, job.thinking);
+}
+
+namespace detail {
+
+Result<RewriteTrace> decode_rewrite(const RewriteBudget& budget, const RewriteTokens& tokens, std::vector<float> logits,
+                                    float temperature, float top_p, std::mt19937_64& rng, const RewriteForward& forward,
+                                    const CancelFn& cancel, const ProgressCallback& on_progress) {
+  RewriteState state(budget, tokens);
+  RewriteTrace trace;
+  const std::uint32_t total = budget.thinking + budget.answer;
+  std::vector<std::pair<float, std::size_t>> ranked;  // reused across tokens to avoid a fresh multi-MB alloc each step
+  for (std::uint32_t done = 0;;) {
+    if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+    const RewriteStep step = state.next();
+    if (step == RewriteStep::Stop) break;
+    std::int64_t token = tokens.think_close;
+    if (step == RewriteStep::Sample) {
+      if (done == 0 && std::getenv("ZETHUS_QWEN9B_DUMP_LOGITS")) {
+        std::vector<std::pair<float, std::int64_t>> top;
+        for (std::size_t i = 0; i < logits.size(); ++i) top.emplace_back(logits[i], static_cast<std::int64_t>(i));
+        std::nth_element(top.begin(), top.begin() + 10, top.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::sort(top.begin(), top.begin() + 10, [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::fprintf(stderr, "[qwen9b logits]");
+        for (int i = 0; i < 10; ++i) std::fprintf(stderr, " %lld:%.3f", static_cast<long long>(top[i].second), top[i].first);
+        std::fprintf(stderr, "\n");
+        std::FILE* f = std::fopen("Temp/q9b_logits.bin", "wb");
+        if (f != nullptr) { std::fwrite(logits.data(), sizeof(float), logits.size(), f); std::fclose(f); }
+      }
+
+      // Nucleus sampling at the reference temperature: sort by temperature-scaled logit, take the
+      // smallest prefix whose probability mass reaches top-p, draw from it (prompt_plus.py's
+      // temperature/top-p pairs; the exact RNG stream differs from the engine's, the support matches).
+      const auto sample_t0 = std::chrono::steady_clock::now();
+      const std::size_t chosen = detail::nucleus_pick(logits, temperature, top_p, rng, ranked);
+      token = static_cast<std::int64_t>(chosen);
+      if (std::getenv("ZETHUS_QWEN9B_STEP_TIME"))
+        std::fprintf(stderr, "[q9b sample] %.2f ms (vocab %zu)\n",
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sample_t0).count(), logits.size());
+      const RewriteState::Taken taken = state.take(token);
+      if (taken.stop) break;  // the turn ended: nothing is fed after an end token
+      if (taken.keep) trace.answer.push_back(token);
+    } else {
+      state.closed_by_cap();  // the allowance's last slot: the verified closing token goes through the state, once
+    }
+    ++done;
+    if (on_progress) on_progress(done, total, "enhancing");
+    Result<std::vector<float>> next = forward(token);
+    if (!next) return std::move(next).take_error();
+    logits = std::move(next).value();
+  }
+  trace.thought = state.thought();
+  trace.answered = state.answered();
+  trace.end = state.thinking_end();
+  return trace;
+}
+
+// The device stage's context is the fixed arena above (kDevCap).
+
+std::size_t device_context_capacity() noexcept { return kDevCap; }
+
+bool device_context_takes(std::size_t prefill_rows, const RewriteBudget& budget) noexcept {
+  return prefill_rows + budget.thinking + budget.answer + 2 <= kDevCap;
+}
+
+}  // namespace detail
 
 }  // namespace zethus::core::qwen9b

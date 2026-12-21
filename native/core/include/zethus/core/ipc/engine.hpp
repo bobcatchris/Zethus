@@ -57,6 +57,7 @@
 #include "zethus/core/mosr_upscaler.hpp"
 #include "zethus/core/ipc/messages.hpp"
 #include "zethus/core/ipc/os_gpu_memory.hpp"
+#include "zethus/core/qwen9b_text.hpp"
 #include "zethus/models/adapters.hpp"
 #include "zethus/models/manifest.hpp"
 #include "zethus/models/qualification.hpp"
@@ -159,6 +160,10 @@ struct EngineConfig {
   std::function<Result<h3::PictureStage>(host::Context& context, const h3::PictureFiles& files, const h3::PictureStageJob& job,
                                          const h3::PictureStageCallbacks& callbacks)>
       h3_pictures;
+  // The rewrite of an enhance_prompt job in place of the Qwen 9B checkpoint (qwen9b_text.hpp: Qwen9bEngine::load from the checkpoint
+  // root, then the engine's rewrite). A seam for tests (a scripted rewrite on no model); empty in production, where the checkpoint is
+  // read. It is given the request as the route resolved it and answers with the outcome the engine would.
+  std::function<Result<core::qwen9b::EnhanceOutcome>(const core::qwen9b::RewriteJob&)> prompt_rewrite;
   std::uint32_t default_steps{8};  // when the request names none
   std::uint32_t max_steps{2048};
   std::uint32_t max_frames{4096};

@@ -1952,16 +1952,19 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       return;
     }
     const auto load_begun = Clock::now();
-    host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the enhancer's own upload + matvec table
-    auto qwen_res = core::qwen9b::Qwen9bEngine::load(qwen_dir, &*enhance_context, cancel_fn);
-    if (!qwen_res) {
-      host::op_profile_flush();
-      fail("failed to load Qwen 9B prompt enhancer: " + qwen_res.error().message);
-      return;
+    std::shared_ptr<core::qwen9b::Qwen9bEngine> qwen;
+    if (!config_.prompt_rewrite) {  // production: the engine comes from the checkpoint (a test's seam stands in for it)
+      host::op_profile_reset();  // a diagnostic (ZETHUS_OP_PROFILE): the enhancer's own upload + matvec table
+      auto qwen_res = core::qwen9b::Qwen9bEngine::load(qwen_dir, &*enhance_context, cancel_fn);
+      if (!qwen_res) {
+        host::op_profile_flush();
+        fail("failed to load Qwen 9B prompt enhancer: " + qwen_res.error().message);
+        return;
+      }
+      qwen = std::move(qwen_res).value();
+      host::op_profile_flush();  // the load alone, before generation adds its rows
     }
-    auto qwen = std::move(qwen_res).value();
     const double load_s = rounded(seconds_of(Clock::now() - load_begun), 1000.0);
-    host::op_profile_flush();  // the load alone, before generation adds its rows
 
     auto on_progress = [this, job](std::uint32_t step, std::uint32_t total, std::string_view stage) {
       Event p;
@@ -2009,14 +2012,20 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
         image_problem = "the attached picture carries no bytes or path";
       }
     }
+    const bool picture_carried = !image_bytes.empty();
     Result<core::qwen9b::EnhanceOutcome> enhance_res = [&]() -> Result<core::qwen9b::EnhanceOutcome> {
       if (image_error) return make_error(Errc::InvalidArgument, image_problem);
-      if (!image_bytes.empty()) {
-        return qwen->enhance_prompt_with_image(spec.prompt, spec.mode, spec.family, spec.generation_kind,
-                                               image_bytes, spec.seed, on_progress, cancel_fn);
-      }
-      return qwen->enhance_prompt(spec.prompt, spec.mode, spec.family, spec.generation_kind, spec.seed,
-                                  on_progress, cancel_fn);
+      core::qwen9b::RewriteJob rewrite;
+      rewrite.prompt = spec.prompt;
+      rewrite.mode = spec.mode;
+      rewrite.family = spec.family;
+      rewrite.generation_kind = spec.generation_kind;
+      rewrite.image_bytes = std::move(image_bytes);
+      rewrite.seed = spec.seed;
+      rewrite.on_progress = on_progress;
+      rewrite.cancel = cancel_fn;
+      if (config_.prompt_rewrite) return config_.prompt_rewrite(rewrite);
+      return qwen->rewrite(rewrite);
     }();
     host::op_profile_flush();  // the whole job now: load + every token's host<->device round trips
     // The engine is this job's whole weight - GBs on the card and the mapped checkpoint under it - and the text is
@@ -2046,9 +2055,16 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
     // read the upload as per-token cost.
     result_w.key("load_seconds").raw(json_number(load_s));
     result_w.key("tokens_generated").value(enhance_res->tokens_generated);
+    // What the rewrite did, in counts and never a thought: whether the model rewrote anything (false: `text` is the prompt as it
+    // came, and a caller that reports "applied" reads this), what the reasoning block took and how it ended, and which decode ran.
+    result_w.key("rewritten").raw(enhance_res->rewritten ? "true" : "false");
+    result_w.key("thinking_tokens").value(enhance_res->thinking_tokens);
+    result_w.key("answer_tokens").value(enhance_res->tokens_generated);
+    result_w.key("thinking_end").value(core::qwen9b::thinking_end_name(enhance_res->thinking_end));
+    result_w.key("decoder").value(enhance_res->on_device ? "device" : "scalar");
     // The picture was read (the tower spliced its features into the prefill) whenever one was
     // attached and the job completed: enhance_prompt_with_image refuses by name otherwise.
-    if (spec.image && !image_bytes.empty()) {
+    if (spec.image && picture_carried) {
       result_w.key("image_used").raw("true");
     }
     result_w.key("execution_mode").value("native");

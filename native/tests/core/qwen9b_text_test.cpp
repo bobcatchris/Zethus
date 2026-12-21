@@ -20,6 +20,7 @@
 
 #include "zethus/core/qwen35_vision.hpp"
 #include "zethus/core/qwen9b_text.hpp"
+#include "zethus/tokenizers/tokenizer.hpp"
 
 using namespace zethus;
 
@@ -604,4 +605,304 @@ ZT_TEST(qwen9b_text, h3_dialogue_grammar_is_repaired_without_changing_the_scene)
   ZT_CHECK(pfixed.find("<d>[English] Made it.</d>") != std::string::npos);
   ZT_CHECK(pfixed.find("The shot holds.") != std::string::npos);
   ZT_CHECK(pfixed.find("\nnon_diegetic_music: N/A") != std::string::npos);
+}
+
+// ---- the rewrite's allowances and token state (handoff Section 5) --------------------------------------------------
+
+// Every family's allowances are named: the three H3 still families keep the 128 thinking tokens they had, now a cap of their own, and
+// answer in 384; every other family runs as it did, without thinking, within answer_token_budget. The Krea 2 routes' target is Brief
+// thinking, 64 tokens, and it is not their default yet: a default is promoted on a device receipt, never on a mock.
+ZT_TEST(qwen9b_text, each_familys_allowances_are_named_and_the_h3_stills_think_under_a_cap) {
+  using core::qwen9b::RewriteBudget;
+  const auto budget = [](const char* family) {
+    RewriteBudget b = core::qwen9b::rewrite_budget_for(family);
+    return b;
+  };
+  for (const char* still : {"ph3_image", "minimax_h3_image", "minimax_h3_image_hybrid", "PH3_IMAGE"}) {
+    const RewriteBudget b = budget(still);
+    ZT_CHECK_EQ(b.thinking, std::uint32_t{128});
+    ZT_CHECK_EQ(b.answer, std::uint32_t{384});
+  }
+  struct Other {
+    const char* family;
+    std::uint32_t answer;
+  };
+  for (const Other& other : {Other{"h3_fl2va", 360u}, Other{"ltx25_distilled", 180u}, Other{"wan22", 240u}, Other{"krea2_turbo", 300u},
+                             Other{"krea2_raw", 300u}, Other{"krea_noct", 300u}, Other{"qwen21_turbo", 360u}, Other{"nobody", 300u}}) {
+    const RewriteBudget b = budget(other.family);
+    ZT_CHECK_EQ(b.thinking, std::uint32_t{0});
+    ZT_CHECK_EQ(b.answer, other.answer);
+  }
+  // the two turns a rewrite can open: a family that does not think keeps the closed block it always ran with, and one that
+  // thinks opens the reasoning block
+  ZT_CHECK_EQ(std::string(core::qwen9b::assistant_turn_open(RewriteBudget{0, 384})),
+              std::string("<|im_start|>assistant\n<think>\n\n</think>\n"));
+  ZT_CHECK_EQ(std::string(core::qwen9b::assistant_turn_open(budget("ph3_image"))),
+              std::string("<|im_start|>assistant\n<think>\n"));
+  ZT_CHECK_EQ(std::string(core::qwen9b::assistant_turn_open(budget("krea2_turbo"))),
+              std::string("<|im_start|>assistant\n<think>\n\n</think>\n"));
+  ZT_CHECK_EQ(std::string(core::qwen9b::assistant_turn_open(RewriteBudget{64, 300})),
+              std::string("<|im_start|>assistant\n<think>\n"));
+  ZT_CHECK_EQ(core::qwen9b::kBriefThinkingTokens, std::uint32_t{64});
+  static_assert(core::qwen9b::kMaxThinkingTokens >= core::qwen9b::kBriefThinkingTokens, "brief fits in what a core takes");
+  ZT_CHECK_EQ(std::string(core::qwen9b::thinking_end_name(core::qwen9b::ThinkingEnd::Capped)), std::string("capped"));
+}
+
+// The token state on its own: what it keeps, when it closes the reasoning block, and when it stops.
+ZT_TEST(qwen9b_text, the_token_state_closes_answers_and_stops) {
+  using core::qwen9b::RewriteBudget;
+  using RewriteState = core::qwen9b::detail::RewriteState;
+  using RewriteStep = core::qwen9b::detail::RewriteStep;
+  using core::qwen9b::RewriteTokens;
+  using core::qwen9b::ThinkingEnd;
+  const RewriteTokens tokens;
+  {  // no thinking: the prompt closed the block, and the state is in the answer from its first token
+    RewriteState s(RewriteBudget{0, 2}, tokens);
+    ZT_CHECK(s.next() == RewriteStep::Sample);
+    ZT_CHECK(s.take(100).keep);
+    ZT_CHECK(s.take(101).keep);
+    ZT_CHECK(s.next() == RewriteStep::Stop);  // the answer's allowance is used
+    ZT_CHECK_EQ(s.thought(), std::uint32_t{0});
+    ZT_CHECK_EQ(s.answered(), std::uint32_t{2});
+    ZT_CHECK(s.thinking_end() == ThinkingEnd::None);
+  }
+  {  // a natural close: the model's own </think> ends the block and is not kept
+    RewriteState s(RewriteBudget{64, 4}, tokens);
+    s.take(7);
+    s.take(8);
+    const auto close = s.take(tokens.think_close);
+    ZT_CHECK(!close.keep && !close.stop);
+    ZT_CHECK(s.thinking_end() == ThinkingEnd::Natural);
+    ZT_CHECK_EQ(s.thought(), std::uint32_t{3});
+    ZT_CHECK(s.next() == RewriteStep::Sample);
+    ZT_CHECK(s.take(9).keep);
+    ZT_CHECK_EQ(s.answered(), std::uint32_t{1});
+  }
+  {  // no close: the allowance's last slot is the closing token's, so the loop closes the block and the answer stays whole
+    RewriteState s(RewriteBudget{64, 4}, tokens);
+    for (std::uint32_t i = 0; i < 63; ++i) {
+      if (s.next() != RewriteStep::Sample) {
+        zt::record_failure(__FILE__, __LINE__, "the state stopped sampling thoughts before the close's slot");
+        break;
+      }
+      s.take(1000 + i);
+    }
+    ZT_CHECK_EQ(s.thought(), std::uint32_t{63});
+    ZT_CHECK(s.next() == RewriteStep::Close);
+    s.closed_by_cap();
+    ZT_CHECK(s.next() == RewriteStep::Sample);
+    ZT_CHECK(s.thinking_end() == ThinkingEnd::Capped);
+    ZT_CHECK_EQ(s.thought(), std::uint32_t{64});  // the cap holds with the close counted in it
+    for (std::uint32_t i = 0; i < 4; ++i) s.take(2000 + i);
+    ZT_CHECK(s.next() == RewriteStep::Stop);
+    ZT_CHECK_EQ(s.answered(), std::uint32_t{4});  // the thinking took nothing from the answer's allowance
+  }
+  {  // a turn that ends inside the reasoning block: no answer follows
+    RewriteState s(RewriteBudget{64, 4}, tokens);
+    s.take(7);
+    const auto ended = s.take(tokens.im_end);
+    ZT_CHECK(!ended.keep && ended.stop);
+    ZT_CHECK(s.thinking_end() == ThinkingEnd::EarlyStop);
+    ZT_CHECK(s.next() == RewriteStep::Stop);
+    ZT_CHECK_EQ(s.answered(), std::uint32_t{0});
+  }
+  {  // an empty answer: the close is the first token and an end token the next
+    RewriteState s(RewriteBudget{8, 4}, tokens);
+    s.take(tokens.think_close);
+    const auto ended = s.take(tokens.end_of_text);
+    ZT_CHECK(!ended.keep && ended.stop);
+    ZT_CHECK_EQ(s.answered(), std::uint32_t{0});
+    ZT_CHECK(s.next() == RewriteStep::Stop);
+  }
+  {  // a </think> printed inside an answer is answer text: the decode strips such a block afterwards, as it always did
+    RewriteState s(RewriteBudget{0, 4}, tokens);
+    ZT_CHECK(s.take(tokens.think_close).keep);
+  }
+  {  // an allowance of one thinking token is the closing token alone, and nothing allowed samples nothing
+    RewriteState one(RewriteBudget{1, 2}, tokens);
+    ZT_CHECK(one.next() == RewriteStep::Close);
+    RewriteState none(RewriteBudget{0, 0}, tokens);
+    ZT_CHECK(none.next() == RewriteStep::Stop);
+  }
+}
+
+// The decode loop over a scripted model: what the model would write is known before the run, and every token the loop feeds through
+// the state is counted. The loop is the engine's own; only the forward is the test's.
+ZT_TEST(qwen9b_text, the_decode_loop_thinks_then_answers_and_keeps_only_the_answer) {
+  using core::qwen9b::RewriteBudget;
+  using core::qwen9b::RewriteTokens;
+  using core::qwen9b::ThinkingEnd;
+  using core::qwen9b::detail::RewriteTrace;
+  const RewriteTokens tokens;
+  constexpr std::size_t vocab = 248320;
+  const auto one_hot = [&](std::int64_t id) {
+    std::vector<float> logits(vocab, -1.0e30F);
+    logits[static_cast<std::size_t>(id)] = 1.0F;
+    return logits;
+  };
+  struct Run {
+    bool ok{false};
+    std::string error;
+    RewriteTrace trace;
+    std::vector<std::int64_t> fed;  // what went through the state, in order
+    int progress_calls{0};
+    std::uint32_t progress_total{0};
+  };
+  // `script` is what the model writes: its first entry is sampled from the prefill's last logits, and every later one is the answer
+  // to the token before it being fed. Past its end the model ends the turn.
+  const auto run = [&](const RewriteBudget& budget, const std::vector<std::int64_t>& script, int cancel_after = -1) {
+    Run out;
+    std::size_t next = 1;
+    const core::qwen9b::detail::RewriteForward forward = [&](std::int64_t token) -> Result<std::vector<float>> {
+      out.fed.push_back(token);
+      return one_hot(next < script.size() ? script[next++] : tokens.end_of_text);
+    };
+    int asks = 0;
+    const core::qwen9b::CancelFn cancel = [&] { return cancel_after >= 0 && ++asks > cancel_after; };
+    std::mt19937_64 rng(1);
+    const auto progress = [&](std::uint32_t, std::uint32_t total, std::string_view) {
+      ++out.progress_calls;
+      out.progress_total = total;
+    };
+    ZT_REQUIRE(!script.empty());
+    Result<RewriteTrace> trace = core::qwen9b::detail::decode_rewrite(budget, tokens, one_hot(script[0]), 1.0F, 0.9F, rng, forward,
+                                                                      cancel, progress);
+    if (!trace) {
+      out.error = trace.error().message;
+      return out;
+    }
+    out.ok = true;
+    out.trace = std::move(trace).value();
+    return out;
+  };
+  const auto count = [](const std::vector<std::int64_t>& fed, std::int64_t token) {
+    return static_cast<std::size_t>(std::count(fed.begin(), fed.end(), token));
+  };
+
+  // zero: the closed-think prompt; the answer is all there is
+  {
+    const Run r = run(RewriteBudget{0, 8}, {10, 11, 12, tokens.im_end});
+    ZT_REQUIRE(r.ok);
+    ZT_CHECK(r.trace.answer == (std::vector<std::int64_t>{10, 11, 12}));
+    ZT_CHECK(r.fed == (std::vector<std::int64_t>{10, 11, 12}));
+    ZT_CHECK_EQ(r.trace.thought, std::uint32_t{0});
+    ZT_CHECK(r.trace.end == ThinkingEnd::None);
+    ZT_CHECK_EQ(r.progress_total, std::uint32_t{8});
+    ZT_CHECK_EQ(r.progress_calls, 3);
+  }
+  // a natural close: three thought tokens, the model's own </think>, then the answer; no thought token is kept
+  {
+    const Run r = run(RewriteBudget{64, 8}, {1, 2, 3, tokens.think_close, 10, 11, tokens.im_end});
+    ZT_REQUIRE(r.ok);
+    ZT_CHECK(r.trace.answer == (std::vector<std::int64_t>{10, 11}));
+    ZT_CHECK(r.fed == (std::vector<std::int64_t>{1, 2, 3, tokens.think_close, 10, 11}));
+    ZT_CHECK_EQ(r.trace.thought, std::uint32_t{4});
+    ZT_CHECK(r.trace.end == ThinkingEnd::Natural);
+    ZT_CHECK_EQ(r.trace.answered, std::uint32_t{2});
+  }
+  // forced close at 64: a model that never closes itself thinks 63 tokens (the 64th slot is the close's), the loop feeds </think>
+  // through the state exactly once, and the answer that follows is whole
+  {
+    std::vector<std::int64_t> script;
+    for (std::int64_t i = 0; i < 63; ++i) script.push_back(1000 + i);
+    script.push_back(9999);  // what this model would have written after its 63rd thought: never sampled
+    script.push_back(10);
+    script.push_back(11);
+    script.push_back(tokens.im_end);
+    const Run r = run(RewriteBudget{64, 8}, script);
+    ZT_REQUIRE(r.ok);
+    std::vector<std::int64_t> want;
+    for (std::int64_t i = 0; i < 63; ++i) want.push_back(1000 + i);
+    want.push_back(tokens.think_close);
+    want.push_back(10);
+    want.push_back(11);
+    ZT_CHECK(r.fed == want);
+    ZT_CHECK(r.trace.answer == (std::vector<std::int64_t>{10, 11}));
+    ZT_CHECK_EQ(r.trace.thought, std::uint32_t{64});
+    ZT_CHECK(r.trace.end == ThinkingEnd::Capped);
+    ZT_CHECK_EQ(count(r.fed, tokens.think_close), std::size_t{1});
+    ZT_CHECK_EQ(count(r.fed, 9999), std::size_t{0});
+  }
+  // an early end: the turn ends inside the reasoning block and there is no answer
+  {
+    const Run r = run(RewriteBudget{64, 8}, {1, 2, tokens.end_of_text, 10});
+    ZT_REQUIRE(r.ok);
+    ZT_CHECK(r.trace.answer.empty());
+    ZT_CHECK(r.trace.end == ThinkingEnd::EarlyStop);
+    ZT_CHECK_EQ(r.trace.thought, std::uint32_t{2});
+    ZT_CHECK(r.fed == (std::vector<std::int64_t>{1, 2}));
+  }
+  // an empty answer: the block closes and the turn ends at once
+  {
+    const Run r = run(RewriteBudget{64, 8}, {tokens.think_close, tokens.im_end, 10});
+    ZT_REQUIRE(r.ok);
+    ZT_CHECK(r.trace.answer.empty());
+    ZT_CHECK(r.trace.end == ThinkingEnd::Natural);
+    ZT_CHECK(r.fed == (std::vector<std::int64_t>{tokens.think_close}));
+  }
+  // the answer's own allowance ends it
+  {
+    const Run r = run(RewriteBudget{0, 2}, {10, 11, 12, 13});
+    ZT_REQUIRE(r.ok);
+    ZT_CHECK(r.trace.answer == (std::vector<std::int64_t>{10, 11}));
+    ZT_CHECK(r.fed == (std::vector<std::int64_t>{10, 11}));
+  }
+  // cancellation while decoding: asked before every step, honoured at once, and nothing is fed after it
+  {
+    const Run r = run(RewriteBudget{0, 8}, {10, 11, 12, 13, 14}, /*cancel_after=*/2);
+    ZT_CHECK(!r.ok);
+    ZT_CHECK(r.error.find("cancelled") != std::string::npos);
+    ZT_CHECK(r.fed.size() <= 2);
+    ZT_CHECK(r.fed == (std::vector<std::int64_t>{10, 11}));
+  }
+}
+
+// The device stage's context is a fixed arena: whether it takes a job is judged on the rows the prefill prepared (the prompt's
+// tokens and the picture's vision rows) and on both allowances.
+ZT_TEST(qwen9b_text, the_device_context_is_judged_on_the_prepared_rows_and_both_allowances) {
+  using core::qwen9b::RewriteBudget;
+  const std::size_t capacity = core::qwen9b::detail::device_context_capacity();
+  ZT_REQUIRE(capacity > 1024);
+  const RewriteBudget brief{64, 384};
+  ZT_CHECK(core::qwen9b::detail::device_context_takes(capacity - brief.thinking - brief.answer - 2, brief));
+  ZT_CHECK(!core::qwen9b::detail::device_context_takes(capacity - brief.thinking - brief.answer - 1, brief));
+  // a ceiling can change which decode runs: without thinking the same context has the thinking's rows to spare
+  const RewriteBudget plain{0, 384};
+  ZT_CHECK(core::qwen9b::detail::device_context_takes(capacity - plain.answer - 2, plain));
+  ZT_CHECK(!core::qwen9b::detail::device_context_takes(capacity - plain.answer - 1, plain));
+  ZT_CHECK(core::qwen9b::detail::device_context_takes(0, RewriteBudget{0, 0}));
+}
+
+// The delimiter ids the rewrite closes with are the installed tokenizer's own: the token state feeds </think> through the model by id.
+// Needs the checkpoint's tokenizer.json (the model's weights are not read).
+ZT_TEST(qwen9b_text, the_delimiters_are_what_the_installed_tokenizer_spells) {
+  std::filesystem::path dir;
+  if (const char* env = std::getenv("ZETHUS_QWEN9B_DIR")) {
+    dir = env;
+  } else {
+#ifdef ZETHUS_REPO_ROOT_DIR
+    dir = std::filesystem::path(ZETHUS_REPO_ROOT_DIR) / "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#else
+    dir = "ckpts/encoders/Qwen3_5_9B_Abliterated";
+#endif
+  }
+  const std::filesystem::path file = dir / "tokenizer.json";
+  if (!std::filesystem::is_regular_file(file)) ZT_SKIP("the Qwen3.5 Prompt+ tokenizer is not at " + file.string());
+  auto tokenizer = tokenizers::Tokenizer::from_file(file);
+  ZT_REQUIRE_OK(tokenizer);
+  const core::qwen9b::RewriteTokens tokens;
+  const auto spelled_as = [&](const char* text) {
+    auto encoding = tokenizer.value().encode(text, true);
+    ZT_REQUIRE_OK(encoding);
+    return std::move(encoding).value().ids;
+  };
+  ZT_CHECK(spelled_as("</think>") == (std::vector<std::int64_t>{tokens.think_close}));
+  ZT_CHECK(spelled_as("<|im_end|>") == (std::vector<std::int64_t>{tokens.im_end}));
+  ZT_CHECK(spelled_as("<|endoftext|>") == (std::vector<std::int64_t>{tokens.end_of_text}));
+  // the two turns a rewrite can open: one ends inside the reasoning block, the other after an empty one
+  const std::vector<std::int64_t> open = spelled_as("<|im_start|>assistant\n<think>\n");
+  const std::vector<std::int64_t> closed = spelled_as("<|im_start|>assistant\n<think>\n\n</think>\n");
+  ZT_REQUIRE(!open.empty() && !closed.empty());
+  ZT_CHECK(std::find(open.begin(), open.end(), tokens.think_close) == open.end());
+  ZT_CHECK(std::find(closed.begin(), closed.end(), tokens.think_close) != closed.end());
 }

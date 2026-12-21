@@ -36,10 +36,45 @@ struct TextEmbedding {
   std::uint32_t hidden_size{4096};
 };
 
+// A rewrite's two allowances, kept apart so the reasoning block can never use up the rewrite.
+struct RewriteBudget {
+  std::uint32_t thinking{0};  // the reasoning block's allowance, its closing token included; 0 asks for none (the closed-think turn)
+  std::uint32_t answer{0};     // the answer's own allowance
+};
+
+// How the reasoning block ended: there was none; the model closed it itself; its allowance ran out and the closing token was fed
+// through the state once, so the answer starts from a closed block; or the turn ended inside it (an end token sampled while
+// thinking), and there is no answer.
+enum class ThinkingEnd { None, Natural, Capped, EarlyStop };
+const char* thinking_end_name(ThinkingEnd end) noexcept;
+
+// The rewrite's delimiter token ids, as the checkpoint's tokenizer spells them. qwen9b_text_test pins them against the installed
+// tokenizer, and a rewrite that thinks checks before it starts: it feeds the closing token through the state by id.
+struct RewriteTokens {
+  std::int64_t think_close{248069};  // </think>
+  std::int64_t im_end{248046};       // <|im_end|>
+  std::int64_t end_of_text{248044};  // <|endoftext|>
+};
+
+// The most reasoning a request may ask for. A larger allowance is refused by name, here and at the gateway, which reads the same
+// number from the core's capability `prompt.enhancer.thinking`.
+inline constexpr std::uint32_t kMaxThinkingTokens = 512;
+// Brief thinking: the allowance the Krea 2 routes are meant to run by default (rewrite_budget_for says when they do).
+inline constexpr std::uint32_t kBriefThinkingTokens = 64;
+
 struct EnhanceOutcome {
   std::string text;
   double duration_seconds{0.0};
-  std::uint32_t tokens_generated{0};
+  std::uint32_t tokens_generated{0};  // the answer's tokens
+  // What the reasoning block took (its closing token included) and how it ended. Its text is kept nowhere: not in the outcome,
+  // not in an event, not in a log.
+  std::uint32_t thinking_tokens{0};
+  ThinkingEnd thinking_end{ThinkingEnd::None};
+  // False when the model gave no rewrite: its answer was empty, or the prompt as it came. `text` is the prompt then, as it always
+  // was, and a caller that reports a rewrite as applied reads this and not the text.
+  bool rewritten{false};
+  // The decode ran on the device stage; false: the host's scalar forward.
+  bool on_device{false};
 };
 
 namespace detail {
@@ -49,10 +84,58 @@ namespace detail {
 std::size_t nucleus_pick(std::span<const float> logits, float temp, float top_p,
                          std::mt19937_64& rng,
                          std::vector<std::pair<float, std::size_t>>& scratch);
+
+// What the decode loop does next: sample a token from the logits it has; feed the verified closing token through the state (the
+// allowance's last slot, with no token sampled); or stop.
+enum class RewriteStep { Sample, Close, Stop };
+
+// One rewrite's token state, Thinking -> Answer, the same for the device and the scalar decode. It never sees a logit: the loop
+// asks next(), samples when told to, and hands the token to take(). The closing token's slot is reserved in the thinking allowance,
+// so a model that never closes itself thinks one token less than its allowance and is closed by the loop.
+class RewriteState {
+ public:
+  RewriteState(const RewriteBudget& budget, const RewriteTokens& tokens) noexcept;
+  RewriteStep next() const noexcept;
+  // What happens to a sampled token: `keep` says it is part of the answer (the only tokens kept anywhere); `stop` says the turn
+  // ended with it (an end token) and nothing is fed after it.
+  struct Taken {
+    bool keep;
+    bool stop;
+  };
+  Taken take(std::int64_t token) noexcept;
+  // The loop fed the closing token through the state, as next() asked: the reasoning block is over.
+  void closed_by_cap() noexcept;
+
+  std::uint32_t thought() const noexcept;   // thinking tokens so far, the closing one included
+  std::uint32_t answered() const noexcept;  // answer tokens kept so far
+  ThinkingEnd thinking_end() const noexcept;
+
+ private:
+  RewriteBudget budget_;
+  RewriteTokens tokens_;
+  bool thinking_{false};
+  bool done_{false};
+  std::uint32_t thought_{0};
+  std::uint32_t answered_{0};
+  ThinkingEnd end_{ThinkingEnd::None};
+};
 }  // namespace detail
 
 using ProgressCallback = std::function<void(std::uint32_t step, std::uint32_t total, std::string_view stage)>;
 using CancelFn = std::function<bool()>;
+
+// The job one rewrite runs: what the request asked for, with the thinking allowance it named (absent: the family's own).
+struct RewriteJob {
+  std::string prompt;
+  std::string mode;
+  std::string family;
+  std::string generation_kind;
+  std::vector<std::uint8_t> image_bytes;  // the attached picture; empty for a text-only rewrite
+  std::int64_t seed{42};
+  std::optional<std::uint32_t> thinking;
+  ProgressCallback on_progress;
+  CancelFn cancel;
+};
 
 class Qwen9bEngine {
  public:
@@ -76,14 +159,17 @@ class Qwen9bEngine {
                                    std::span<const std::uint8_t> attention_mask = {},
                                    const CancelFn& cancel = {});
 
-  // Autoregressively rewrites prompt using the Qwen 9B instruction templates
+  // Autoregressively rewrites prompt using the Qwen 9B instruction templates. `thinking` is the reasoning allowance the
+  // request named (0: none; absent: the family's own, rewrite_budget_for). The reasoning block is closed by the loop when its
+  // allowance runs out, and the answer has an allowance of its own.
   Result<EnhanceOutcome> enhance_prompt(std::string_view prompt,
                                         std::string_view mode,
                                         std::string_view family,
                                         std::string_view generation_kind,
                                         std::int64_t seed = 42,
                                         const ProgressCallback& on_progress = {},
-                                        const CancelFn& cancel = {});
+                                        const CancelFn& cancel = {},
+                                        std::optional<std::uint32_t> thinking = std::nullopt);
 
   // The same rewrite with the attached picture actually read: the image bytes are decoded,
   // smart-resized, run through the native Qwen3.5 vision tower, and the merger rows are
@@ -96,7 +182,11 @@ class Qwen9bEngine {
                                                    std::span<const std::uint8_t> image_bytes,
                                                    std::int64_t seed = 42,
                                                    const ProgressCallback& on_progress = {},
-                                                   const CancelFn& cancel = {});
+                                                   const CancelFn& cancel = {},
+                                                   std::optional<std::uint32_t> thinking = std::nullopt);
+
+  // One rewrite as a job: the text route or the picture's, by whether a picture is attached.
+  Result<EnhanceOutcome> rewrite(const RewriteJob& job);
 
   const Qwen9bConfig& config() const noexcept { return config_; }
 
@@ -108,7 +198,8 @@ class Qwen9bEngine {
   Result<EnhanceOutcome> enhance_impl(std::string_view prompt, std::string_view mode, std::string_view family,
                                       std::string_view generation_kind, const std::vector<float>* image_feats,
                                       std::uint32_t image_tokens, std::int64_t seed,
-                                      const ProgressCallback& on_progress, const CancelFn& cancel);
+                                      const ProgressCallback& on_progress, const CancelFn& cancel,
+                                      std::optional<std::uint32_t> thinking);
 
   Qwen9bConfig config_;
   std::filesystem::path checkpoint_dir_;
@@ -120,6 +211,41 @@ class Qwen9bEngine {
 std::string format_instructions(std::string_view family, std::string_view kind, bool is_i2v = false, bool has_image = false);
 // The answer token budget for a family's rewrite (its instruction's word target plus headroom).
 std::uint32_t answer_token_budget(std::string_view family);
+// A family's allowances when a request names none: the three H3 still families think for 128 tokens, a hard cap, and answer in
+// 384; every other family runs as it did before, without thinking and within answer_token_budget. The Krea 2 routes' target is
+// Brief thinking (kBriefThinkingTokens), and it becomes their default only once a device run has shown parity, cancellation and
+// the context budget hold (handoff Section 5): no default is promoted on a mock-only result.
+RewriteBudget rewrite_budget_for(std::string_view family);
+// The assistant turn a rewrite opens, as text for the tokenizer: inside the reasoning block when the budget thinks, and after an
+// empty one (the chat template's enable_thinking=False turn) when it does not.
+const char* assistant_turn_open(const RewriteBudget& budget) noexcept;
+
+namespace detail {
+// One step of the model: the token goes through the state (the device stage's or the host's scalar forward) and the logits that
+// follow come back.
+using RewriteForward = std::function<Result<std::vector<float>>(std::int64_t)>;
+
+// What the decode loop kept: the answer's token ids and nothing else (the reasoning block's tokens are kept nowhere), with the counts.
+struct RewriteTrace {
+  std::vector<std::int64_t> answer;
+  std::uint32_t thought{0};
+  std::uint32_t answered{0};
+  ThinkingEnd end{ThinkingEnd::None};
+};
+
+// The decode loop of a rewrite: samples from `logits` (the last prefill token's), feeds each token it takes through `forward`, and
+// follows the token state until the answer's allowance is used, an end token is sampled, or `cancel` says so (Cancelled, then).
+// This is the loop the engine runs; a test hands it a scripted `forward` and no model.
+Result<RewriteTrace> decode_rewrite(const RewriteBudget& budget, const RewriteTokens& tokens, std::vector<float> logits,
+                                    float temperature, float top_p, std::mt19937_64& rng, const RewriteForward& forward,
+                                    const CancelFn& cancel, const ProgressCallback& on_progress);
+
+// The device stage's fixed context, in rows.
+std::size_t device_context_capacity() noexcept;
+// Whether that context takes a job: the rows its prefill prepared (the prompt's tokens and the picture's vision rows), both
+// allowances and two spare rows fit.
+bool device_context_takes(std::size_t prefill_rows, const RewriteBudget& budget) noexcept;
+}  // namespace detail
 // The model's answer with any <think> block removed: the answer follows the first </think>; a
 // <think> block left in the answer is dropped; an unclosed think block means the budget ran out
 // mid-reasoning and returns empty (the caller falls back to the user's prompt).

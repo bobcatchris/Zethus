@@ -34,6 +34,7 @@
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_vsa.hpp"
 #include "zethus/core/ipc/dit2d_receipt.hpp"
+#include "zethus/core/qwen9b_text.hpp"
 #include "zethus/media/image.hpp"
 #include "zethus/runtime/paths.hpp"
 #include "zt_test.hpp"
@@ -4820,4 +4821,119 @@ ZT_TEST(ipc_engine, dit2d_starts_from_the_explicit_start_or_the_first_reference_
   ZT_CHECK(both.starts);
   ZT_CHECK(!both.start_is_a_reference);  // the start picture, not the first reference
   ZT_CHECK_EQ(both.conditioning, std::size_t{2});
+}
+
+
+// An enhance job reports what its rewrite did, in counts and never a thought: whether the model rewrote anything (false: the text
+// is the prompt as it came), what the reasoning block took and how it ended, the answer's tokens, and which decode ran. The
+// rewrite is the engine's seam here (a scripted one on no model), and it is given the request as it came, seed 0 included. A job
+// cancelled while its rewrite runs ends in one job_cancelled and one job_released, and the next job runs.
+ZT_TEST(ipc_engine, an_enhance_job_says_what_the_rewrite_did_and_a_cancelled_one_goes_once) {
+  using core::qwen9b::EnhanceOutcome;
+  using core::qwen9b::RewriteJob;
+  using core::qwen9b::ThinkingEnd;
+  std::atomic<bool> in_rewrite{false};
+  std::atomic<bool> hold{false};  // while set, a rewrite waits inside itself until its job is cancelled
+  RewriteJob seen;
+  const auto scripted = [&](const RewriteJob& job) -> Result<EnhanceOutcome> {
+    in_rewrite = true;
+    if (hold && job.cancel) {
+      const auto give_up = std::chrono::steady_clock::now() + kLong;
+      while (!job.cancel() && std::chrono::steady_clock::now() < give_up) std::this_thread::sleep_for(1ms);
+      if (job.cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
+    }
+    seen = job;  // the copy carries the callbacks; only the request's fields are read below
+    EnhanceOutcome out;
+    out.text = "A fox bounds through fresh snow.";
+    out.rewritten = true;
+    out.thinking_tokens = 17;
+    out.thinking_end = ThinkingEnd::Capped;
+    out.tokens_generated = 9;
+    out.duration_seconds = 0.5;
+    out.on_device = true;
+    return out;
+  };
+  EngineConfig config = zt::rig::engine_config();
+  config.prompt_rewrite = scripted;
+  Collector sink;
+  JobEngine engine(std::move(config), sink);
+  ZT_REQUIRE_OK(engine.prepare());
+  EnhancePromptSpec spec;
+  spec.prompt = "a fox in the snow";
+  spec.mode = "text";
+  spec.family = "krea2_turbo";
+  spec.generation_kind = "image";
+  spec.seed = 0;
+
+  engine.submit_enhance_prompt(1, "enh-1", spec);
+  ZT_REQUIRE(sink.wait_for("job_released", "enh-1", kLong));
+  const json::Value done = outcome_of(sink, "job_completed", "enh-1");
+  // a count is read as a JSON number and a flag as a JSON boolean (neither is a string on the wire)
+  const auto count_at = [](const json::Value& root, std::string_view key) -> std::uint64_t {
+    const json::Value* v = zt::rig::at_path(root, {"result", key});
+    return v != nullptr && v->is_number() ? v->as_number().u64 : std::numeric_limits<std::uint64_t>::max();
+  };
+  const auto flag_at = [](const json::Value& root) -> const json::Value* {
+    const json::Value* v = zt::rig::at_path(root, {"result", "rewritten"});
+    return v != nullptr && v->is_bool() ? v : nullptr;
+  };
+  ZT_CHECK_EQ(zt::rig::string_at(done, {"result", "text"}), std::string("A fox bounds through fresh snow."));
+  ZT_REQUIRE(flag_at(done) != nullptr);
+  ZT_CHECK(flag_at(done)->as_bool());
+  ZT_CHECK_EQ(count_at(done, "thinking_tokens"), std::uint64_t{17});
+  ZT_CHECK_EQ(count_at(done, "answer_tokens"), std::uint64_t{9});
+  ZT_CHECK_EQ(count_at(done, "tokens_generated"), std::uint64_t{9});
+  ZT_CHECK_EQ(zt::rig::string_at(done, {"result", "thinking_end"}), std::string("capped"));
+  ZT_CHECK_EQ(zt::rig::string_at(done, {"result", "decoder"}), std::string("device"));
+  ZT_REQUIRE(in_rewrite.load());
+  ZT_CHECK_EQ(seen.prompt, std::string("a fox in the snow"));
+  ZT_CHECK_EQ(seen.seed, std::int64_t{0});
+  ZT_CHECK_EQ(seen.family, std::string("krea2_turbo"));
+  ZT_CHECK(seen.image_bytes.empty());
+  ZT_CHECK(!seen.thinking.has_value());  // the request named no allowance: the family's own is used
+
+  // a rewrite that gave nothing back says so, and the text is the prompt as it came
+  EngineConfig plain_config = zt::rig::engine_config();
+  plain_config.prompt_rewrite = [](const RewriteJob& job) -> Result<EnhanceOutcome> {
+    EnhanceOutcome out;
+    out.text = job.prompt;
+    out.rewritten = false;
+    return out;
+  };
+  JobEngine plain(std::move(plain_config), sink);
+  ZT_REQUIRE_OK(plain.prepare());
+  plain.submit_enhance_prompt(1, "enh-plain", spec);
+  ZT_REQUIRE(sink.wait_for("job_released", "enh-plain", kLong));
+  const json::Value unchanged = outcome_of(sink, "job_completed", "enh-plain");
+  ZT_REQUIRE(flag_at(unchanged) != nullptr);
+  ZT_CHECK(!flag_at(unchanged)->as_bool());
+  ZT_CHECK_EQ(count_at(unchanged, "thinking_tokens"), std::uint64_t{0});
+  ZT_CHECK_EQ(count_at(unchanged, "answer_tokens"), std::uint64_t{0});
+  ZT_CHECK_EQ(zt::rig::string_at(unchanged, {"result", "text"}), std::string("a fox in the snow"));
+  ZT_CHECK_EQ(zt::rig::string_at(unchanged, {"result", "thinking_end"}), std::string("none"));
+  ZT_CHECK_EQ(zt::rig::string_at(unchanged, {"result", "decoder"}), std::string("scalar"));
+
+  // cancelled while the rewrite runs
+  in_rewrite = false;
+  EngineConfig blocking = zt::rig::engine_config();
+  blocking.prompt_rewrite = scripted;
+  JobEngine cancelled(std::move(blocking), sink);
+  ZT_REQUIRE_OK(cancelled.prepare());
+  hold = true;
+  cancelled.submit_enhance_prompt(1, "enh-2", spec);
+  const auto give_up = std::chrono::steady_clock::now() + kLong;
+  while (!in_rewrite.load() && std::chrono::steady_clock::now() < give_up) std::this_thread::sleep_for(1ms);
+  ZT_REQUIRE(in_rewrite.load());
+  cancelled.cancel(1, "enh-2", "operator");
+  ZT_REQUIRE(sink.wait_for("job_released", "enh-2", kLong));
+  ZT_CHECK_EQ(sink.count("job_cancelled", "enh-2"), std::size_t{1});
+  ZT_CHECK_EQ(sink.count("job_released", "enh-2"), std::size_t{1});
+  ZT_CHECK_EQ(sink.count("job_completed", "enh-2"), std::size_t{0});
+  ZT_CHECK_EQ(sink.count("job_failed", "enh-2"), std::size_t{0});
+  ZT_CHECK(cancelled.wait_idle(kLong));
+  hold = false;
+  cancelled.submit_enhance_prompt(1, "enh-3", spec);  // the slot is free again
+  ZT_REQUIRE(sink.wait_for("job_released", "enh-3", kLong));
+  ZT_CHECK_EQ(sink.count("job_completed", "enh-3"), std::size_t{1});
+  ZT_CHECK(cancelled.wait_idle(kLong));
 }
