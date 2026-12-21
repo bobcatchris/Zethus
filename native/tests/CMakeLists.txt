@@ -65,9 +65,12 @@ zethus_add_test(dit2d_pipeline_ladder_test
     SOURCES core/dit2d_pipeline_ladder_test.cpp
     LIBS zethus_dit2d zethus_test_support)
 
+# The real Krea 2 checkpoint on the mock; six cases build three-block models and run them for steps (the staged tail over three
+# residencies, a refused copy, a refused fence, the prepared contexts), which is past the default 300 s.
 zethus_add_test(dit2d_k2_dit_test
     SOURCES models/dit2d_k2_dit_test.cpp
-    LIBS zethus_dit2d zethus_test_support)
+    LIBS zethus_dit2d zethus_test_support
+    TIMEOUT 600)
 
 # Stage B3-C: the Qwen21 rope/norm host cases and the one-block DiT forward on the real checkpoint.
 zethus_add_test(dit2d_qwen21_dit_test

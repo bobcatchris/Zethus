@@ -637,8 +637,15 @@ struct K2DiT::Impl {
   // How many blocks go through the streaming set on every step (streamed_block_count): none when all are resident, and with a bank
   // every block after its last pinned set.
   std::uint32_t streamed_block_count() const noexcept;
-  mutable std::vector<float> cached_context_in;
-  mutable std::vector<float> cached_txt_emb;
+  // What the text fusion made of the contexts this DiT has been given: the stack it was given [L, 12, 2560] and the text
+  // embedding [L, features]. One for a job without CFG; two for one with CFG, whose legs alternate every step (one slot prepared
+  // each again on every step). A third context replaces the oldest.
+  struct Prepared {
+    std::vector<float> context_in;
+    std::vector<float> txt_emb;
+  };
+  mutable std::vector<Prepared> prepared;
+  mutable std::uint64_t text_encodes{0};  // the text fusion's prepares (diagnostic, see header)
   mutable bool free_prompt_weights{false};  // release the prompt-only weights after the text encode
   // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of
   // a job - so they are built once and reused (the per-step rebuild cost ~80K transcendentals
@@ -769,6 +776,7 @@ std::uint32_t K2DiT::block_count() const noexcept { return impl_->block_total; }
 std::uint32_t K2DiT::resident_block_count() const noexcept { return impl_->resident_count; }
 std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resident_weight_bytes; }
 std::uint64_t K2DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
+std::uint64_t K2DiT::text_encode_count() const noexcept { return impl_->text_encodes; }
 
 std::uint32_t K2DiT::Impl::streamed_block_count() const noexcept {
   const bool all = block->resident_ready() && resident_count == block_total;
@@ -808,8 +816,12 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   const std::uint32_t T = static_cast<std::uint32_t>(img_tokens.size() / 64);
   const std::uint32_t L = static_cast<std::uint32_t>(context.size() / (kTxtLayers * kTxtdim));
 
-  // 1-2. txtfusion + txtmlp: constant across denoise steps for the same prompt context, so cache once.
-  if (im.cached_context_in != context) {
+  // 1-2. txtfusion + txtmlp: constant across denoise steps for the same prompt context, so a context is prepared once.
+  std::size_t prepared_at = im.prepared.size();
+  for (std::size_t i = 0; i < im.prepared.size(); ++i) {
+    if (im.prepared[i].context_in == context) prepared_at = i;
+  }
+  if (prepared_at == im.prepared.size()) {
     if (Status s = im.device.ensure_text(im.ctx, im.projector, L); !s.ok()) return std::move(s).take_error();
     if (Status s = im.ctx.upload(*im.device.stack, 0, std::as_bytes(std::span<const float>(context))); !s.ok()) {
       return std::move(s).take_error();
@@ -868,8 +880,10 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     if (Status s = im.ctx.download(*im.device.encoded, 0, std::as_writable_bytes(std::span<float>(encoded))); !s.ok()) {
       return std::move(s).take_error();
     }
-    im.cached_context_in = context;
-    im.cached_txt_emb = std::move(encoded);
+    if (im.prepared.size() == 2) im.prepared.erase(im.prepared.begin());  // a third context: the oldest goes
+    im.prepared.push_back({context, std::move(encoded)});
+    prepared_at = im.prepared.size() - 1;
+    ++im.text_encodes;
     if (im.free_prompt_weights) {
       // The prompt-only weights and text scratch did their one precompute; free them before the
       // block loop allocates its run scratch (a single-context job; with CFG the next call would
@@ -893,7 +907,7 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
       im.device.fusion = TextFusionScratch{};
     }
   }
-  const std::vector<float>& ctx = im.cached_txt_emb;
+  const std::vector<float>& ctx = im.prepared[prepared_at].txt_emb;
 
   // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t).
   const std::vector<float> tv = temb(t, kTdim, 1e4F, 1e3F);
@@ -1182,10 +1196,8 @@ void K2DiT::release_transient() {
   im.step_tv_x.reset(); im.step_tv_y.reset();
   im.step_cond_x.reset(); im.step_cond_y.reset();
   im.step_input_f32.reset(); im.step_stream.reset();
-  im.cached_context_in.clear();
-  im.cached_context_in.shrink_to_fit();
-  im.cached_txt_emb.clear();
-  im.cached_txt_emb.shrink_to_fit();
+  im.prepared.clear();  // a job's contexts are its own: the next job prepares its
+  im.prepared.shrink_to_fit();
   if (im.block) (void)im.block->release_scratch();
 }
 

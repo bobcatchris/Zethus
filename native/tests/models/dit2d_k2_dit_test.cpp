@@ -571,3 +571,67 @@ ZT_TEST(dit2d_k2_dit, a_warm_run_folds_the_text_fusion_adapters_onto_the_base_it
     zt::record_failure(__FILE__, __LINE__, "the run after the prompt weights were let go lost its adapters");
   }
 }
+
+// The text fusion runs once per context a model is given, not once per step. Without CFG that is once; with CFG the two legs
+// alternate every step, and one slot encoded each of them again on every step. Two are kept and a third replaces the oldest. The
+// values are those of models that had seen one context only.
+ZT_TEST(dit2d_k2_dit, the_text_fusion_prepares_a_context_once_and_keeps_two_for_cfg) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const auto text = [](int period, int shift) {
+    std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560);
+    for (std::size_t i = 0; i < context.size(); ++i) context[i] = 0.02F * static_cast<float>(static_cast<int>(i % period) - shift);
+    return context;
+  };
+  const std::vector<float> a = text(11, 5), b = text(13, 6), c = text(7, 3);
+  const auto run = [&](K2DiT& dit, const std::vector<float>& context) {
+    Result<std::vector<float>> out = dit.run(img, context, 0.8);
+    ZT_REQUIRE_OK(out);
+    return std::move(out).value();
+  };
+  {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(dit);
+    (void)run(dit.value(), a);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{1});
+    (void)run(dit.value(), a);
+    (void)run(dit.value(), a);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{1});  // without CFG, once
+  }
+  std::vector<float> a1, b1;
+  {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(dit);
+    a1 = run(dit.value(), a);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{1});
+    b1 = run(dit.value(), b);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{2});
+    const std::vector<float> a2 = run(dit.value(), a);
+    const std::vector<float> b2 = run(dit.value(), b);
+    if (dit.value().text_encode_count() != std::uint64_t{2}) {  // two legs, two prepares, however many steps
+      zt::record_failure(__FILE__, __LINE__, "the alternating legs were prepared again on a later step");
+    }
+    ZT_REQUIRE(a2 == a1);
+    ZT_REQUIRE(b2 == b1);
+    (void)run(dit.value(), c);  // a third context: the oldest goes
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{3});
+    (void)run(dit.value(), c);
+    (void)run(dit.value(), a);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{4});
+    (void)run(dit.value(), a);
+    (void)run(dit.value(), c);
+    (void)run(dit.value(), c);
+    ZT_REQUIRE_EQ(dit.value().text_encode_count(), std::uint64_t{4});
+  }
+  for (const int which : {0, 1}) {
+    Result<K2DiT> fresh = K2DiT::create(ctx, file.value(), 1);
+    ZT_REQUIRE_OK(fresh);
+    const std::vector<float> one = run(fresh.value(), which == 0 ? a : b);
+    ZT_REQUIRE(one == (which == 0 ? a1 : b1));
+  }
+}

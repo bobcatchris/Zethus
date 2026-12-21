@@ -61,6 +61,9 @@ class K2DiT {
   // How many times the run loop has applied the adapter stack to a block (diagnostic): a resident
   // block must be adapted once for the object's lifetime, not once per denoise step.
   std::uint64_t adapter_application_count() const noexcept;
+  // How many times the text fusion has prepared a context since the DiT was made (diagnostic): once per context, so one
+  // prepare for a job without CFG and two for one with static CFG, however many steps either runs.
+  std::uint64_t text_encode_count() const noexcept;
   // What its block's norm vectors' uploads have cost the host since the block was made (H3Block::VectorStats): a job reads it before and
   // after and reports the difference.
   h3::H3Block::VectorStats vector_stats() const noexcept;
