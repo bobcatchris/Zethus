@@ -150,7 +150,7 @@ export interface ModelInfo {
 
 /** How a checkpoint's jobs run, in the gateway's own words. */
 export interface ModelRoute {
-  /** "native": the core renders it; "hybrid": part native, part Python compatibility; "legacy": the worker. */
+  /** "native": the core renders it; "hybrid": the core renders it under a historical label; "legacy": not runnable (the dispatch fails the job with the reason). */
   mode: "native" | "hybrid" | "legacy";
   /** Why that route was chosen - shown verbatim in the row's tooltip. */
   reason: string;
@@ -160,24 +160,30 @@ export interface ModelRoute {
   forced?: boolean;
   /**
    * True when the route's core holds the clip's first frame itself (the gateway's `routing.first_frame_stage`): the
-   * worker's video encoder turns the start picture into latents once and the C++ engine renders the clip, so a first
-   * frame does not move the job to the Python worker. Published only when true; a last frame moves it unless
+   * picture goes to the core as pixels, the core's own video encoder turns it into latents and renders the clip, so a
+   * first frame does not get the job refused. Published only when true; a last frame gets it refused unless
    * `last_frame` says the core takes that too.
    */
   first_frame?: boolean;
   /**
    * True when the route's core guides the clip with its last frame itself (the gateway's `routing.last_frame_stage`):
-   * the worker's video encoder turns the end picture into latents once, the C++ engine appends them to the clip as a
-   * guide and renders it, so a last frame does not move the job to the Python worker. A stage of its own, claimed and
-   * judged apart from `first_frame`; published only when true.
+   * the core's own video encoder turns the end picture into latents, appends them to the clip as a guide and renders
+   * it, so a last frame does not get the job refused. A stage of its own, claimed and judged apart from `first_frame`;
+   * published only when true.
    */
   last_frame?: boolean;
   /**
    * True when the route takes a camera move (the entry's `accepts.camera_motion`, M1-048): the gateway puts the move into the words of the prompt
-   * before the text is read, as the old worker always did, and never tells the core of it, so a move does not fail the job here. Published only
+   * before the text is read, and never tells the core of it, so a move does not fail the job here. Published only
    * when true; every other core route refuses a move other than "static", and so does a forced native route (it skips the gateway's step).
    */
   camera_motion?: boolean;
+  /**
+   * True when the route takes a job's reference pictures (the entry's `accepts.image_refs`, or a dit2d kind, where they are the Krea
+   * conditioning pictures the core encodes itself), so they do not get the job refused. The reference picker reads it and stays quiet
+   * where it is set; published only when true.
+   */
+  image_refs?: boolean;
 }
 
 /**

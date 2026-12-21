@@ -98,7 +98,6 @@ import {
   DEFAULT_QUALITY_STATE,
   negativeNotUsed,
   NEGATIVE_NOT_USED_NOTE,
-  promptPlusRunsOnWorker,
   workerRunNote,
 } from "@/lib/routeLimits";
 import {
@@ -364,9 +363,10 @@ export function InspectorDeck({
   // --- Mode: the selected checkpoint decides still-image vs video ---
   const selectedModel = models.find((m) => m.model_id === selectedModelId) ?? null;
 
-  // Z-411: the route answers for a named family, and the backend sends a job carrying a control clip or a frame to
-  // the Python worker (routing.py `_refused_input`) with the reason named. So the fields are not stripped here for a
-  // loaded checkpoint; the rack shows the route note instead. The strips below stay for a run with no family named.
+  // Z-411: the route answers for a named family, and the gateway makes a job carrying a control clip or a frame not
+  // runnable (routing.py `_refused_input`) with the reason named; nothing runs on a Python worker any more. So the
+  // fields are not stripped here for a loaded checkpoint; the rack shows the route note instead. The strips below stay
+  // for a run with no family named.
   const guidesRefused = routeRefusesGuides(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const imagesRefused = routeRefusesImages(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const qualityRefused = routeRefusesQuality(selectedModel?.route ?? null);
@@ -620,18 +620,19 @@ export function InspectorDeck({
       });
 
   // Z-665 pin gap 2/2 (msg-513): the core refuses every camera move but "static" (routeLimits.ts, ipc_engine.cpp:455
-  // and :530), but the backend routes a move to the worker with the reason named, and the worker appends it (Z-411). So
-  // a named family keeps the move, and only a checkpoint with no family on record is refused: then the run cannot tell
-  // which path takes the move, and the stored move is not sent.
+  // and :530), and the gateway makes a job with such a move not runnable, with the reason named (Z-411; the Python
+  // worker that once took it is gone). So a named family keeps the move and its note says the job is refused, and only a
+  // checkpoint with no family on record is refused: then the run cannot tell which route takes the move, and the stored
+  // move is not sent.
   const moveRefused = routeRefusesCameraMove(selectedModel?.route ?? null, selectedModel?.engine_family ?? null);
   const moveInEffect = moveRefused ? "static" : cameraMotion;
   const moveWorkerNote = cameraWorkerNote(selectedModel?.route ?? null, selectedModel?.engine_family ?? null, moveInEffect);
   // Z-665 (msg-512): the core refuses a cfg other than 1.0, a partial denoise, and a negative on the H3 route
-  // (routeLimits.ts `coreRefusedSampling`). The backend routes such a job to the worker with the reason named, so the
-  // drawer's values are sent as they are; the note under the sliders says which ones go there.
-  // Z-665 (msg-512): nothing is pinned to the core's values any more. The backend reads cfg, the partial denoise and a
-  // non-empty negative (routing.py `job_inputs`), and a job carrying one the core refuses goes to the Python worker with
-  // the reason named. So the owner's values travel on every route, and the note under the sliders says which ones this
+  // (routeLimits.ts `coreRefusedSampling`). The gateway makes such a job not runnable, with the reason named, so the
+  // drawer's values are sent as they are; the note under the sliders says the job is refused for them.
+  // Z-665 (msg-512): nothing is pinned to the core's values any more. The gateway reads cfg, the partial denoise and a
+  // non-empty negative (routing.py `job_inputs`), and a job carrying one the core refuses is not runnable, with the
+  // reason named. So the owner's values travel on every route, and the note under the sliders says which ones this
   // run sends that the core would refuse (routeLimits.ts `workerSamplingNote`).
   // 0 = "the family's own recipe" on both routes (samplingChoice.ts), never the old hardcoded 1.0/8
   const cfgInEffect = cfgForRequest(cfgScale, null);
@@ -915,7 +916,7 @@ export function InspectorDeck({
     const frames = rackFrameCount ?? (clip ? clipChoice(clip, clipSeconds, family).frames : undefined);
     // the rack's first frame, else the slot: a cleared slot means text-to-video (Z-169). On a route whose core
     // validator refuses images there is no first frame to send, so the run would be text-to-video. Z-411: a named family
-    // is not refused here; the frame goes to the Python worker and the rack's note says so (routeLimits.ts).
+    // is not refused here; the gateway refuses the job for it and the rack's note says so (routeLimits.ts).
     // When spatial outpainting is active with only the stage's implicit still (rackStart === null), omit auto
     // imageStartUrl so full-frame borders aren't locked; explicit First frame drops still travel and have borders bypassed on backend.
     const startImage =
@@ -1041,7 +1042,7 @@ export function InspectorDeck({
     // first frame, so H3 refuses a continuation here unless the route takes no images at all
     const runContinue = useContinuationStore.getState();
     if (continuationRefusal(runContinue, runModel?.engine_family ?? null, !runImagesRefused)) return false;
-    // M458 Z-644 mirror (msg-475): the denoise this run sends (the drawer's; the backend routes a partial one to the worker, Z-665)
+    // M458 Z-644 mirror (msg-475): the denoise this run sends (the drawer's; one the core refuses gets the job refused, Z-665)
     const runDenoise = denoisingStrength;
     if (denoiseRefusal(runDenoise, runModel?.engine_family ?? null, !runImagesRefused)) return false;
     const runRack = rack
@@ -1110,12 +1111,12 @@ export function InspectorDeck({
       preset: modeForRequest,
       ...(runResolution ? { resolution: runResolution } : { aspectRatio: runBaseAspect }),
       seed: item.seed,
-      // Z-665 (msg-512): the drawer's values travel on every route; a value the core refuses routes the job to the worker
+      // Z-665 (msg-512): the drawer's values travel on every route; a value the core refuses gets the job refused by the gateway
       cfg: cfgForRequest(cfgScale, null),
       denoisingStrength: denoisingStrength,
       ...videoOptions,
       // a picture dropped in the rack's first-frame slot is image_start; the stage's still is the fallback - and
-      // Z-411: neither is stripped for a named family; a route that the core would refuse sends the job to the worker
+      // Z-411: neither is stripped for a named family; a route that would refuse it gets the job refused, and the note says so
       ...(runImagesRefused ? {} : { imageStartUrl: rackStart ?? conditioning.url }),
       ...(modelId ? { modelId } : {}),
       ...(frames ? { frames } : {}),
@@ -1522,11 +1523,6 @@ export function InspectorDeck({
             {/* Prompt+ armed: say what it will do and what it costs, before the run rather than after.
                 The cost is the last rewrite this stage measured, when there is one: a fixed range went
                 stale the moment the decode path changed (Z-155), and the engine times it anyway. */}
-            {promptPlus && promptPlusState === "ready" && promptPlusRunsOnWorker(selectedModel?.route ?? null, family) && (
-              <p className="deck-note" data-prompt-plus-worker-note>
-                {workerRunNote("the native core does not take Prompt+ on this model")}
-              </p>
-            )}
             {promptPlus && promptPlusState === "ready" && !rewrittenPrompt && (
               <p className="deck-note" role="status">
                 Prompt+ will rewrite this before drawing. The rewrite is a language-model step of its own
@@ -2011,7 +2007,7 @@ export function InspectorDeck({
               <div className="deck-label">
                 <span>Advanced Quality</span>
                 <span className="spacer" />
-                <span className="deck-meta">Legacy route controls</span>
+                <span className="deck-meta">Controls no core route takes</span>
               </div>
               <div className="space-y-2">
                 <div className="space-y-1">
@@ -2284,7 +2280,7 @@ export function InspectorDeck({
               {moveRefused && (
                 <p className="deck-note" role="note">
                   {selectedModel?.model_id ?? "This checkpoint"} has no engine family on record, so the run cannot tell
-                  whether the core or the worker takes a move: it asks for a still camera.{" "}
+                  which moves its route takes: it asks for a still camera.{" "}
                   {cameraMoveRefusal(cameraMotion)}
                 </p>
               )}

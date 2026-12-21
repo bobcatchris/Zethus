@@ -102,7 +102,7 @@ export function LoraDrawer({ className, headless = false }: { className?: string
   // both. The warning is here, before the run, not in the error.
   const refused = routeRefusesLoras(selected?.route ?? null, family) && stack.length > 0;
   // A route forced native (ZETHUS_FORCE_ROUTE=native, route.forced) gets the job as it is: the core refuses the stack and the run fails.
-  // Unforced, the gateway moves the job to the Python worker, which takes the stack (Z-411).
+  // Unforced, the gateway refuses the job (Z-411 once sent it elsewhere; that route left with the Python engine).
   const forcedRoute = selected?.route?.forced === true;
   // The other side of the same gate: a core route that binds the stack as low-rank branches beside the layers.
   const applied = routeIsCore(selected?.route ?? null) && !routeRefusesLoras(selected?.route ?? null, family);
@@ -268,7 +268,7 @@ export function LoraDrawer({ className, headless = false }: { className?: string
           {familyName ?? "this family"}.{" "}
           {forcedRoute
             ? "This route is forced native, so the core gets the stack as it is and the run will fail. Clear the stack to run."
-            : "This run goes to the Python worker, which takes the stack, so nothing is stripped."}{" "}
+            : "The gateway refuses this run, so the job is not started: nothing is stripped. Clear the stack to run."}{" "}
           <button type="button" className="lora-clear" onClick={() => clear()}>
             Clear the stack
           </button>

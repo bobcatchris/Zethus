@@ -97,9 +97,11 @@ check("a legacy route takes a move, named or not", routeRefusesCameraMove({ mode
 check("a route the gateway did not publish makes no claim", routeRefusesCameraMove(null, "ltx25_uncensored") === false);
 check("the refusal sentence is unchanged (the core's own words)", /camera move 'pan_left' is not defined by this route/.test(cameraMoveRefusal("pan_left")));
 
-check("the worker note names the move and the worker on a named family", (() => {
+// No Python worker since 2026-12-20: a move the route does not take is one the gateway refuses the job for, and the note says so.
+check("the route note names the move, says the gateway refuses the job, and names no worker, on a named family", (() => {
   const note = cameraWorkerNote({ mode: "native" }, "ltx25_uncensored", "pan_left");
-  return note !== null && note.includes("'pan_left'") && note.includes("Python worker");
+  return note !== null && note.includes("'pan_left'") && note.startsWith("The gateway refuses this run, so the job is not started:") &&
+    !note.includes("worker");
 })());
 check("no worker note for static (nothing is sent)", cameraWorkerNote({ mode: "native" }, "ltx25_uncensored", "static") === null);
 check("no worker note for an empty move", cameraWorkerNote({ mode: "native" }, "ltx25_uncensored", "") === null);

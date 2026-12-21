@@ -149,14 +149,15 @@ export function ConditioningRack({
 
   const takesEnd = family !== null && END_FAMILIES.has(family);
   // The family list says which pipelines condition on a first or last frame. The route no longer refuses one for a
-  // named family (Z-411, routeLimits.ts): a frame on a two-stage route goes to the Python worker, and the note below
-  // says so. The uncensored pair is in END_FAMILIES too (Z-673): its worker takes a first and a last frame.
+  // named family (Z-411, routeLimits.ts): a frame the route does not take gets the job refused by the gateway, and the
+  // note below says so. The uncensored pair is in END_FAMILIES too (Z-673); whether its route takes the picture is the
+  // route record's own (`first_frame` / `last_frame`).
   const imagesRefused = routeRefusesImages(route, family);
   const takesFrames = takesEnd && !imagesRefused;
   // The start slot: the frame families, plus the img2img ones (a first frame alone).
   const takesStart = ((takesEnd || (family !== null && START_ONLY_FAMILIES.has(family))) && !imagesRefused) as boolean;
   // The family says which pipeline reads a guide. The route does not refuse one for a named family (Z-411): a clip on
-  // a core route goes to the Python worker, and the note below says so.
+  // a core route gets the job refused by the gateway, and the note below says so.
   const guidesRefused = routeRefusesGuides(route, family);
   const familyTakesGuide = family !== null && GUIDE_FAMILIES.has(family);
   const takesGuide = familyTakesGuide && !guidesRefused;
@@ -179,7 +180,7 @@ export function ConditioningRack({
   // The first frame the run will really use: the rack's own drop, else the composer's conditioning still.
   const effectiveStart = startUrl ?? firstFrameUrl;
   const startOverridden = startUrl !== null;
-  // What a run carrying this rack lands on: a note when the core would not take it and the worker does (Z-411).
+  // What a run carrying this rack lands on: a note when the gateway refuses the job for what the core would not take (Z-411).
   const workerNote = workerRouteNote(route, family, {
     still: effectiveStart !== null || endUrl !== null,
     guide: guideFrames.length > 0,

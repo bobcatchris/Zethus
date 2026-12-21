@@ -44,8 +44,8 @@ export interface ReferencePickerProps {
   family: string | null;
   /** The route refuses images for this checkpoint: the picker stays visible, and its controls are off. */
   disabled?: boolean;
-  /** The selected checkpoint's route: on a native or hybrid route the reference pictures go to the worker. */
-  route?: Pick<ModelRoute, "mode"> | null;
+  /** The selected checkpoint's route: the note shows only where the route does not take the pictures (no `image_refs` on the record, not forced). */
+  route?: Pick<ModelRoute, "mode" | "forced" | "image_refs"> | null;
 }
 
 export function ReferencePicker({ family, disabled = false, route = null }: ReferencePickerProps) {
@@ -124,14 +124,16 @@ export function ReferencePicker({ family, disabled = false, route = null }: Refe
         />
         <output>{size}%</output>
       </label>
-      {refs.length > 0 && routeIsCore(route) && (
+      {/* A route that declares the pictures takes them on the core (the record's `image_refs`); any other core route makes the job
+          not runnable, and the note says so. A forced route skips the gateway's decision, so no claim is made for it. */}
+      {refs.length > 0 && routeIsCore(route) && route !== null && route.image_refs !== true && route.forced !== true && (
         <p className="deck-note" data-reference-worker-note>
           {workerRunNote("the native core does not take reference pictures")}
         </p>
       )}
       <p className="deck-note">
         {refs.length} of {MAX_IMAGE_REFS} pictures. Each is shown to the model in order as {"<Picture 1>"}, {"<Picture 2>"}; name one in the prompt to say what it is for. 100% is the handler's own size.
-        The background behind people or objects is removed from each one, filled white, before the render.
+        Pictures go to the model as they are: nothing removes their background (a transparent area is filled white when it is read).
       </p>
     </section>
   );

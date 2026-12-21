@@ -1,6 +1,6 @@
 // CPU-only page probe for the Studio honesty fixes (Z-692 part 2, Argon msg 19:27):
 //   (a) the negative prompt on the two LTX native routes says "Negative prompt is not used by this model."
-//   (b) the LoRA warning on a native checkpoint says this run goes to the Python worker (no "will fail")
+//   (b) the LoRA warning on a native checkpoint says the gateway refuses the run (no "will fail"; no Python worker since 2026-12-20)
 //   (c) continue video, reference pictures, the painted area and Prompt+ (FastH3) show the same worker line
 //       the start and end pictures already show
 //
@@ -56,15 +56,14 @@ check("(a) good: FastH3 native stays silent (its sampling note already says so)"
 check("(a) good: no family makes no claim", rl.negativeNotUsed(hybrid, null) === false);
 check("(a) wording is the owner's sentence", rl.NEGATIVE_NOT_USED_NOTE === "Negative prompt is not used by this model.");
 
-// (c) the one worker line, and where it fires
+// (c) the one route line, and where it fires. Since the Python engine left (2026-12-20) nothing runs a job the core would not
+// take: the gateway makes it not runnable and the dispatch fails it with the reason, so the line says that.
 const still = rl.workerRouteNote(hybrid, "ltx25_distilled", { still: true, guide: false });
-check("(c) start picture shows the worker line (bad case)", typeof still === "string" && still.startsWith("Runs on the Python worker, not the native core:"));
-check("(c) the start picture line ends with the shared sentence", still.endsWith(". The worker takes it, so nothing is stripped (Z-411)."));
-check("(c) good: worker route shows no worker line", rl.workerRouteNote(legacy, "ltx23_uncensored", { still: true, guide: false }) === null);
-check("(c) Prompt+ on FastH3 native goes to the worker (bad case)", rl.promptPlusRunsOnWorker(hybrid, "h3_fasth3_omni") === true);
-check("(c) Prompt+ on FastH3 worker route is silent (good case)", rl.promptPlusRunsOnWorker(legacy, "h3_fasth3_omni") === false);
-check("(c) Prompt+ on LTX native is not claimed here (needs the GPU test, see probe_prompt_plus_ltx_hybrid.py)", rl.promptPlusRunsOnWorker(hybrid, "ltx25_distilled") === false);
-check("(c) good: a native null route is silent", rl.promptPlusRunsOnWorker(null, "h3_fasth3_omni") === false);
+check("(c) start picture shows the gateway-refuses line (bad case)", typeof still === "string" && still.startsWith("The gateway refuses this run, so the job is not started:"));
+check("(c) the start picture line ends with the shared sentence", still.endsWith(". Nothing is stripped."));
+check("(c) the line names no Python worker", typeof still === "string" && !still.includes("Python worker"));
+check("(c) good: worker route shows no route line", rl.workerRouteNote(legacy, "ltx23_uncensored", { still: true, guide: false }) === null);
+check("(c) good: Prompt+ has no route line (the core's own enhancer rewrites on every core route, owner report 2026-12-13)", typeof rl.promptPlusRunsOnWorker === "undefined");
 
 // Source pins: each surface uses the helper, and the old wording is gone.
 const src = (rel) => fs.readFileSync(path.join(frontend, "src", rel), "utf8");
@@ -76,7 +75,8 @@ const lora = src("components/inspector/LoraDrawer.tsx");
 const inpaint = src("components/inpaint/InpaintEditor.tsx");
 
 check("(a) deck shows the negative line under the negative field", deck.includes("data-negative-not-used") && deck.includes("negativeNotUsed(selectedModel?.route ?? null, family)"));
-check("(b) LoRA warning, unforced: says the run goes to the Python worker and nothing is stripped", lora.includes("This run goes to the Python worker, which takes the stack, so nothing is stripped."));
+check("(b) LoRA warning, unforced: says the gateway refuses the run and nothing is stripped", lora.includes("The gateway refuses this run, so the job is not started: nothing is stripped. Clear the stack to run."));
+check("(b) LoRA warning names no Python worker", !/Python worker/.test(lora));
 check("(b) LoRA warning, forced: says the run will fail, and why", lora.includes("This route is forced native, so the core gets the stack as it is and the run will fail."));
 check("(b) LoRA warning splits on route.forced (the forced sentence is the one that says will fail)", lora.includes("const forcedRoute = selected?.route?.forced === true;") && /forcedRoute\s*\r?\n?\s*\?\s*"This route is forced native/.test(lora) && !/"[^"]*will fail/.test(lora.replace(/"This route is forced native[^"]*"/, "")));
 check("(b) LoRA stack's Clear button is kept (feature kept)", lora.includes("Clear the stack"));
@@ -88,9 +88,11 @@ const continueRoutePinned = (src) => {
 check("(c) the deck's continue panel element gets the selected route", continueRoutePinned(deck));
 // The continue note is rendered by the real panel (see the render checks below), not read from the source.
 check("(c) reference picker gets the route from the rack", rack.includes("route={route}") && refs.includes("data-reference-worker-note"));
-check("(c) reference note fires only once a picture is picked", refs.includes("refs.length > 0 && routeIsCore(route)"));
+check("(c) reference note fires only once a picture is picked, and only where the route does not take the pictures (the route record's image_refs)",
+  refs.includes("refs.length > 0 && routeIsCore(route) && route !== null && route.image_refs !== true && route.forced !== true"));
+check("(c) the reference picker claims no background removal (nothing removes a picture's background since the Python engine left)", !/background behind people or objects is removed/i.test(refs));
 check("(c) painted-area note on the inpaint editor, silent when blocked", inpaint.includes("data-inpaint-worker-note") && inpaint.includes("!blocker && routeIsCore"));
-check("(c) Prompt+ worker line on the deck, armed only", deck.includes("data-prompt-plus-worker-note") && deck.includes("promptPlusRunsOnWorker(selectedModel?.route ?? null, family)"));
+check("(c) good: the deck carries no Prompt+ route line", !deck.includes("data-prompt-plus-worker-note") && !deck.includes("promptPlusRunsOnWorker"));
 
 // (c) the continue note, rendered by the REAL panel: ContinuePanel is bundled from frontend/src and server-rendered
 // with a chosen source, so a dead continue block (a `{false && (` in the panel) or a dropped route cannot pass.

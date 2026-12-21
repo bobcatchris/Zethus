@@ -17,12 +17,15 @@
 // (`native/models/src/adapter_binding.cpp:150`, alias `ltx2_5_distilled` in `manifest.cpp:612`). On that family
 // the list reaches `check_family_adapters` (`:651`), which binds each file to the transformer at the door. Every
 // other core family - both H3 routes unconditionally, `ltx25_uncensored` and the rest by the same gate - still
-// refuses it. The hybrid mode is not a separate answer: `ltx25_distilled` runs `mode: "hybrid"` with the text
-// encoder in the worker (`native_routes.json`), the transformer and its adapters on the core, and the gateway
-// forwards the stack into the spec (`ipc/native_client.py:356-367`).
+// refuses it. The hybrid mode is not a separate answer: `ltx25_distilled` runs `mode: "hybrid"` (a historical label in
+// `native_routes.json`; every stage runs on the core), and the gateway forwards the stack into the spec.
 //
-// The legacy worker is the Python path, where `_profile_pipe` attaches adapters at load (engine_bridge.py:953)
-// and `camera_motion_prompt` turns the move into prompt tokens - so `legacy` takes both.
+// There is no Python worker route any more (the Python engine left on 2026-12-20). A `legacy` decision is a job
+// that is not runnable: the dispatch fails it with the reason (routing.py, the module docstring). So an input a
+// route does not take never runs somewhere else; the notes below say the gateway refuses the run. The names that
+// still say "worker" (`workerRunNote`, `workerRouteNote`, `cameraWorkerNote`, `workerSamplingNote`,
+// `routeMovesImagesToWorker`, the `*_TO_WORKER_NOTE` constants and `RackFrameNote.where`'s `"worker"`) keep their
+// old names so the panels and the probes that read them stay put.
 //
 // This module exists so the two panels that must warn (the LoRA drawer, the camera pills) ask one predicate
 // instead of each carrying its own copy of "mode !== legacy". `probe_camera_motion.mjs` and
@@ -81,12 +84,12 @@ export const CAMERA_MOTION_NATIVE_FAMILIES: ReadonlySet<string> = new Set([
 /**
  * True when a camera move other than "static" would fail the job.
  *
- * Z-665 pin gap 2/2 (msg-513: the rule the guides and frames follow): a named family is not refused. The backend routes
- * a non-static move to the Python worker on every core route (`routing.py` `_refused_input`; both the two-stage and the
- * H3 orders carry `camera_motion`), and the worker appends the move to the prompt for a video family
- * (`engine_bridge.py` `camera_motion_prompt`, on the generate path and on the hybrid text pre-stage). The pills show
- * only while a still is animated, which is never an image family (`kindOfModel`). Omit `family` and the answer is
- * "refused", the conservative side: a caller that has not named the family cannot tell which path takes the move.
+ * Z-665 pin gap 2/2 (msg-513: the rule the guides and frames follow): a named family is not refused. The gateway makes
+ * a job with a non-static move not runnable on every core route that takes none (`routing.py` `_refused_input`; both the
+ * two-stage and the H3 orders carry `camera_motion`), and `cameraWorkerNote` says so; a route that takes the move has the
+ * dispatch fold its words into the prompt (`engine_bridge.py` `fold_camera_move`). The pills show only while a still is
+ * animated, which is never an image family (`kindOfModel`). Omit `family` and the answer is "refused", the conservative
+ * side: a caller that has not named the family cannot tell which route takes the move.
  */
 export function routeRefusesCameraMove(
   route: Pick<ModelRoute, "mode"> | null | undefined,
@@ -97,9 +100,10 @@ export function routeRefusesCameraMove(
 }
 
 /**
- * The note a run shows when a camera move goes to the Python worker on a core route (Z-411): the move is appended to the
- * prompt there. Null when the move is "static", the route takes it natively (H3 families via prompt folding),
- * or the family is not named (then the refusal stands and the pills say so).
+ * The note a run shows when its camera move makes the gateway refuse the job (Z-411's route to the Python worker is
+ * gone: a move the route does not take is "not defined by this route", and the job is not started). Null when the move
+ * is "static", the route takes it natively (H3 families via prompt folding), or the family is not named (then the
+ * refusal stands and the pills say so). The function's name is the old one; nothing goes to a worker.
  */
 export function cameraWorkerNote(
   route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
@@ -112,7 +116,7 @@ export function cameraWorkerNote(
   if (CAMERA_MOTION_NATIVE_FAMILIES.has(family)) return null;
   // Forced native: the core refuses a camera move other than static (ipc_engine.cpp:716 two-stage, :867 H3), so the job fails.
   if (route?.forced === true) return `The core refuses the camera move '${move}' on this route, so the job will fail.`;
-  return `This run goes to the Python worker, not the native core: the camera move '${move}' is appended to the prompt there, which is how the worker reads a move (Z-411).`;
+  return `The gateway refuses this run, so the job is not started: the camera move '${move}' is not defined by this checkpoint's route (it takes "static" only).`;
 }
 
 /** The core's sentence for a move it will not take, with the move's id in it (as the core writes it). */
@@ -149,9 +153,9 @@ export interface SamplingInRun {
  * denoise; the H3 negative first, as `validate_h3_job` checks it at `ipc_engine.cpp:541`).
  *
  * Z-665 (msg-512, the same rule as the guide and the frames): the Studio no longer pins these to the core's values
- * on a core route. The backend reads cfg, denoising_strength and the negative (`routing.py` `job_inputs`), and a job
- * carrying one the core refuses goes to the Python worker with the reason named. So the Studio sends the owner's
- * values, and this answers for the note that says where the run goes. Before this, a styled H3 job was sent native
+ * on a core route. The gateway reads cfg, denoising_strength and the negative (`routing.py` `job_inputs`), and a job
+ * carrying one the core refuses is not runnable, with the reason named (the dispatch fails it). So the Studio sends
+ * the owner's values, and this answers for the note that says the gateway refuses the run. Before this, a styled H3 job was sent native
  * with an empty negative, and the avoidance clause a style adds was dropped without a route reason.
  *
  * Returns [] off the core, and for the values the core takes: a guidance of 0 (the family's own) or 1.0, a denoise of
@@ -185,7 +189,7 @@ export function coreRefusedSampling(
   return out;
 }
 
-/** The note a run shows when the core would refuse part of its sampling: the core's sentences, and where the run goes. */
+/** The note a run shows when the core would refuse part of its sampling: the core's sentences, and that the gateway refuses the job for them. */
 export function workerSamplingNote(
   route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
   family: string | null | undefined,
@@ -195,13 +199,13 @@ export function workerSamplingNote(
   if (refused.length === 0) return null;
   // Forced native: the core refuses these fields (cfg ipc_engine.cpp:642/861, denoise :701/864, negative :823), so the job fails.
   if (route?.forced === true) return `The core refuses this run's sampling on this route, so the job will fail: ${refused.map((s) => `${s}.`).join(" ")}`;
-  return `This run goes to the Python worker, not the native core: ${refused.map((s) => `${s}.`).join(" ")} The worker takes it, so nothing is pinned (Z-411).`;
+  return `The gateway refuses this run's sampling, so the job is not started: ${refused.map((s) => `${s}.`).join(" ")} Nothing is pinned.`;
 }
 
 /**
  * True when this checkpoint's run reads a guidance scale (owner msg-59/60: a control the model cannot use is not drawn).
  *
- * A core route has none (`coreFixedSampling`: one model call per step, the guide pinned at 1.0). On the worker the
+ * A core route has none (`coreFixedSampling`: one model call per step, the guide pinned at 1.0). Off a core route the
  * answer is the family's own recipe: `family_catalog` publishes `defaults.cfg` (`gen_defaults.guide_scale`) and a
  * family whose recipe runs at 1.0 - the distilled and few-step models - takes no real guidance whatever the slider says
  * (Wan 2.2 3.5, Sulphur 4.0, Qwen Image Base 4.0, Krea 2 RAW 3.5 do). A catalogue that has not named the family's
@@ -314,9 +318,9 @@ export const NEGATIVE_REFUSAL =
  * this route" (`:479`). The rack's `GUIDE_FAMILIES` list is about which *family* reads a guide, which is a
  * different question from which *route* carries one. Z-411 (957039d2) made the route answer depend on the job:
  * `route_for` reads the request's inputs (`backend/app/engine/ipc/routing.py`, `_refused_input`), and no native entry
- * declares `guide_frames` as taken, so a job that carries a clip goes to the Python worker with the reason named.
- * The core's refusal is not reached, so the Studio sends the clip and shows `workerRouteNote` rather than stripping
- * it (the Z-273 strip is retired for every named family).
+ * declares `guide_frames` as taken, so a job that carries a clip is not runnable, with the reason named.
+ * The core's refusal is not reached (the dispatch fails the job first), so the Studio sends the clip and shows
+ * `workerRouteNote` rather than stripping it (the Z-273 strip is retired for every named family).
  *
  * Omit `family` and the answer is "refused", the conservative side: a caller that has not named the family cannot
  * tell which checkpoint it is looking at.
@@ -360,7 +364,7 @@ export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set([
 /**
  * True when the core's validator refuses a first or last frame (`image_start` / `image_end`) on this route. What
  * then happens to the job is `routeFailsOnImages` (a forced native route: it fails) and `routeMovesImagesToWorker`
- * (every other route: the gateway sends it to the Python worker, Z-411).
+ * (every other route: the gateway makes it not runnable, Z-411; nothing runs on a Python worker).
  *
  * This is the one refusal that depends on *which* core validator runs, not on the route alone. The two-stage
  * validator refuses both frames with the guides: `spec.image_start || spec.image_end || spec.mask ||
@@ -371,9 +375,9 @@ export const H3_VALIDATOR_FAMILIES: ReadonlySet<string> = new Set([
  *
  * The rack's `END_FAMILIES` is about which pipeline reads a frame, which is a different question from which
  * route carries one. Z-411 (957039d2) made the answer depend on the job, as it does for guides: a two-stage entry
- * declares no frame as taken (`accepts.kind: "two_stage"`, `native_routes.json`), so `route_for` sends a first or
- * last frame to the Python worker with the reason named, and the H3 entries (`h3_staged`) take both natively. A
- * frame therefore never fails a job for a named family; the Studio sends it and shows `workerRouteNote`.
+ * declares no frame as taken (`accepts.kind: "two_stage"`, `native_routes.json`), so `route_for` makes a job with a
+ * first or last frame not runnable, with the reason named, and the H3 entries (`h3_staged`) take both natively. A
+ * frame therefore never dies at the core for a named family; the Studio sends it and shows `workerRouteNote`.
  *
  * Omit `family` and the answer is "refused", the conservative side: a caller that has not named the family
  * cannot know which validator the core will pick.
@@ -387,11 +391,12 @@ export function routeRefusesImages(
 }
 
 /**
- * What a run that carries a still or a control clip shows on a core route (Z-411): the sentence that says where the
- * job really goes, in the core's own words, or null when the core takes everything the run carries.
+ * What a run that carries a still or a control clip shows on a core route (Z-411): the sentence that says the gateway
+ * refuses the job, in the core's own words, or null when the core takes everything the run carries.
  *
- * A first or last frame stays on the core only for the H3 families (`H3_VALIDATOR_FAMILIES`). A control clip stays
- * nowhere on a core route. Both are sent to the worker, not stripped, so the note says so.
+ * A first or last frame stays on the core only for the H3 families (`H3_VALIDATOR_FAMILIES`) and the img2img ones
+ * (`IMAGE_START_FAMILIES`). A control clip stays nowhere on a core route. Both are sent as they are, not stripped,
+ * and the dispatch fails the job with the reason; the note says so.
  */
 export function workerRouteNote(
   route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
@@ -417,11 +422,12 @@ export function workerRouteNote(
 }
 
 /**
- * The one worker line every Studio surface shows when a run goes to the Python worker for a reason. The start and
- * end pictures, the reference pictures, the painted area, the continue video and Prompt+ all use this same sentence.
+ * The one route line every Studio surface shows when the gateway refuses a run for a reason (the name is from when the
+ * run went to the Python worker). The start and end pictures, the reference pictures, the painted area and the continue
+ * video all use this same sentence.
  */
 export function workerRunNote(reason: string): string {
-  return `Runs on the Python worker, not the native core: ${reason}. The worker takes it, so nothing is stripped (Z-411).`;
+  return `The gateway refuses this run, so the job is not started: ${reason}. Nothing is stripped.`;
 }
 
 /** The one line the Studio shows where the native LTX route drops the negative prompt. */
@@ -430,7 +436,7 @@ export const NEGATIVE_NOT_USED_NOTE = "Negative prompt is not used by this model
 /**
  * True when this checkpoint's native route does not use the negative prompt: the two-stage LTX routes. The H3 pair is
  * not in this answer - it refuses a negative outright, and `coreRefusedSampling` already says so with a worker note.
- * A checkpoint on the worker route makes no claim here.
+ * A route that is not a core route makes no claim here.
  */
 export function negativeNotUsed(
   route: Pick<ModelRoute, "mode"> | null | undefined,
@@ -440,16 +446,10 @@ export function negativeNotUsed(
   return !H3_VALIDATOR_FAMILIES.has(family);
 }
 
-/** True when a Prompt+ rewrite on this checkpoint's native route goes to the worker (the H3 pair refuse it). */
-export function promptPlusRunsOnWorker(
-  route: Pick<ModelRoute, "mode" | "forced"> | null | undefined,
-  family: string | null | undefined
-): boolean {
-  // Forced native: no worker sentence. The core has no prompt_enhancer field (native/ never reads it) and the path that would
-  // run Prompt+ before dispatch is not shown from the code, so no claim is made for this route.
-  if (route?.forced === true) return false;
-  return routeIsCore(route) && family !== null && family !== undefined && H3_VALIDATOR_FAMILIES.has(family);
-}
+// Prompt+ has no route note. On every core route the core's own enhancer rewrites the prompt before any stage tokenises
+// it (engine_bridge.py, the dispatch's `job.get("prompt_enhancer") and decision.mode in ("native", "hybrid")`; owner
+// report 2026-12-13). The note that once sent it to the Python worker on the H3 pair went with that worker, and so did
+// the predicate the deck asked (`promptPlusRunsOnWorker`).
 
 /**
  * The core's sentence for a refused frame, in the spelling that family's validator returns. The two-stage
@@ -642,9 +642,9 @@ export function serializeQualityPayload(
  *
  * `routeRefusesImages` is what the core's validator does with a frame. It is the whole answer only when nothing sits
  * between the request and the core. Since Z-411 something does: the gateway's route decision reads what the request
- * carries (`backend/app/engine/ipc/routing.py`, `job_inputs` and `_refused_input`) and answers "the Python worker runs
- * it" for a job whose first or last frame the native route does not define, so a frame is a job that runs on the worker,
- * not a job that dies at the core after the queue wait. The one route that skips that decision is a forced one
+ * carries (`backend/app/engine/ipc/routing.py`, `job_inputs` and `_refused_input`) and makes a job not runnable when
+ * its first or last frame is one the native route does not define, so a frame is a job the dispatch fails with the
+ * reason, not a job that dies at the core after the queue wait. The one route that skips that decision is a forced one
  * (`ZETHUS_FORCE_ROUTE=native`, `route.forced`): there the core gets the job as it is and refuses it, so the rack keeps
  * the slots off (Z-275's reason, which now holds for that route alone). Before this predicate the rack switched the
  * slots off on every core route and the run left the picture out, so an image-to-video request on LTX ran as
@@ -658,14 +658,15 @@ export function routeFailsOnImages(
 }
 
 /**
- * True when a first or last frame moves the job from the native core to the Python worker (Z-411): the core would
- * refuse it on this route and the gateway, not being forced, sends the job to the worker with the reason. The rack
- * offers the slots and says so; the run sends the picture.
+ * True when a first or last frame makes the gateway refuse the job (Z-411; the name is from when it moved the job to
+ * the Python worker): the core would refuse it on this route and the gateway, not being forced, makes the job not
+ * runnable with the reason. The rack offers the slots and says so; the run sends the picture.
  *
  * The core can take either picture itself, each through a stage of its own that the gateway publishes on the route:
  * `first_frame` (the picture replaces the clip's first frame) and `last_frame` (the picture is appended to the clip as a
- * guide). A picture the core takes does not move the job; the other one still does. A caller that does not say which
- * frame it asks about gets the answer for either of them: the job moves when ANY picture it could carry would move it.
+ * guide). A picture the core takes does not get the job refused; the other one still does. A caller that does not say
+ * which frame it asks about gets the answer for either of them: the job is refused when ANY picture it could carry
+ * would get it refused.
  */
 export function routeMovesImagesToWorker(
   route: Pick<ModelRoute, "mode" | "forced" | "first_frame" | "last_frame"> | null | undefined,
@@ -680,9 +681,10 @@ export function routeMovesImagesToWorker(
 
 /**
  * True when this route's core holds the clip's first frame itself (`first_frame` on the route, the gateway's
- * `routing.first_frame_stage`): a first frame is a job that stays on the core, with the picture turned into latents by
- * the worker's video encoder first. It is a statement about the core route, so a forced native route (which skips the
- * gateway's decision, and whose core is handed the job as it is) and a legacy route make none.
+ * `routing.first_frame_stage`): a first frame is a job that stays on the core, the picture sent to it as pixels and
+ * turned into latents by the core's own video encoder (`routing.picture_encode_stage`). It is a statement about the
+ * core route, so a forced native route (which skips the gateway's decision, and whose core is handed the job as it
+ * is) and a route that is not a core route make none.
  */
 export function routeHoldsFirstFrame(
   route: Pick<ModelRoute, "mode" | "forced" | "first_frame"> | null | undefined,
@@ -703,43 +705,43 @@ export function routeHoldsLastFrame(
   return route?.last_frame === true && routeRefusesImages(route, family) && route?.forced !== true;
 }
 
-/** What the rack says under its slots when a frame moves the job to the worker and the core takes neither frame. */
+// The frame notes (the `*_TO_WORKER_NOTE` names are from when such a picture moved the job to the Python worker). A picture the
+// route does not take gets the job refused by the gateway; one the core takes is encoded by the core's own video encoder
+// (the gateway sends it as prepared pixels, `routing.picture_encode_stage`). No panel reads these today: the rack shows
+// `workerRouteNote`. The old notes also promised a few seconds and latents "kept for the same picture at the same size";
+// those were the Python encoder's timing and cache, not shown for the core's picture stage, and are not claimed here.
+/** What the rack says under its slots when a frame gets the job refused and the core takes neither frame. */
 export const IMAGES_TO_WORKER_NOTE =
-  "A first or last frame sends this job to the Python worker: this checkpoint's native route takes none, so the job runs " +
-  "there, which is slower than a native clip and does not use the C++ engine.";
+  "A first or last frame makes the gateway refuse this job: this checkpoint's route takes neither picture, so the job is not started.";
 
-/** What the rack says when only a last frame moves the job, because the core holds a first one. */
+/** What the rack says when only a last frame gets the job refused, because the core holds a first one. */
 export const LAST_FRAME_TO_WORKER_NOTE =
-  "A last frame sends this job to the Python worker: the C++ engine holds a first frame but takes no last one, so the job " +
-  "runs there, which is slower than a native clip and does not use the C++ engine.";
+  "A last frame makes the gateway refuse this job: the C++ engine holds a first frame but takes no last one, so the job is not started.";
 
-/** What the rack says when only a first frame moves the job, because the core guides the clip with a last one. */
+/** What the rack says when only a first frame gets the job refused, because the core guides the clip with a last one. */
 export const FIRST_FRAME_TO_WORKER_NOTE =
-  "A first frame sends this job to the Python worker: the C++ engine takes a last frame but no first one, so the job " +
-  "runs there, which is slower than a native clip and does not use the C++ engine.";
+  "A first frame makes the gateway refuse this job: the C++ engine takes a last frame but no first one, so the job is not started.";
 
 /** What the rack says under a first frame the core holds, when the core takes a last frame too. */
 export const FIRST_FRAME_ON_CORE_BASE =
-  "The C++ engine holds this clip's first frame at your picture: the worker's video encoder turns it into latents once " +
-  "(a few seconds, kept for the same picture at the same size) and the clip is rendered on the core.";
+  "The C++ engine holds this clip's first frame at your picture: the core's video encoder turns it into latents once, " +
+  "before the denoise, and the clip is rendered on the core.";
 
-/** What the rack says under a first frame the core holds, when a last frame would still move the job. */
-export const FIRST_FRAME_ON_CORE_NOTE = `${FIRST_FRAME_ON_CORE_BASE} A last frame would send the job to the Python worker.`;
+/** What the rack says under a first frame the core holds, when a last frame would still get the job refused. */
+export const FIRST_FRAME_ON_CORE_NOTE = `${FIRST_FRAME_ON_CORE_BASE} A last frame would make the gateway refuse the job.`;
 
 /** What the rack says under a last frame the core takes, when the core takes a first frame too. */
 export const LAST_FRAME_ON_CORE_BASE =
-  "The C++ engine guides this clip with your last frame (one more frame of work in both passes): the worker's video " +
-  "encoder turns it into latents once (a few seconds, kept for the same picture at the same size) and the clip is " +
-  "rendered on the core.";
+  "The C++ engine guides this clip with your last frame (one more frame of work in both passes): the core's video " +
+  "encoder turns it into latents once, before the denoise, and the clip is rendered on the core.";
 
-/** What the rack says under a last frame the core takes, when a first frame would still move the job. */
-export const LAST_FRAME_ON_CORE_NOTE = `${LAST_FRAME_ON_CORE_BASE} A first frame would send the job to the Python worker.`;
+/** What the rack says under a last frame the core takes, when a first frame would still get the job refused. */
+export const LAST_FRAME_ON_CORE_NOTE = `${LAST_FRAME_ON_CORE_BASE} A first frame would make the gateway refuse the job.`;
 
 /** What the rack says when the core takes both pictures of the clip. */
 export const BOTH_FRAMES_ON_CORE_NOTE =
-  "The C++ engine holds this clip's first frame at your first picture and guides it with your last one: the worker's " +
-  "video encoder turns each into latents once (a few seconds each, kept for the same picture at the same size) and the " +
-  "clip is rendered on the core.";
+  "The C++ engine holds this clip's first frame at your first picture and guides it with your last one: the core's " +
+  "video encoder turns each into latents once, before the denoise, and the clip is rendered on the core.";
 
 /** Which pictures sit in the rack's two frame slots (the first frame's can be the composer's own still). */
 export interface RackPictures {
@@ -749,17 +751,18 @@ export interface RackPictures {
 
 /** What the rack says under its slots about where the clip with these pictures runs: where, and the sentence. */
 export interface RackFrameNote {
+  /** `worker` is the old word for "the gateway refuses this job" (it used to move the job to the Python worker); `core` for a picture the core takes. */
   where: "worker" | "core";
   text: string;
 }
 
 /**
- * The one note the rack shows about the pictures in its frame slots, or null when there is nothing to say.
+ * The one note about the pictures in the frame slots, or null when there is nothing to say.
  *
- * A picture the route does not take moves the job to the worker, and the note says which: neither frame taken (every
- * route but the NVIDIA cell's), only the first (a last frame moves it), only the last (a first frame moves it). A job
+ * A picture the route does not take gets the job refused, and the note says which: neither frame taken (every
+ * route but the NVIDIA cell's), only the first (a last frame is refused), only the last (a first frame is refused). A job
  * whose pictures the core takes all stays on the core, and the note says what the core does with them (and, with one
- * stage taken, which picture would still move the job). Only the pictures in the slots count: an empty slot says nothing.
+ * stage taken, which picture would still get the job refused). Only the pictures in the slots count: an empty slot says nothing.
  */
 export function rackFrameNote(
   route: Pick<ModelRoute, "mode" | "forced" | "first_frame" | "last_frame"> | null | undefined,

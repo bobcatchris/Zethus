@@ -14,7 +14,7 @@ interface ContinuePanelProps {
   family: string | null;
   /** True when the run carries a first frame (a start image), which H3 refuses beside a continuation. */
   hasStartImage: boolean;
-  /** The selected checkpoint's route: a native or hybrid route sends a continue video to the worker. */
+  /** The selected checkpoint's route: on a core route the gateway refuses a continue video, and the panel's note says so. */
   route?: Pick<ModelRoute, "mode"> | null;
 }
 
@@ -42,7 +42,7 @@ export function ContinuePanel({ family, hasStartImage, route = null }: ContinueP
 
   const refusal = continuationRefusal(choice, family, hasStartImage);
   const wired = continueWired(family);
-  // A continue video is never taken by the native core: on a native or hybrid route the run goes to the worker.
+  // A continue video is never taken by the native core: on a core route the gateway refuses the job, and the note says so.
   const continueOnWorker = choice.source !== "none" && wired && routeIsCore(route);
 
   const pick = (id: "none" | "upload" | "last" | "path") => {

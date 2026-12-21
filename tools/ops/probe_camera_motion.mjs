@@ -252,6 +252,13 @@ for (const fam of H3_FAMILIES) {
   );
 }
 
+// -- a move the route does not take (the Python worker route is gone, handoff 2026-12-20) --------------------------------
+console.log("\n# a move the route does not take: the job is refused, never sent to a Python worker");
+const refusedMove = cameraWorkerNote({ mode: "native" }, "ltx25_distilled", "pan_left");
+check("a non-static move on a route that takes none says the gateway refuses the job, and names no Python worker",
+  refusedMove === "The gateway refuses this run, so the job is not started: the camera move 'pan_left' is not defined by this checkpoint's route (it takes \"static\" only).",
+  show(refusedMove));
+
 // negative mutant tests
 console.log("\n# negative mutant tests (M1-060)");
 check(

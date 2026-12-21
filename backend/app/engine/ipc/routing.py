@@ -594,6 +594,10 @@ class RouteDecision:
     # the route takes a camera move (the entry's ``accepts.camera_motion``, M1-048): the gateway puts the move's words into the prompt the text stage encodes, as the old
     # worker does, and the core is not sent the move. The page reads it to draw the Director's row; published only when true, so every other route reads as it always did.
     camera_motion: bool = False
+    # the route takes a job's reference pictures (the entry's ``accepts.image_refs``, or a dit2d kind, where they are the Krea conditioning pictures the core
+    # encodes itself): a request's pictures do not make the job not runnable. The page reads it to stay quiet where the core takes them, and to warn where it
+    # does not; published only when true, like the two frames.
+    image_refs: bool = False
 
     def as_dict(self) -> dict:
         out = {"mode": self.mode, "reason": self.reason, "forced": self.forced}
@@ -617,6 +621,8 @@ class RouteDecision:
             out["last_frame"] = True
         if self.camera_motion:
             out["camera_motion"] = True
+        if self.image_refs:
+            out["image_refs"] = True
         return out
 
 
@@ -1098,6 +1104,7 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
     reason = entry.get("reason") or f"{family} is {qualification} on {cell}"
     if spelling != family:
         reason = f"{reason} (core advertises it as {spelling})"
+    accepts = entry.get("accepts") or {}
     if mode == "hybrid":
         try:
             pre, post = hybrid_stages(entry)
@@ -1116,7 +1123,8 @@ def route_for(model_id: str, family: str | None, hardware: dict | None = None,
                          family=family, cell=cell, qualification=qualification,
                          manifest_path=manifest_path, hybrid_components=components,
                          first_frame=first_frame, last_frame=last_frame,
-                         camera_motion=bool((entry.get("accepts") or {}).get("camera_motion")))
+                         camera_motion=bool(accepts.get("camera_motion")),
+                         image_refs=bool(accepts.get("image_refs") or accepts.get("kind") == "dit2d"))
 
 
 # The core may spell a family with the hyphen form until its canonical alias

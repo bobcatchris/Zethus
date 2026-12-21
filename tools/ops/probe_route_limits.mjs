@@ -57,7 +57,7 @@ const {
   routeIsCore, routeRefusesLoras, routeRefusesCameraMove, routeRefusesGuides, routeRefusesImages, workerRouteNote, workerSamplingNote, coreRefusedSampling,
   cameraWorkerNote, promptPlusRunsOnWorker,
   cameraMoveRefusal, CFG_REFUSAL, CFG_REFUSAL_TWO_STAGE, cfgRefusalFor, DENOISE_REFUSAL, NEGATIVE_REFUSAL, LORA_REFUSAL, GUIDES_REFUSAL, IMAGES_REFUSAL,
-  imagesRefusal, H3_VALIDATOR_FAMILIES,
+  imagesRefusal, H3_VALIDATOR_FAMILIES, rackFrameNote,
   STYLE_PRESETS, composeStyledNegative,
 } = m;
 
@@ -127,10 +127,11 @@ check("the two-stage validator takes a styled negative (it has no negative check
   coreRefusedSampling({ mode: "hybrid" }, "ltx25_distilled", { cfg: 1, denoisingStrength: 1, negative: "blurry" }).length === 0);
 check("with no family named, a styled negative counts as refused (the conservative side)",
   coreRefusedSampling({ mode: "hybrid" }, null, { cfg: 1, denoisingStrength: 1, negative: "blurry" }).includes(NEGATIVE_REFUSAL));
-check("the note names the core's sentences and says where the run goes",
+check("the note names the core's sentences and says the job is refused",
   (() => {
     const n = workerSamplingNote({ mode: "hybrid" }, "h3_fl2va", OWN_RUN);
-    return n !== null && n.includes("Python worker") && n.includes(NEGATIVE_REFUSAL) && n.includes(CFG_REFUSAL);
+    return n !== null && n.startsWith("The gateway refuses this run's sampling, so the job is not started: ") &&
+      !n.includes("Python worker") && n.includes(NEGATIVE_REFUSAL) && n.includes(CFG_REFUSAL);
   })());
 check("no note when the core takes everything the run sends",
   workerSamplingNote({ mode: "hybrid" }, "h3_fl2va", { cfg: 1, denoisingStrength: 1, negative: "" }) === null &&
@@ -267,24 +268,28 @@ check("the deck asks the guide gate with the family, both for the selected and t
   /routeRefusesGuides\(selectedModel\?\.route \?\? null, selectedModel\?\.engine_family \?\? null\)/.test(deckForGuides) &&
   /routeRefusesGuides\(runModel\?\.route \?\? null, runModel\?\.engine_family \?\? null\)/.test(deckForGuides));
 
-// Z-665 F2 (msg-511): a run whose input the core would not take says where it goes, in the core's words, instead of
-// stripping the input silently. The note is pinned here by value, so the wording cannot drift from the predicate.
-console.log("\n# the worker note (Z-411, Z-665 F2)");
+// Z-665 F2 (msg-511): a run whose input the core would not take says what happens to the job, in the core's words, instead
+// of stripping the input silently. Since the Python engine left (2026-12-20) nothing runs such a job somewhere else: the
+// gateway's route decision makes it not runnable and the dispatch fails it with the reason (routing.py route_for,
+// _refused_input). The note is pinned here by value, so the wording cannot drift from the predicate.
+console.log("\n# the route note (Z-411, Z-665 F2; no Python worker since 2026-12-20)");
+const REFUSED_LEAD = "The gateway refuses this run, so the job is not started: ";
 const noteStill = workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: true, guide: false });
-check("a first frame on the uncensored hybrid route says it goes to the Python worker, in the core's words",
-  noteStill !== null && noteStill.includes("Python worker") && noteStill.includes(imagesRefusal("ltx25_uncensored")), show(noteStill));
+check("a first frame on the uncensored hybrid route says the gateway refuses the job, in the core's words, and names no Python worker",
+  noteStill !== null && noteStill.startsWith(REFUSED_LEAD) && noteStill.includes(imagesRefusal("ltx25_uncensored")) && !noteStill.includes("Python worker"),
+  show(noteStill));
 const noteGuide = workerRouteNote({ mode: "native" }, "h3_fl2va", { still: false, guide: true });
-check("a control clip on a core route says it goes to the worker, in the core's words",
-  noteGuide !== null && noteGuide.includes("Python worker") && noteGuide.includes(GUIDES_REFUSAL), show(noteGuide));
+check("a control clip on a core route says the gateway refuses the job, in the core's words",
+  noteGuide !== null && noteGuide.startsWith(REFUSED_LEAD) && noteGuide.includes(GUIDES_REFUSAL) && !noteGuide.includes("Python worker"), show(noteGuide));
 const noteBoth = workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: true, guide: true });
 // Z-669 (the Z-667 wording nit): a still and a clip together read as ONE clause, not one per input kind.
 check("a still and a clip together name one clause, the core's spelling with both inputs' lists",
-  noteBoth === "Runs on the Python worker, not the native core: conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route. The worker takes it, so nothing is stripped (Z-411).",
+  noteBoth === REFUSED_LEAD + "conditioning inputs (images, guides, mask, base image, LoRAs) are not defined by this route. Nothing is stripped.",
   show(noteBoth));
 check("the joined note repeats 'are not defined by this route' once, not once per input kind",
   noteBoth !== null && noteBoth.split("are not defined by this route").length === 2, show(noteBoth));
-check("the worker note leads with where the run goes, then the core's reason (Z-667)",
-  noteStill !== null && noteStill.startsWith("Runs on the Python worker, not the native core: " + imagesRefusal("ltx25_uncensored")), show(noteStill));
+check("the route note leads with what happens to the job, then the core's reason (Z-667)",
+  noteStill !== null && noteStill.startsWith(REFUSED_LEAD + imagesRefusal("ltx25_uncensored")), show(noteStill));
 
 console.log("\n# the uncensored pair's last-frame title (Z-667 wording, retired by Z-673)");
 const rackSrc = readSrc(path.join("frontend", "src", "components", "inspector", "ConditioningRack.tsx"));
@@ -296,7 +301,8 @@ check("no family named, no note", workerRouteNote({ mode: "hybrid" }, null, { st
 check("a run with nothing carried has no note", workerRouteNote({ mode: "hybrid" }, "ltx25_uncensored", { still: false, guide: false }) === null);
 
 // Z-692 part 2 follow-up (Argon 22:03): each core-route sentence says what happens on a route forced native (the core takes the job as it
-// is and refuses the field, so it fails) and keeps the worker sentence on an unforced route (the gateway moves the job, Z-411).
+// is and refuses the field, so it fails) and, on an unforced route, that the gateway refuses the job (Z-411's move to the Python
+// worker ended with that worker).
 console.log("\n# forced native vs unforced: the core-route sentences (guides, camera, sampling, Prompt+)");
 const FORCED_NATIVE = { mode: "native", forced: true };
 const PLAIN_NATIVE = { mode: "native" };
@@ -304,25 +310,47 @@ const FORCED_LEGACY = { mode: "legacy", forced: true };
 const neutral = { cfg: 1, denoisingStrength: 1, negative: "" };
 const guideNote = (route) => workerRouteNote(route, "h3_fasth3_omni", { still: false, guide: true });
 check("guides, forced: the core refuses them and the job fails", (guideNote(FORCED_NATIVE) ?? "").includes("on this route, so the job will fail."), show(guideNote(FORCED_NATIVE)));
-check("guides, unforced: the worker sentence is kept", (guideNote(PLAIN_NATIVE) ?? "").startsWith("Runs on the Python worker, not the native core:"), show(guideNote(PLAIN_NATIVE)));
-check("guides, forced legacy: no note (the legacy worker takes it)", guideNote(FORCED_LEGACY) === null);
-const camNote = (route) => cameraWorkerNote(route, "h3_fasth3_omni", "zoom_in");
+check("guides, unforced: the gateway refuses the job", (guideNote(PLAIN_NATIVE) ?? "").startsWith(REFUSED_LEAD), show(guideNote(PLAIN_NATIVE)));
+check("guides, forced legacy: no note", guideNote(FORCED_LEGACY) === null);
+// The family here is one whose route takes no move: an H3 family folds the move into its prompt and gets no note (M1-060).
+const camNote = (route) => cameraWorkerNote(route, "ltx25_distilled", "zoom_in");
 check("camera, forced: the core refuses the move and the job fails", camNote(FORCED_NATIVE) === "The core refuses the camera move 'zoom_in' on this route, so the job will fail.", show(camNote(FORCED_NATIVE)));
-check("camera, unforced: the worker sentence is kept", (camNote(PLAIN_NATIVE) ?? "").startsWith("This run goes to the Python worker, not the native core: the camera move 'zoom_in'"), show(camNote(PLAIN_NATIVE)));
-check("camera, forced static: no note (nothing to refuse)", cameraWorkerNote(FORCED_NATIVE, "h3_fasth3_omni", "static") === null);
+check("camera, unforced: the gateway refuses the job, and names no Python worker",
+  camNote(PLAIN_NATIVE) === "The gateway refuses this run, so the job is not started: the camera move 'zoom_in' is not defined by this checkpoint's route (it takes \"static\" only).",
+  show(camNote(PLAIN_NATIVE)));
+check("camera, forced static: no note (nothing to refuse)", cameraWorkerNote(FORCED_NATIVE, "ltx25_distilled", "static") === null);
 const sampNote = (route, family, run) => workerSamplingNote(route, family, run);
 const cfgRun = { cfg: 4, denoisingStrength: 1, negative: "" };
 check("sampling cfg, forced (ltx25_distilled): the core refuses the cfg and the job fails",
   (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").startsWith("The core refuses this run's sampling on this route, so the job will fail: ") &&
   (sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun) ?? "").includes(CFG_REFUSAL_TWO_STAGE), show(sampNote({ mode: "native", forced: true }, "ltx25_distilled", cfgRun)));
-check("sampling cfg, unforced: the worker sentence is kept", (sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun) ?? "").startsWith("This run goes to the Python worker, not the native core:"), show(sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun)));
+check("sampling cfg, unforced: the gateway refuses the job, in the core's words, and names no Python worker",
+  (sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun) ?? "").startsWith("The gateway refuses this run's sampling, so the job is not started: ") &&
+  (sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun) ?? "").includes(CFG_REFUSAL_TWO_STAGE) && !(sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun) ?? "").includes("Python worker"),
+  show(sampNote(PLAIN_NATIVE, "ltx25_distilled", cfgRun)));
 check("sampling, forced neutral: no note", sampNote(FORCED_NATIVE, "ltx25_distilled", neutral) === null && sampNote(FORCED_NATIVE, "h3_fasth3_omni", neutral) === null);
 check("sampling negative, forced (H3): the core refuses it and the job fails",
   (sampNote(FORCED_NATIVE, "h3_fasth3_omni", { cfg: 1, denoisingStrength: 1, negative: "blurry" }) ?? "").includes("negative conditioning is not defined by this route") &&
   (sampNote(FORCED_NATIVE, "h3_fasth3_omni", { cfg: 1, denoisingStrength: 1, negative: "blurry" }) ?? "").includes("the job will fail"), show(sampNote(FORCED_NATIVE, "h3_fasth3_omni", { cfg: 1, denoisingStrength: 1, negative: "blurry" })));
-check("Prompt+, forced: no worker sentence (not shown from the code)", promptPlusRunsOnWorker(FORCED_NATIVE, "h3_fasth3_omni") === false);
-check("Prompt+, unforced H3 core route: the worker sentence still applies", promptPlusRunsOnWorker(PLAIN_NATIVE, "h3_fasth3_omni") === true);
-check("Prompt+, forced legacy: no claim", promptPlusRunsOnWorker(FORCED_LEGACY, "h3_fasth3_omni") === false);
+check("Prompt+: no predicate is left (the core's own enhancer rewrites on every core route, owner report 2026-12-13)",
+  promptPlusRunsOnWorker === undefined);
+
+console.log("\n# the rack's frame notes (a picture the route does not take gets the job refused; one it takes is the core's own encode)");
+const takesNone = rackFrameNote({ mode: "native" }, null, { start: true, end: false });
+check("a first frame on a route that takes neither picture: the gateway refuses the job",
+  takesNone?.where === "worker" &&
+  takesNone.text === "A first or last frame makes the gateway refuse this job: this checkpoint's route takes neither picture, so the job is not started.", show(takesNone));
+const holdsFirst = rackFrameNote({ mode: "native", first_frame: true }, null, { start: true, end: false });
+check("a first frame the core holds: the core's own encoder makes its latents, and a last frame would get the job refused",
+  holdsFirst?.where === "core" && holdsFirst.text ===
+  "The C++ engine holds this clip's first frame at your picture: the core's video encoder turns it into latents once, before the denoise, and the clip is rendered on the core. " +
+  "A last frame would make the gateway refuse the job.", show(holdsFirst));
+const lastMoves = rackFrameNote({ mode: "native", first_frame: true }, null, { start: false, end: true });
+check("a last frame where the core holds only the first: the gateway refuses the job, and the note says which picture it does take",
+  lastMoves?.where === "worker" &&
+  lastMoves.text === "A last frame makes the gateway refuse this job: the C++ engine holds a first frame but takes no last one, so the job is not started.", show(lastMoves));
+check("no frame note names a Python worker or the old worker's encoder",
+  [takesNone, holdsFirst, lastMoves].every((n) => n !== null && !/Python worker|worker's video encoder/.test(n.text)));
 
 console.log();
 console.log(failures === 0 ? "node probe: all pass" : `node probe: ${failures} FAILED`);

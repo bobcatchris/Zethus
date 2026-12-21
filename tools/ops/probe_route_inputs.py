@@ -1,5 +1,6 @@
-"""CPU probe (hygiene only, no GPU, no torch): a native route sends a request carrying an input the core would refuse to the
-Python worker, with the reason naming it, and leaves every request the route does take untouched (Z-411).
+"""CPU probe (hygiene only, no GPU, no torch): a native route makes a request carrying an input the core would refuse NOT RUNNABLE,
+with the reason naming it (the dispatch fails the job; nothing runs on a Python worker any more), and leaves every request the route
+does take untouched (Z-411).
 
 W2 found the default distilled route failing an image-to-video job AFTER routing: the core answered
 "conditioning inputs (images, guides, mask) are not defined by this route" once the text pre-stage had been paid.
@@ -359,10 +360,10 @@ over_lora = decide("ltx25_distilled", {"loras": [{"id": "a", "weight": 1}]}, mut
 check(over_lora == "legacy", "F: MUTANT: the distilled entry declared without adapters refuses LoRAs the core takes (C's check would go red)")
 
 # H (Z-665, msg-512): a styled negative. Every shipped style appends an avoidance clause, so a styled job on the H3 route carries
-# a non-empty negative; the H3 validator refuses it (ipc_engine.cpp:541), so the gateway must send that job to the worker.
+# a non-empty negative; the H3 validator refuses it (ipc_engine.cpp:541), so the gateway must make that job not runnable, naming it.
 styled = decide("h3_fl2va", {"negative_prompt": "blurry, low quality, watermark"})
 check(styled.mode == "legacy" and "negative conditioning" in (styled.reason or ""),
-      "H: a styled negative on the H3 route goes to the worker, naming the negative", f"{styled.mode}: {styled.reason}")
+      "H: a styled negative on the H3 route is not runnable, naming the negative", f"{styled.mode}: {styled.reason}")
 check(decide("h3_fl2va", {"negative_prompt": ""}).mode in ("hybrid", "native"), "H: an empty negative on the H3 route is decided as before (hybrid)")
 check(decide("ltx25_distilled", {"negative_prompt": "blurry, low quality"}).mode in ("hybrid", "native"),
       "H: the two-stage validator refuses no negative, so the distilled route keeps a styled one (hybrid)")
@@ -371,6 +372,45 @@ routing.ROUTE_INPUT_ORDER["h3_staged"] = tuple(n for n in saved_h3 if n != "nega
 neg_over = decide("h3_fl2va", {"negative_prompt": "blurry, low quality"}).mode
 routing.ROUTE_INPUT_ORDER["h3_staged"] = saved_h3
 check(neg_over in ("hybrid", "native"), "H: MUTANT: the negative left out of the H3 order lets a styled negative reach the core (H goes red)")
+
+# -- I the route record says whether it takes reference pictures ------------------------------------------------------------------
+# The Studio's reference picker said every route sent the pictures to the Python worker. The record is the one thing the page can read, so
+# it carries the answer the decision already uses: an entry that declares ``accepts.image_refs``, or a dit2d kind (there the pictures are
+# the Krea conditioning pictures the core encodes itself). Published only when true, like ``first_frame`` and ``camera_motion``.
+REFS = [
+    {"family": "h3_fasth3_omni", "capability_cell": "windows+gfx1100", "mode": "native", "qualification": "e2e_verified",
+     "reason": "declares them", "accepts": {"kind": "h3_staged", "image_refs": True}},
+    {"family": "h3_fasth3_omni_w4a8", "capability_cell": "windows+gfx1100", "mode": "hybrid", "qualification": "e2e_verified",
+     "reason": "declares nothing", "accepts": {"kind": "h3_staged"}},
+    {"family": "krea2_turbo", "capability_cell": "windows+gfx1100", "mode": "native", "qualification": "e2e_verified",
+     "reason": "dit2d", "accepts": {"kind": "dit2d"}},
+]
+refs_path = manifest_with(REFS, "refs.json")
+refs_caps = {f"model.{e['family']}": "e2e_verified" for e in REFS}
+
+
+def refs_decision(family: str, job: dict | None):
+    return routing.route_for(family, family, hardware=HW, core_capabilities=refs_caps, manifest_path=refs_path,
+                             inputs=None if job is None else routing.job_inputs(job))
+
+
+with_refs = {"image_refs": ["data:image/jpeg;base64,/9j/AA=="]}
+takes, declares_none = (refs_decision(f, with_refs) for f in ("h3_fasth3_omni", "h3_fasth3_omni_w4a8"))
+dit2d = refs_decision("krea2_turbo", {"format": "png", **with_refs})        # a still route produces png; the format is checked first
+check(takes.mode == "native" and takes.as_dict().get("image_refs") is True
+      and refs_decision("h3_fasth3_omni", None).as_dict().get("image_refs") is True,
+      "I: an entry that declares image_refs takes a job with reference pictures, and its record says so (with a job or without one)",
+      f"{takes.mode}: {json.dumps(takes.as_dict())[:150]}")
+check(declares_none.mode == "legacy" and "reference pictures" in declares_none.reason and "image_refs" not in declares_none.as_dict(),
+      "I: an entry that declares none makes the job not runnable, naming the pictures; its record carries no flag",
+      f"{declares_none.mode}: {declares_none.reason[:140]}")
+check(dit2d.mode == "native" and dit2d.as_dict().get("image_refs") is True,
+      "I: a dit2d kind takes them as the Krea conditioning pictures, and its record says so", f"{dit2d.mode}: {json.dumps(dit2d.as_dict())[:150]}")
+original_as_dict = routing.RouteDecision.as_dict
+routing.RouteDecision.as_dict = lambda self: {k: v for k, v in original_as_dict(self).items() if k != "image_refs"}
+unflagged = routing.RouteDecision.as_dict(refs_decision("h3_fasth3_omni", None)).get("image_refs")
+routing.RouteDecision.as_dict = original_as_dict
+check(unflagged is None, "I: MUTANT: a record without the flag reads as a route that does not take the pictures (I's first check goes red)")
 
 import shutil                                                  # noqa: E402
 shutil.rmtree(work, ignore_errors=True)
