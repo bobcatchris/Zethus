@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "zethus/core/backend_host.hpp"
 #include "zethus/core/poll_site.hpp"
 #include "zethus/models/adapter_stack.hpp"
 #include "zethus/models/dit2d.hpp"
@@ -114,6 +115,16 @@ struct PipelineOutcome {
     std::uint64_t uploads{0}, upload_bytes{0};      // host-to-device transfers the stage submitted
     std::uint64_t downloads{0}, download_bytes{0};  // device-to-host transfers
     std::uint64_t gemms{0}, ops{0};                 // the GEMM and operation calls the stage submitted
+    // The same stage's copies by the plugin's own count (zethus/abi/copy_stats.h says what each field is). The ledger above counts the
+    // host's requests; this counts what the driver was handed (a request split over the backend's staging slots is several) and where
+    // the host stood waiting. The sum over the contexts the stage used: the job's own and the warm one the denoise stage's model keeps
+    // across jobs, each as the difference of two readings of its counters. copy_counted is false when the backend does not count (the
+    // mock's own row of zeros is never offered in its place); copy_contexts_lost is how many contexts the stage destroyed before it
+    // ended, whose copies until then are not in these numbers. The device-timed fields are booked when the context reads them, at its
+    // next synchronize, download or ring wait: one the stage's end had not reached yet lands in the next stage's record.
+    host::CopyStats copy{};
+    bool copy_counted{false};
+    std::uint32_t copy_contexts_lost{0};
   };
   std::vector<StageRoute> stages;
 };

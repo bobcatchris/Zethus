@@ -17,6 +17,7 @@
 #include <system_error>
 
 #include "zethus/core/ipc/adapters.hpp"
+#include "zethus/core/ipc/copy_receipt.hpp"
 #include "zethus/core/ipc/dit2d_receipt.hpp"
 #include "zethus/core/backend_host.hpp"
 #include "zethus/core/h3_pictures.hpp"
@@ -3848,6 +3849,15 @@ void JobEngine::run_h3(const std::shared_ptr<Job>& job, const std::function<void
   w.end_object();
   w.key("vram_dedicated_peak_mb").raw(json_number(rounded(done->vram_dedicated_peak_mb, 10.0)));
   if (!description_.device) w.key("vram_shared_mb").raw("0.0");
+  // What this job's copies cost by the plugin's own count (zethus/abi/copy_stats.h). This family's context is made for the job and dies
+  // with it, so its counters are the job's whole; a backend that does not count writes no copy key. The op profile, when it is on,
+  // drained every copy as the job went, and overlap is not scored from the record.
+  if (const Result<host::CopyStats> copies = context.value().copy_stats()) {
+    w.key("copy").begin_object();
+    ipc::write_copy_stats(w, copies.value());
+    w.end_object();
+  }
+  ipc::write_op_profile(w);
   // Where the two latents are (the gateway's post-stage reads `path`) and what they are; the same two refs ride on the event's typed
   // fields (JobOutcome 7 and 8) for a client that reads those.
   w.key("output_video_latent");

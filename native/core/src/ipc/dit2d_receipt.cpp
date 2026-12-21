@@ -1,5 +1,7 @@
 #include "zethus/core/ipc/dit2d_receipt.hpp"
 
+#include "zethus/core/ipc/copy_receipt.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -74,9 +76,19 @@ std::string_view write_dit2d_stage_receipt(json::Writer& w, const core::dit2d::P
     w.key("download_bytes").value(stage.download_bytes);
     w.key("gemms").value(stage.gemms);
     w.key("ops").value(stage.ops);
+    if (stage.copy_counted) {
+      // The same stage's copies by the plugin's own count: what the driver was handed (submissions, where the ledger's uploads are
+      // requests) and where the host stood waiting. A backend that does not count writes no copy key: zeros are never how it says so.
+      w.key("copy").begin_object();
+      write_copy_stats(w, stage.copy);
+      w.key("contexts_lost").value(static_cast<unsigned>(stage.copy_contexts_lost));
+      w.end_object();
+    }
     w.end_object();
   }
   w.end_object();
+
+  write_op_profile(w);
 
   w.key("phases").begin_array();
   for (const StageRoute& stage : outcome.stages) {

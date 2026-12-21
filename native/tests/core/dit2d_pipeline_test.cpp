@@ -478,6 +478,36 @@ ZT_TEST(dit2d_pipeline, the_model_cache_serves_the_next_job_of_the_same_model) {
   ZT_CHECK(second->model_cache_hit);
   ZT_CHECK_EQ(second->blocks_resident, first->blocks_resident);
 
+  // What the plugin's own copy counters say of each stage (the host ledger's uploads above them count requests). The mock makes one
+  // submission per call, so the two agree exactly wherever the backend counted; and the warm hit's denoise uploads no bank, so its
+  // submissions are fewer than the cold load's - the difference between two readings of a context that lives across jobs and never dies.
+  for (const Result<core::dit2d::PipelineOutcome>& run : {first, second}) {
+    bool counted_any = false;
+    for (const core::dit2d::PipelineOutcome::StageRoute& stage : run->stages) {
+      if (!stage.copy_counted) continue;
+      counted_any = true;
+      ZT_CHECK_EQ(stage.copy.submits, stage.uploads);
+      ZT_CHECK_EQ(stage.copy.submit_bytes, stage.upload_bytes);
+      ZT_CHECK_EQ(stage.copy.downloads, stage.downloads);
+      ZT_CHECK_EQ(stage.copy.download_bytes, stage.download_bytes);
+      ZT_CHECK_EQ(stage.copy_contexts_lost, 0u);
+    }
+    ZT_CHECK(counted_any);
+  }
+  const auto denoise = [](const core::dit2d::PipelineOutcome& run) {
+    for (const core::dit2d::PipelineOutcome::StageRoute& stage : run.stages) {
+      if (stage.component == "transformer") return stage;
+    }
+    return core::dit2d::PipelineOutcome::StageRoute{};
+  };
+  const core::dit2d::PipelineOutcome::StageRoute cold = denoise(*first);
+  const core::dit2d::PipelineOutcome::StageRoute warm = denoise(*second);
+  ZT_CHECK(cold.copy_counted);
+  ZT_CHECK(warm.copy_counted);
+  ZT_CHECK(cold.copy.submits > 0);
+  ZT_CHECK(warm.copy.submits > 0);  // the steps' own conditioning still goes up
+  ZT_CHECK(warm.copy.submits < cold.copy.submits);
+
   job.width = 32;
   job.height = 64;  // a different token count is a different cache key
   const Result<core::dit2d::PipelineOutcome> third = pipe.run(job);

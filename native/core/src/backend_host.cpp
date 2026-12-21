@@ -782,6 +782,36 @@ CopyStats copy_stats_delta(const CopyStats& before, const CopyStats& after) noex
   return d;
 }
 
+void copy_stats_add(CopyStats& into, const CopyStats& other) noexcept {
+  into.calls += other.calls;
+  into.bytes += other.bytes;
+  into.submits += other.submits;
+  into.submit_bytes += other.submit_bytes;
+  into.sync_uploads += other.sync_uploads;
+  into.sync_upload_bytes += other.sync_upload_bytes;
+  into.pad_bytes += other.pad_bytes;
+  into.graph_copies += other.graph_copies;
+  into.graph_plays += other.graph_plays;
+  into.downloads += other.downloads;
+  into.download_bytes += other.download_bytes;
+  into.memcpy_ns += other.memcpy_ns;
+  into.ring_wait_ns += other.ring_wait_ns;
+  into.ring_waits += other.ring_waits;
+  into.sync_ns += other.sync_ns;
+  into.syncs += other.syncs;
+  into.download_ns += other.download_ns;
+  into.sync_upload_ns += other.sync_upload_ns;
+  into.mark_enqueue_ns += other.mark_enqueue_ns;
+  into.mark_stall_ns += other.mark_stall_ns;
+  into.mark_stalls += other.mark_stalls;
+  into.dma_ns += other.dma_ns;
+  into.dma_slots += other.dma_slots;
+  into.dma_dropped += other.dma_dropped;
+  into.stall_dropped += other.stall_dropped;
+  into.slot_opens += other.slot_opens;
+  if (other.slots_in_flight_peak > into.slots_in_flight_peak) into.slots_in_flight_peak = other.slots_in_flight_peak;
+}
+
 Status Context::download(const Buffer& src, std::uint64_t src_offset_bytes, std::span<std::byte> out) {
   if (raw() == nullptr) return moved_from("the context");
   if (Status in_view = check_view_range("download", src, src_offset_bytes, out.size()); !in_view.ok()) return in_view;

@@ -101,13 +101,18 @@ struct DeviceMemory {
 // What a context's copies cost, by the plugin's own bookkeeping, cumulative since the context was created. It is the ABI struct itself
 // (zethus/abi/copy_stats.h says what every field counts), so nothing is transcribed by hand; struct_size is sizeof of it and the two reserved
 // fields are 0. `submits` is the number the host's own calls cannot give: how many copies the driver was actually handed, a request split
-// over pieces being several. The time fields are nanoseconds; the ones the header calls host are on the steady clock.
+// over pieces being several. The time fields are nanoseconds; the ones the header calls host are on the steady clock. It is a C struct
+// with no member initializers: a local of it is zeroed where it is made (CopyStats name{};), and copy_stats_delta starts from zero.
 using CopyStats = zethus_context_copy_stats;
 
 // What moved between two readings of CopyStats on one context: every field of `after` less the one in `before`, counting fields clamped at
 // zero (a plugin whose counters went backwards, a replaced context, is not a delta of anything) and slots_in_flight_peak carried over as it is
 // (a high-water mark has no delta).
 CopyStats copy_stats_delta(const CopyStats& before, const CopyStats& after) noexcept;
+
+// Adds `other` into `into`: two readings that belong to one record (two contexts of one stage). slots_in_flight_peak is a high-water
+// mark and takes the larger of the two.
+void copy_stats_add(CopyStats& into, const CopyStats& other) noexcept;
 
 // A failed ABI call as an Error: the status maps to an Errc, and the plugin's message and vendor fields
 // ride along. `call` names the ABI function for the message.

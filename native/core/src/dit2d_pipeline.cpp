@@ -163,9 +163,20 @@ class StageLog {
  public:
   explicit StageLog(std::string backend) : backend_(std::move(backend)) {}
 
+  // The contexts whose copies each stage counts (StageRoute::copy). Asked for at a stage's two ends and never held: the job's own
+  // context is replaced at every stage unload, and the warm one the denoise stage's model keeps across jobs is evicted to make room.
+  using Contexts = std::function<std::vector<const host::Context*>()>;
+  void count_copies_of(Contexts contexts) { contexts_ = std::move(contexts); }
+
   void begin() {
     (void)host::op_use_take();
     begun_ = std::chrono::steady_clock::now();
+    copy_before_.clear();
+    if (contexts_) {
+      for (const host::Context* context : contexts_()) {
+        read_copies(context, [&](const host::CopyStats& before) { copy_before_.emplace_back(context->raw(), before); });
+      }
+    }
   }
 
   PipelineOutcome::StageRoute end(const char* component, const char* phase) {
@@ -189,6 +200,35 @@ class StageLog {
     route.ops = ops;
     if (use.weight_decode_calls != 0) route.kernels.push_back(backend_ + ".weight_decode");
     if (use.gemm != 0) route.kernels.push_back(backend_ + ".gemm");
+    if (contexts_) {
+      // What the plugin's counters say the stage's copies were, over the contexts it used. A context the stage already had is the
+      // difference of its two readings; one made inside the stage (a cold load's model context) is all it holds, which is the stage's own.
+      host::CopyStats copy{};  // the ABI struct, which has no initializers: zeroed here
+      std::uint32_t lost = 0;
+      bool counted = false;
+      std::vector<bool> seen(copy_before_.size(), false);
+      for (const host::Context* context : contexts_()) {
+        read_copies(context, [&](const host::CopyStats& after) {
+          std::size_t i = 0;
+          while (i < copy_before_.size() && copy_before_[i].first != context->raw()) ++i;
+          if (i < copy_before_.size()) {
+            seen[i] = true;
+            host::copy_stats_add(copy, host::copy_stats_delta(copy_before_[i].second, after));
+          } else {
+            host::copy_stats_add(copy, after);
+          }
+          counted = true;
+        });
+      }
+      for (const bool found : seen) {
+        if (!found) ++lost;  // a context the stage destroyed before it ended (a model evicted to make room)
+      }
+      if (counted) {
+        route.copy = copy;
+        route.copy_counted = true;
+        route.copy_contexts_lost = lost;
+      }
+    }
     return route;
   }
 
@@ -218,13 +258,29 @@ class StageLog {
     into.download_bytes += part.download_bytes;
     into.gemms += part.gemms;
     into.ops += part.ops;
+    if (part.copy_counted) {
+      host::copy_stats_add(into.copy, part.copy);
+      into.copy_counted = true;
+    }
+    into.copy_contexts_lost += part.copy_contexts_lost;
     for (std::string& kernel : part.kernels) {
       if (std::find(into.kernels.begin(), into.kernels.end(), kernel) == into.kernels.end()) into.kernels.push_back(std::move(kernel));
     }
   }
 
  private:
+  // The context's copy counters, when its backend counts them: a backend that does not count (Unsupported) and a context that is gone
+  // are passed over in silence, and the stage says through copy_counted whether anything was counted.
+  template <class Take>
+  static void read_copies(const host::Context* context, Take take) {
+    if (context == nullptr) return;
+    const Result<host::CopyStats> counters = context->copy_stats();
+    if (counters) take(counters.value());
+  }
+
   std::string backend_;
+  Contexts contexts_;
+  std::vector<std::pair<zethus_context*, host::CopyStats>> copy_before_;  // the readings a stage began with, by context
   std::chrono::steady_clock::time_point begun_{std::chrono::steady_clock::now()};
 };
 
@@ -290,6 +346,13 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   }
   if (backend_name.empty()) backend_name = "core";
   StageLog stage_log(backend_name);
+  // The contexts whose copies each stage's record counts: the job's own and the warm one the model keeps across jobs.
+  stage_log.count_copies_of([&]() {
+    std::vector<const host::Context*> contexts;
+    if (ctx) contexts.push_back(&ctx.value());
+    if (cached_model().ctx) contexts.push_back(cached_model().ctx.get());
+    return contexts;
+  });
   host::op_use_arm(true);
   struct LedgerDisarmer {
     ~LedgerDisarmer() { host::op_use_arm(false); }

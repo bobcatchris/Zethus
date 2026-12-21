@@ -2208,6 +2208,19 @@ ZT_TEST(ipc_engine, an_h3_job_runs_the_native_pipeline_and_answers_with_both_lat
   }
   ZT_CHECK_EQ(text({"result", "output_video_latent", "sha256"}).size(), 64u);
   ZT_CHECK(text({"result", "output_video_latent", "sha256"}) != text({"result", "output_audio_latent", "sha256"}));
+
+  // What the job's copies cost by the plugin's own count (zethus/abi/copy_stats.h): this family's context is made for the job, so its
+  // counters are the job's whole. On the mock one call is one submission, synchronous and asynchronous alike; the staged inputs go up
+  // synchronously and the latents come down. And the record says whether the host's op profile was on, which drains every copy.
+  const std::uint64_t submissions = whole_number(done, {"result", "copy", "submits"});
+  ZT_CHECK(submissions != ~std::uint64_t{0});
+  ZT_CHECK_EQ(submissions, whole_number(done, {"result", "copy", "calls"}) + whole_number(done, {"result", "copy", "sync_uploads"}));
+  ZT_CHECK(whole_number(done, {"result", "copy", "sync_uploads"}) > 0);
+  ZT_CHECK(whole_number(done, {"result", "copy", "downloads"}) > 0);
+  ZT_CHECK_EQ(whole_number(done, {"result", "copy", "submit_bytes"}) > 0, true);
+  const json::Value* op_profile = zt::rig::at_path(done, {"result", "op_profile"});
+  ZT_REQUIRE(op_profile != nullptr && op_profile->is_bool());
+  ZT_CHECK_EQ(op_profile->as_bool(), host::op_profile_enabled());
   ZT_CHECK(!f.engine.busy());
 }
 
@@ -4191,17 +4204,18 @@ ZT_TEST(ipc_engine, a_queued_resident_budget_applies_to_the_next_job_only_and_is
 // this case, ten of those keys were read by no test in the suite at all, so a renamed or dropped key would have gone
 // unnoticed - which is exactly the Z-464 class one layer up.
 //
-// The design is not "all 79 required", and the reason is measured rather than cautious: SIX of the keys are written only
+// The design is not "all 81 required", and the reason is measured rather than cautious: SEVEN of the keys are written only
 // under a guard, so requiring them would fail on a valid job. This very test's neighbour above asserts three of them are
 // ABSENT for a `vsa` job (`pdd_plans`, `tau_start`, `auto_reason` at lines 1313 and 1315 and 1321), which is what a
-// literal 79-key assert would have contradicted:
+// literal 81-key assert would have contradicted:
 //   pdd_plans          only when the job planned a PDD sequence            (line 1663)
 //   tau_start          only when the attention is not VSA (`if (!vsa)`)     (line 1687)
 //   auto_reason        only when the request was `auto` AND a note was left (line 1692)
 //   auto_budget_tiles  only when the sparse budget chose tiles (> 0)        (line 1697)
 //   sparse             only when the sparse module produced a report        (line 1699)
 //   vram_shared_mb     only when the backend reports no device              (line 1734)
-// So: the 73 unconditional keys are REQUIRED BY NAME, and the six are required to be absent-or-well-typed. Both halves are
+//   copy               only when the backend counts its copies: never a row of zeros for one that does not
+// So: the 74 unconditional keys are REQUIRED BY NAME, and the seven are required to be absent-or-well-typed. Both halves are
 // load-bearing - dropping a required key fails, and a conditional key that appears with the wrong type fails.
 ZT_TEST(ipc_engine, the_native_routes_job_completed_carries_every_key_a_card_reads) {
   H3Rig rig = fasth3_rig("fh3_keyset");
@@ -4232,6 +4246,8 @@ ZT_TEST(ipc_engine, the_native_routes_job_completed_carries_every_key_a_card_rea
       "result.phases", "result.phase_ms", "result.phase_ms.cold_load", "result.phase_ms.text_encode",
       "result.phase_ms.denoise", "result.phase_ms.export", "result.phase_ms.end_to_end",
       "result.vram_dedicated_peak_mb",
+      // whether the host's op profile was on for the record (it drains every copy: overlap is not scored from such a record)
+      "result.op_profile",
       "result.output_video_latent", "result.output_audio_latent", "result.latents", "result.latents.video", "result.latents.audio",
       "result.staged", "result.staged.text_tokens", "result.staged.packed_tokens", "result.staged.keyframes",
       "result.staged.latent_frames", "result.staged.latent_height", "result.staged.latent_width",
@@ -4281,12 +4297,16 @@ ZT_TEST(ipc_engine, the_native_routes_job_completed_carries_every_key_a_card_rea
   ZT_CHECK(report == nullptr || report->is_object());
   const json::Value* shared = zt::rig::at_path(done, {"result", "vram_shared_mb"});
   ZT_CHECK(shared == nullptr || shared->is_number());
+  // the copy record is present on the mock, which counts, and is an object when present
+  const json::Value* copy = zt::rig::at_path(done, {"result", "copy"});
+  ZT_CHECK(copy == nullptr || copy->is_object());
+  ZT_CHECK_EQ(copy != nullptr, true);
 
   // and the result object carries no key this list does not name: a new field added to the writer without being added
   // here is a change to the card's contract, and it should be a deliberate edit to this list, not a silent extra.
-  // The six conditional keys are named too, because they are part of the contract even on a job that does not emit them.
+  // The seven conditional keys are named too, because they are part of the contract even on a job that does not emit them.
   const std::set<std::string> conditional{"pdd_plans", "tau_start", "tau_end", "auto_reason",
-                                          "auto_budget_tiles", "sparse", "vram_shared_mb"};
+                                          "auto_budget_tiles", "sparse", "vram_shared_mb", "copy"};
   const json::Value* result = done.find("result");
   ZT_REQUIRE(result != nullptr && result->is_object());
   for (const json::Member& member : result->as_object()) {
@@ -4678,6 +4698,18 @@ ZT_TEST(ipc_engine, dit2d_receipt_names_each_stage_from_the_pipeline_record) {
                     stage("transformer", "denoise", "native", {"mock.gemm", "mock.op.flash_attn"}),
                     stage("vae_decoder", "vae_decode", "native", {"mock.op.conv"}),
                     stage("export", "export", "host", {})};
+  // The plugin's own copy counters, for a backend that counts: inside the stage's work under "copy". The denoise stage's, here, over a
+  // context the stage lost on the way (a model evicted to make room); the other stages' backends did not count, and a reader never
+  // mistakes a row of zeros for a measurement, because there is no row.
+  outcome.stages[3].copy_counted = true;
+  outcome.stages[3].copy.calls = 2;
+  outcome.stages[3].copy.bytes = 200;
+  outcome.stages[3].copy.submits = 5;
+  outcome.stages[3].copy.submit_bytes = 1100;
+  outcome.stages[3].copy.pad_bytes = 436;
+  outcome.stages[3].copy.ring_waits = 1;
+  outcome.stages[3].copy.mark_stalls = 2;
+  outcome.stages[3].copy_contexts_lost = 1;
   const auto [text, mode] = write(outcome);
   ZT_CHECK_EQ(mode, std::string_view("native"));
   ZT_CHECK(text.find(R"("execution_mode":"native")") != std::string::npos);
@@ -4691,6 +4723,23 @@ ZT_TEST(ipc_engine, dit2d_receipt_names_each_stage_from_the_pipeline_record) {
   ZT_CHECK(text.find(R"("phase_ms":{"text_encode":250,"denoise":250,"vae_decode":250,"export":250,"end_to_end":1500})") != std::string::npos);
   ZT_CHECK(text.find(R"("stage_work":{"text_encoder":{"ms":250,"uploads":3,"upload_bytes":4096,"downloads":1,"download_bytes":64,"gemms":7,"ops":11},)") != std::string::npos);
   ZT_CHECK(text.find(R"("vae_encoder":{"ms")") == std::string::npos);  // an unused stage has no work to report
+  ZT_CHECK(text.find(R"("transformer":{"ms":250,"uploads":3,"upload_bytes":4096,"downloads":1,"download_bytes":64,"gemms":7,"ops":11,"copy":{)"
+                     R"("calls":2,"bytes":200,"submits":5,"submit_bytes":1100,"sync_uploads":0,"sync_upload_bytes":0,"pad_bytes":436,)"
+                     R"("graph_copies":0,"graph_plays":0,"downloads":0,"download_bytes":0,"memcpy_ns":0,"ring_wait_ns":0,"ring_waits":1,)"
+                     R"("sync_ns":0,"syncs":0,"download_ns":0,"sync_upload_ns":0,"mark_enqueue_ns":0,"mark_stall_ns":0,"mark_stalls":2,)"
+                     R"("dma_ns":0,"dma_slots":0,"dma_dropped":0,"stall_dropped":0,"slot_opens":0,"slots_in_flight_peak":0,"contexts_lost":1}})")
+           != std::string::npos);
+  // A stage whose backend did not count has no copy key at all: zeros are never how it says so.
+  ZT_CHECK(text.find(R"("export":{"ms":250,"uploads":3,"upload_bytes":4096,"downloads":1,"download_bytes":64,"gemms":7,"ops":11})") != std::string::npos);
+  {  // the only "copy" in the record is the counted one
+    const std::size_t first_copy = text.find("copy");
+    if (first_copy != text.find(R"(copy":{"calls":2)")) {
+      const std::size_t from = first_copy > 24 ? first_copy - 24 : 0;
+      zt::record_failure(__FILE__, __LINE__, "an earlier 'copy' in the record at " + std::to_string(first_copy) + ": ..." + text.substr(from, 64) + "...");
+    }
+  }
+  // And whether the host's op profile was on, which drains every copy: overlap is not scored from such a record.
+  ZT_CHECK(text.find(std::string(R"("op_profile":)") + (host::op_profile_enabled() ? "true" : "false")) != std::string::npos);
 
   // Negative control: text states the gateway supplied make the job "staged", and the text stage is never stamped native.
   core::dit2d::PipelineOutcome staged;
