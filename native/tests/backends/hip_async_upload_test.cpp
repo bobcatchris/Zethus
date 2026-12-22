@@ -642,8 +642,12 @@ ZT_TEST(hip_async_upload, what_a_copy_adds_to_the_products_it_runs_beside_by_siz
 // numbers are exact: one request of 40 MiB is one call and three submissions (16 MiB, 16 MiB and 8 MiB through the ring's slots); a
 // 100-byte request behind it is one more submission and 156 bytes of padding, the room to the 256-byte boundary the next copy starts on; a
 // synchronous upload of 1000 bytes is one of the synchronous ones and a submission too (a resident set's create and reload are synchronous
-// uploads), with 280 bytes of padding; a download is a download; and the two slots the ring closed are timed on the device. `calls` alone read
-// the first two requests as two and said nothing of the five copies the driver ran.
+// uploads), with 24 bytes of padding - it starts on the boundary the small request's padding closed, and 1000 bytes end 232 into their last
+// block of 256 - and it is not a call: `calls` and `bytes` are the asynchronous requests alone (zethus/abi/copy_stats.h), so the two read
+// two here with a synchronous upload beside them; a download is a download; and the two slots the ring closed are timed on the device.
+// `calls` alone read the first two requests as two and said nothing of the five copies the driver ran.
+// (First run on the card, 2026-12-21: the plugin counted the synchronous upload as a call as well - three calls for two - and this case
+// asked for 280 bytes of padding, which is not what 1000 bytes take.)
 ZT_TEST(hip_async_upload, the_copy_counters_count_submissions_at_the_enqueue_and_a_split_as_several) {
   if (!zt::gpu_lease_held()) ZT_SKIP("no GPU lease is held (ZETHUS_GPU_LEASE_HELD != 1)");
   Result<host::Context> made = device().plugin.create_context(0);
@@ -677,7 +681,7 @@ ZT_TEST(hip_async_upload, the_copy_counters_count_submissions_at_the_enqueue_and
   ZT_CHECK_EQ(d.submit_bytes, std::uint64_t{40 * mib + 1100});
   ZT_CHECK_EQ(d.sync_uploads, std::uint64_t{1});
   ZT_CHECK_EQ(d.sync_upload_bytes, std::uint64_t{1000});
-  ZT_CHECK_EQ(d.pad_bytes, std::uint64_t{156 + 280});
+  ZT_CHECK_EQ(d.pad_bytes, std::uint64_t{156 + 24});
   ZT_CHECK_EQ(d.downloads, std::uint64_t{1});
   ZT_CHECK_EQ(d.download_bytes, std::uint64_t{512});
   ZT_CHECK_EQ(d.slot_opens, std::uint64_t{3});

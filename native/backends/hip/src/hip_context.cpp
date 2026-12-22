@@ -424,7 +424,8 @@ Status HipContext::upload(void* device_dst, const void* host_src, std::uint64_t 
   }
   if (Status s = stage_pieces(device_dst, host_src, bytes); !s.ok()) return s;
   if (Status s = fence_uploads(); !s.ok()) return s;
-  // A resident set's create and reload come through here: they are uploads like the asynchronous ones, and the counters keep them apart.
+  // A resident set's create and reload come through here. They stage through the ring like the asynchronous uploads, so their submissions,
+  // bytes and padding are counted where every piece is; the request itself is counted here alone, among the synchronous ones.
   // What the call cost the host is the staging and any wait for a ring slot: on this backend it never waits for the device (the fence is
   // queued, and the next synchronize or download is where the copy is waited for).
   ++copy_stats_.sync_uploads;
@@ -592,9 +593,18 @@ Status HipContext::upload_async(void* device_dst, const void* host_src, std::uin
     }
     waited_mark_ = remembered ? after_mark : 0;
   }
-  return stage_pieces(device_dst, host_src, bytes);
+  if (Status s = stage_pieces(device_dst, host_src, bytes); !s.ok()) return s;
+  // The request, once every piece of it was handed over: the asynchronous calls that succeeded and the bytes they asked for.
+  ++copy_stats_.calls;
+  copy_stats_.bytes += bytes;
+  return {};
 }
 
+// The pieces of one upload through the pinned ring, for the synchronous entry point and the asynchronous one alike: what is counted here is
+// physical - submissions, their bytes, the padding, the host's staging time - and belongs to both. The logical request is counted by the
+// entry point that was called, and by one of them only: `calls` and `bytes` are the asynchronous requests (zethus/abi/copy_stats.h), and a
+// synchronous upload that stages through this same ring is counted in sync_uploads and never there. Counted here for both, the adapter's own
+// check read four synchronous uploads as eight requests for four submissions and refused the counters as contradictory.
 Status HipContext::stage_pieces(void* device_dst, const void* host_src, std::uint64_t bytes) {
   auto* dst = static_cast<std::byte*>(device_dst);
   const auto* src = static_cast<const std::byte*>(host_src);
@@ -635,8 +645,6 @@ Status HipContext::stage_pieces(void* device_dst, const void* host_src, std::uin
     open_fill_ = fill;
     done += piece;
   }
-  ++copy_stats_.calls;
-  copy_stats_.bytes += bytes;
   const auto in_flight = static_cast<std::uint32_t>(
       std::count_if(std::begin(staging_), std::end(staging_), [](const StagingSlot& slot) { return slot.in_flight; }));
   if (in_flight > copy_stats_.slots_in_flight_peak) copy_stats_.slots_in_flight_peak = in_flight;
