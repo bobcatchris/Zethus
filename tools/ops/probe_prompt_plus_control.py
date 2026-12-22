@@ -15,7 +15,8 @@ that never heard of the field cannot be handed one in silence: the client reads 
   B  the standalone route (``main.py``'s ``enhance_prompt_endpoint``, driven with a stand-in state): the job the worker is handed
      carries the seed and the thinking allowance as they came, and the 200 carries what the core said about the rewrite.
   C  the inline stage (``engine_bridge.prompt_plus_job``): the enhance job built for a generate job carries the job's seed and its
-     thinking choice the same way.
+     thinking choice the same way, and the picture: an attached start image, or a Krea reference job's first krea reference
+     (never the pose map, which is a skeleton).
   D  the worker's hop (``EngineWorker._enhance_prompt_body``): the job reaches the client as it was queued, and what the core
      answered about the rewrite is carried on to the gateway's record.
   E  the wire (``messages.REGISTRY`` and the codec): ``EnhancePromptSpec`` has the field at number 7; 0 travels as a value and an
@@ -213,6 +214,27 @@ def case_c() -> None:
         named = "thinking_tokens" in built
         check(f"C  the inline stage carries thinking_tokens {thinking!r} only when named (0 is named)",
               named == (thinking is not None) and built.get("thinking_tokens") == thinking, str(built))
+    # Krea 2 Edit / Style Reference jobs carry their picture in krea_ref_images (not image_b64 / image_path): the inline
+    # writer reads the first reference, like the standalone route's control picture. The pose map is a rendered OpenPose
+    # skeleton, not the subject, and is not handed to the writer.
+    job = {"job_id": "gen_probe", "prompt": "make her wear a red scarf", "family": "krea_noct",
+           "krea_ref_images": ["data:image/png;base64,AAAA", "data:image/png;base64,BBBB"], "krea_ref_mode": "KI"}
+    built = prompt_plus_job(job, "krea_noct")
+    check("C  the inline stage hands the first Krea reference to the writer as the image (text_image)",
+          built.get("mode") == "text_image" and built.get("image") == "data:image/png;base64,AAAA", str(built))
+    job = {"job_id": "gen_probe", "prompt": "a fox", "family": "krea2_turbo",
+           "image_path": "/outputs/images/start.png", "krea_ref_images": ["/outputs/images/ref.png"]}
+    built = prompt_plus_job(job, "krea2_turbo")
+    check("C  an explicit start image stays the writer's picture over the Krea reference",
+          built.get("mode") == "text_image" and built.get("image") == "/outputs/images/start.png", str(built))
+    job = {"job_id": "gen_probe", "prompt": "a fox", "family": "krea_noct",
+           "krea_pose_image": "data:image/png;base64,PPPP", "krea_pose_mode": "V"}
+    built = prompt_plus_job(job, "krea_noct")
+    check("C  the Krea pose map is not handed to the writer (a skeleton, not the subject)",
+          built.get("mode") == "text" and built.get("image") is None, str(built))
+    job = {"job_id": "gen_probe", "prompt": "a fox", "family": "krea_noct", "krea_ref_images": []}
+    built = prompt_plus_job(job, "krea_noct")
+    check("C  no reference: a text-only rewrite", built.get("mode") == "text" and built.get("image") is None, str(built))
 
 
 def case_d() -> None:
@@ -306,6 +328,10 @@ MUTANTS = {
     "inline stage: a thinking field on a job that names none": (
         "app/engine/engine_bridge.py", '    if job.get("thinking_tokens") is not None:\n        enhance["thinking_tokens"]',
         '    if True:\n        enhance["thinking_tokens"]', "C"),
+    "inline stage: the Krea reference dropped": (
+        "app/engine/engine_bridge.py", '            image = refs[0]\n', '', "C"),
+    "inline stage: the Krea reference beats an explicit start image": (
+        "app/engine/engine_bridge.py", '    if not image:\n', '    if True:\n', "C"),
     "worker: the core's facts about the rewrite dropped": (
         "app/engine/worker.py", '        for key in ("rewritten", "thinking_tokens", "answer_tokens", "thinking_end", "decoder"):\n',
         '        for key in ():\n', "D"),

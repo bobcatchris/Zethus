@@ -2456,13 +2456,23 @@ def prompt_plus_job(job: dict, family: str) -> dict:
     """The rewrite the inline Prompt+ stage asks the core for a generate job (``native_client.run_enhance_prompt``'s job).
 
     The seed travels as it came: 0 is a seed (the core's sampler takes it), and only a job without one gets 42. It did not
-    used to - ``job.get("seed") or 42`` read a 0 as "none" here, on the standalone route and in the client (handoff Section 5)."""
-    has_image = bool(job.get("image_b64") or job.get("image_path"))
+    used to - ``job.get("seed") or 42`` read a 0 as "none" here, on the standalone route and in the client (handoff Section 5).
+
+    The picture the writer reads is the job's attached start image, or - for a Krea 2 Edit / Style Reference job, whose
+    references ride in ``krea_ref_images`` - its first reference (the standalone route's control picture is the same one;
+    the core's rewrite takes one picture). The Krea pose map (``krea_pose_image``) is a rendered OpenPose skeleton, not
+    the subject, and is never handed to the writer."""
+    image = job.get("image_b64") or job.get("image_path")
+    if not image:
+        refs = [r for r in (job.get("krea_ref_images") or []) if isinstance(r, str) and r]
+        if refs:
+            image = refs[0]
+    has_image = bool(image)
     enhance = {
         "job_id": job.get("job_id") or "",
         "prompt": job.get("prompt") or "",
         "mode": "text_image" if has_image else "text",
-        "image": job.get("image_b64") or job.get("image_path"),
+        "image": image,
         "seed": 42 if job.get("seed") is None else job["seed"],
         "family": family,
         "generation_kind": FAMILY_SPECS.get(family, {}).get("kind", "image"),
