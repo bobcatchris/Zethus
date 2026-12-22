@@ -4919,6 +4919,8 @@ void JobEngine::run_dit2d(const std::shared_ptr<Job>& job, const std::function<v
   // was a byte that did not come down to the host and go up again, so twice as many bytes of copies were not made. 0 for a job
   // that is not Krea's.
   w.key("projected_row_bytes").raw(json_number(static_cast<double>(res.value().projected_row_bytes))),
+      // the denoise steps whose two legs ran block-major (K2DiT::run_pair): 0 unless ZETHUS_CFG_BLOCK_MAJOR asked for it and a tail streamed
+  w.key("cfg_block_major_steps").raw(json_number(static_cast<double>(res.value().cfg_block_major_steps))),
   w.key("model_cache_hit").raw(res.value().model_cache_hit ? "true" : "false");
   w.key("vram_resident_blocks_mb").raw(json_number(static_cast<double>(res.value().resident_weight_bytes) / (1024.0 * 1024.0)));
   w.key("format").value(res.value().format);

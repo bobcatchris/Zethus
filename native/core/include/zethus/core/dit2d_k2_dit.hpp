@@ -67,6 +67,10 @@ class K2DiT {
   // Bytes of projected image and reference rows the run wrote straight into the stream on the device since the DiT was made: each is
   // a byte that used to come down to the host, be packed, and go up again (two copies a byte). A job reports the difference.
   std::uint64_t projected_row_bytes() const noexcept;
+  // Whether this DiT runs a CFG step's two legs block-major (krea_cfg_block_major, read when the DiT was made), and how many CFG steps
+  // have run that way since (diagnostic): a job reports the difference, so its record says which traversal made its picture.
+  bool cfg_block_major() const noexcept;
+  std::uint64_t block_major_step_count() const noexcept;
   // What its block's norm vectors' uploads have cost the host since the block was made (H3Block::VectorStats): a job reads it before and
   // after and reports the difference.
   h3::H3Block::VectorStats vector_stats() const noexcept;
@@ -95,6 +99,21 @@ class K2DiT {
                                 const std::vector<float>& cond_tokens = {},
                                 const std::vector<CondSpan>& cond_spans = {}) const;
 
+  // One CFG step, both legs of the same denoise time, run block-major (handoff Section 4, item 5): every block is loaded (and
+  // adapted) once and then runs each leg on its own stream, length and rope. Leg-major - `run`, then `run` again - loads every
+  // streamed block once a leg, and with CFG the pipeline pins at most 26 blocks, so Raw streams the rest on both legs of every step.
+  // Each leg is the arithmetic of its own `run`, bit for bit; what changes is only that the second leg's stream is alive beside the
+  // first's (its rows in F32 and in the blocks' storage, for as long as the DiT lives). A DiT with every block resident has no
+  // transfer to save, and the pipeline does not ask it to.
+  struct CfgStep {
+    std::vector<float> positive;
+    std::vector<float> negative;
+  };
+  Result<CfgStep> run_pair(const std::vector<float>& img_tokens, const std::vector<float>& positive_context,
+                           const std::vector<float>& negative_context, double t, std::uint32_t grid_h = 0,
+                           std::uint32_t grid_w = 0, const std::vector<float>& cond_tokens = {},
+                           const std::vector<CondSpan>& cond_spans = {}) const;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -106,6 +125,13 @@ class K2DiT {
 // ahead before a device receipt has shown the gain (the mock shows only that it is the same bits). Never with adapters: a streamed
 // block's adapters are folded after a reload in place.
 bool krea_tail_prefetch(const models::AdapterStack* adapters) noexcept;
+
+// Whether a Krea 2 DiT runs a CFG step's two legs block-major (K2DiT::run_pair): the environment variable ZETHUS_CFG_BLOCK_MAJOR, "1"
+// and nothing else, read when the DiT is made. A diagnostic, not a setting: off is the verified path, and no Krea job runs its legs
+// block-major before a device receipt has shown the gain (the mock shows the same bits and the streamed reloads halved, never a time).
+// The pipeline asks for it only when a tail streams: with every block resident there is no transfer to save, and the second leg's
+// stream would be paid for nothing.
+bool krea_cfg_block_major() noexcept;
 
 // How the Krea 2 blocks' four norm vectors go up (BlockOptions::vector_upload) for a job with these adapters. Without any, the block takes
 // the diagnostic's choice (Auto: the environment variable ZETHUS_VECTOR_PACK decides, a knob and not a setting, and the verified separate

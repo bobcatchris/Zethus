@@ -53,6 +53,13 @@ constexpr StartAndConditioning start_and_conditioning(bool has_start_picture, st
   return {has_start_picture || references != 0, !has_start_picture && references != 0, references};
 }
 
+// Whether a Krea job's denoise steps run their two legs block-major (K2DiT::run_pair): only a guided job, only with the knob on
+// (the DiT's cfg_block_major, ZETHUS_CFG_BLOCK_MAJOR - a diagnostic, off until a device receipt has shown the gain), and only with a
+// tail that streams. With every block resident there is no transfer to save and the second leg's stream would be paid for nothing.
+constexpr bool legs_run_block_major(bool guided, bool knob, std::uint32_t blocks_streamed) noexcept {
+  return guided && knob && blocks_streamed > 0;
+}
+
 struct PipelineJob {
   std::string family;
   std::uint32_t width = 0;
@@ -121,6 +128,9 @@ struct PipelineOutcome {
   // The bytes of projected image and reference rows the Krea DiT wrote straight into the stream on the card over the job's steps:
   // each a byte that did not come down to the host and go up again (0 for a job that is not Krea's).
   std::uint64_t projected_row_bytes = 0;
+  // The denoise steps of a guided Krea job that ran their two legs block-major (K2DiT::run_pair, ZETHUS_CFG_BLOCK_MAJOR): every
+  // streamed block loaded once a step instead of once a leg. 0 without the knob, without guidance or without a streamed tail.
+  std::uint64_t cfg_block_major_steps = 0;
   double duration_ms = 0.0;
   std::size_t peak_memory_bytes = 0;
   std::string format;

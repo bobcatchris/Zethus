@@ -31,6 +31,7 @@
 #include "zethus/core/backend_host.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -39,8 +40,10 @@
 #include <cstring>
 #include <fstream>
 #include <initializer_list>
+#include <list>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -610,6 +613,30 @@ bool krea_tail_prefetch(const models::AdapterStack* adapters) noexcept {
   return knob != nullptr && std::strcmp(knob, "1") == 0;
 }
 
+bool krea_cfg_block_major() noexcept {
+  const char* knob = std::getenv("ZETHUS_CFG_BLOCK_MAJOR");
+  return knob != nullptr && std::strcmp(knob, "1") == 0;
+}
+
+namespace {
+
+// One leg of a step: the latent and the context it reads, what the text fusion made of them, and the buffers its stream lives in
+// while the blocks run (kept across the steps: Impl::leg_input and Impl::leg_stream). A step without CFG has one; a CFG step has two,
+// the positive and then the negative, and both are alive at once.
+struct LegState {
+  const std::vector<float>* img_tokens{nullptr};
+  const std::vector<float>* context{nullptr};
+  std::uint32_t T{0}, L{0}, total{0};  // image tokens, text tokens, and the stream's rows (text, references, image)
+  const std::vector<float>* txt{nullptr};
+  const h3::RopeTables* rope{nullptr};
+  std::optional<host::Buffer>* input{nullptr};   // the stream's rows, F32
+  std::optional<host::Buffer>* stream{nullptr};  // their narrowing, when the blocks do not read F32
+  host::Buffer* rows{nullptr};                   // what the blocks read: one of the two
+  std::vector<float> out;
+};
+
+}  // namespace
+
 struct K2DiT::Impl {
   Impl(host::Context& context) : ctx(context) {}
 
@@ -658,16 +685,10 @@ struct K2DiT::Impl {
     std::vector<float> context_in;
     std::vector<float> txt_emb;
   };
-  mutable std::vector<Prepared> prepared;
+  mutable std::list<Prepared> prepared;  // a list: each context keeps its address while a CFG step's second leg adds its own
   mutable std::uint64_t text_encodes{0};  // the text fusion's prepares (diagnostic, see header)
   mutable bool free_prompt_weights{false};  // release the prompt-only weights once the job's contexts are prepared
   std::uint32_t free_after_contexts{1};      // how many prepared contexts that is: one, or CFG's two
-  // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of
-  // a job - so they are built once and reused (the per-step rebuild cost ~80K transcendentals
-  // plus a full-table upload for nothing).
-  mutable std::optional<h3::RopeTables> cached_rope;
-  mutable std::uint32_t rope_key_tokens{0}, rope_key_gh{0}, rope_key_gw{0};
-  mutable std::vector<CondSpan> rope_key_spans;
   std::vector<std::vector<float>> block_mod_lin;  // each blocks.N.mod.lin [6 * features]
 
   // Per-step device buffers kept across denoise steps. The HIP context allocates with hipMalloc and
@@ -678,8 +699,28 @@ struct K2DiT::Impl {
   mutable std::optional<host::Buffer> step_patch_x;                // the image patches on their way to the `first` projection
   mutable std::optional<host::Buffer> step_tv_x, step_tv_y;        // the time vector's matvecs
   mutable std::optional<host::Buffer> step_cond_x;                 // the reference latents on their way to the same projection
-  mutable std::optional<host::Buffer> step_input_f32, step_stream;  // the stream [text, references, image], F32 and narrow
   mutable std::uint64_t projected_row_bytes{0};                    // projected rows written into the stream (diagnostic, see header)
+
+  // The rope tables depend only on (L, grid, cond spans) - identical at every denoise step of a job - so they are built once and
+  // reused (the per-step rebuild cost ~80K transcendentals plus a full-table upload for nothing). Two slots: a CFG step's legs have
+  // different lengths when its prompts do, and both tables are alive while the blocks run.
+  struct RopeSlot {
+    std::optional<h3::RopeTables> tables;
+    std::uint32_t tokens{0}, gh{0}, gw{0};
+    std::vector<CondSpan> spans;
+  };
+  mutable std::array<RopeSlot, 2> rope;
+  // Each leg's stream [text, references, image], its rows in F32 and their narrowing, kept across the steps like the buffers above.
+  // The second leg's are made the first time a CFG step runs block-major (run_pair), and they are that traversal's whole extra
+  // workspace.
+  mutable std::array<std::optional<host::Buffer>, 2> leg_input, leg_stream;
+  mutable bool cfg_block_major{false};         // ZETHUS_CFG_BLOCK_MAJOR, read once at create (krea_cfg_block_major)
+  mutable std::uint64_t block_major_steps{0};  // CFG steps run block-major (diagnostic, see header)
+
+  // A step: each leg's context prepared (once per context), the time vector once, each leg's stream assembled, the blocks - each
+  // loaded (and adapted) once and run for every leg - and each leg's final layer. One leg is `run`; two are `run_pair`.
+  Status run_legs(std::span<LegState> legs, double t, std::uint32_t grid_h, std::uint32_t grid_w,
+                  const std::vector<float>& cond_tokens, const std::vector<CondSpan>& cond_spans) const;
 
   host::Context& ctx;
 };
@@ -773,6 +814,7 @@ Result<K2DiT> K2DiT::create(host::Context& context, const SafetensorsFile& file,
   // a tail of two or more blocks is what streaming ahead overlaps (the first streamed block of a step is loaded the original way, and
   // nothing is staged across a step); the block's layers have to be able to stream, and the diagnostic has to be on
   impl->tail_ahead = krea_tail_prefetch(adapters) && impl->streamed_block_count() >= 2 && impl->block->can_prefetch();
+  impl->cfg_block_major = krea_cfg_block_major();
   for (std::uint32_t i = 0; i < block_count; ++i) {
     Result<std::vector<float>> ml = read_f32(file, strf("blocks.%u.mod.lin", i));
     if (!ml) return std::move(ml).take_error();
@@ -794,6 +836,10 @@ std::uint64_t K2DiT::resident_weight_bytes() const noexcept { return impl_->resi
 std::uint64_t K2DiT::adapter_application_count() const noexcept { return impl_->adapter_applications; }
 std::uint64_t K2DiT::text_encode_count() const noexcept { return impl_->text_encodes; }
 std::uint64_t K2DiT::projected_row_bytes() const noexcept { return impl_->projected_row_bytes; }
+
+bool K2DiT::cfg_block_major() const noexcept { return impl_->cfg_block_major; }
+
+std::uint64_t K2DiT::block_major_step_count() const noexcept { return impl_->block_major_steps; }
 
 std::uint32_t K2DiT::Impl::streamed_block_count() const noexcept {
   const bool all = block->resident_ready() && resident_count == block_total;
@@ -819,113 +865,169 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
                                           std::uint32_t grid_h, std::uint32_t grid_w,
                                           const std::vector<float>& cond_tokens,
                                           const std::vector<CondSpan>& cond_spans) const {
-  const Impl& im = *impl_;
+  LegState leg;
+  leg.img_tokens = &img_tokens;
+  leg.context = &context;
+  leg.input = &impl_->leg_input[0];
+  leg.stream = &impl_->leg_stream[0];
+  if (Status s = impl_->run_legs(std::span<LegState>(&leg, 1), t, grid_h, grid_w, cond_tokens, cond_spans); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  return std::move(leg.out);
+}
+
+Result<K2DiT::CfgStep> K2DiT::run_pair(const std::vector<float>& img_tokens, const std::vector<float>& positive_context,
+                                       const std::vector<float>& negative_context, double t, std::uint32_t grid_h,
+                                       std::uint32_t grid_w, const std::vector<float>& cond_tokens,
+                                       const std::vector<CondSpan>& cond_spans) const {
+  LegState legs[2];
+  for (LegState& leg : legs) {
+    leg.img_tokens = &img_tokens;  // both legs denoise the same latent under the same references
+    leg.input = &impl_->leg_input[static_cast<std::size_t>(&leg - legs)];
+    leg.stream = &impl_->leg_stream[static_cast<std::size_t>(&leg - legs)];
+  }
+  legs[0].context = &positive_context;
+  legs[1].context = &negative_context;
+  if (Status s = impl_->run_legs(legs, t, grid_h, grid_w, cond_tokens, cond_spans); !s.ok()) {
+    return std::move(s).take_error();
+  }
+  ++impl_->block_major_steps;
+  return CfgStep{std::move(legs[0].out), std::move(legs[1].out)};
+}
+
+// The K2 DiT forward for the legs of one step (krea2_mmdit.py SingleStreamDiT.forward + encode_prompt), in the order the reference
+// takes for each: the context prepared, the stream assembled, the blocks, the final layer. What is shared is taken once: the time
+// vector (it depends on the step's time alone) and, inside the block loop, each block's loading, its adapters and its modulation row.
+Status K2DiT::Impl::run_legs(std::span<LegState> legs, double t, std::uint32_t grid_h, std::uint32_t grid_w,
+                             const std::vector<float>& cond_tokens, const std::vector<CondSpan>& cond_spans) const {
+  const Impl& im = *this;
   const auto run_begun = std::chrono::steady_clock::now();
   const auto host_seconds = [](const char* key, std::chrono::steady_clock::time_point from) {
     host::op_profile_add(key, std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count());
   };
-  if (img_tokens.size() % 64 != 0 || img_tokens.empty()) {
-    return make_error(Errc::InvalidArgument, "dit2d(K2): the patchified latent is not a multiple of 64 values");
-  }
-  if (context.size() % (kTxtLayers * kTxtdim) != 0 || context.empty()) {
-    return make_error(Errc::InvalidArgument, "dit2d(K2): the text stack is not [L, 12, 2560]");
-  }
-  const std::uint32_t T = static_cast<std::uint32_t>(img_tokens.size() / 64);
-  const std::uint32_t L = static_cast<std::uint32_t>(context.size() / (kTxtLayers * kTxtdim));
-
-  // 1-2. txtfusion + txtmlp: constant across denoise steps for the same prompt context, so a context is prepared once.
-  std::size_t prepared_at = im.prepared.size();
-  for (std::size_t i = 0; i < im.prepared.size(); ++i) {
-    if (im.prepared[i].context_in == context) prepared_at = i;
-  }
-  if (prepared_at == im.prepared.size()) {
-    if (Status s = im.device.ensure_text(im.ctx, im.projector, L); !s.ok()) return std::move(s).take_error();
-    if (Status s = im.ctx.upload(*im.device.stack, 0, std::as_bytes(std::span<const float>(context))); !s.ok()) {
-      return std::move(s).take_error();
+  // 4. The stream [ctx, cond..., img], assembled below where the blocks read it: the conditioning latents ride through the
+  // same `first` projection and sit between the text and the image tokens, exactly the reference's
+  // torch.cat(reference_tokens + [latents]) (krea2_main.py).
+  std::uint32_t cond_count = 0;
+  for (const CondSpan& s : cond_spans) cond_count += s.grid_h * s.grid_w;
+  if (!cond_tokens.empty() || !cond_spans.empty()) {
+    if (cond_tokens.size() != static_cast<std::size_t>(cond_count) * 64) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): the conditioning tokens do not match the spans");
     }
-    // Bound layerwise activations independently of prompt length. Chunks only enqueue GPU work;
-    // they do not introduce a download or host-side tensor computation.
-    constexpr std::uint32_t kLayerwiseBatch = 8;
-    for (const TextFusionBlockW& b : im.layerwise) {
-      for (std::uint32_t first = 0; first < L; first += kLayerwiseBatch) {
-        const std::uint32_t B = std::min(kLayerwiseBatch, L - first);
-        const std::uint64_t offset = static_cast<std::uint64_t>(first) * kTxtLayers * kTxtdim * sizeof(float);
-        if (Status s = text_fusion_block(im.ctx, b, {&*im.device.stack, offset}, B, kTxtLayers, im.device.fusion); !s.ok()) {
+    if (grid_h == 0 || grid_w == 0) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): conditioning needs the target grid for its rope");
+    }
+  }
+  for (LegState& leg : legs) {
+    if (leg.img_tokens->size() % 64 != 0 || leg.img_tokens->empty()) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): the patchified latent is not a multiple of 64 values");
+    }
+    if (leg.context->size() % (kTxtLayers * kTxtdim) != 0 || leg.context->empty()) {
+      return make_error(Errc::InvalidArgument, "dit2d(K2): the text stack is not [L, 12, 2560]");
+    }
+    leg.T = static_cast<std::uint32_t>(leg.img_tokens->size() / 64);
+    leg.L = static_cast<std::uint32_t>(leg.context->size() / (kTxtLayers * kTxtdim));
+    leg.total = leg.L + cond_count + leg.T;
+  }
+
+  // 1-2. txtfusion + txtmlp: constant across denoise steps for the same prompt context, so a context is prepared once. Each leg's
+  // own; with CFG the prompt-only weights may go once the second's is (free_prompt_weights).
+  for (LegState& leg : legs) {
+    const std::vector<float>& context = *leg.context;
+    const std::uint32_t L = leg.L;
+    auto prepared_at = im.prepared.end();
+    for (auto p = im.prepared.begin(); p != im.prepared.end(); ++p) {
+      if (p->context_in == context) prepared_at = p;
+    }
+    if (prepared_at == im.prepared.end()) {
+      if (Status s = im.device.ensure_text(im.ctx, im.projector, L); !s.ok()) return std::move(s).take_error();
+      if (Status s = im.ctx.upload(*im.device.stack, 0, std::as_bytes(std::span<const float>(context))); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      // Bound layerwise activations independently of prompt length. Chunks only enqueue GPU work;
+      // they do not introduce a download or host-side tensor computation.
+      constexpr std::uint32_t kLayerwiseBatch = 8;
+      for (const TextFusionBlockW& b : im.layerwise) {
+        for (std::uint32_t row0 = 0; row0 < L; row0 += kLayerwiseBatch) {
+          const std::uint32_t B = std::min(kLayerwiseBatch, L - row0);
+          const std::uint64_t offset = static_cast<std::uint64_t>(row0) * kTxtLayers * kTxtdim * sizeof(float);
+          if (Status s = text_fusion_block(im.ctx, b, {&*im.device.stack, offset}, B, kTxtLayers, im.device.fusion); !s.ok()) {
+            return std::move(s).take_error();
+          }
+        }
+      }
+      zethus::ltx25::detail::GemmShape project;
+      project.m = 1;
+      project.n = kTxtdim;
+      project.k = kTxtLayers;
+      project.batch = L;
+      project.lda = kTxtLayers;
+      project.ldb = project.ldc = kTxtdim;
+      project.stride_a = kTxtLayers;
+      project.stride_b = kTxtLayers * kTxtdim;
+      project.stride_c = kTxtdim;
+      if (Status s = zethus::ltx25::detail::run_gemm(im.ctx, "", project, {&*im.device.projector_rows, 0},
+                                                    {&*im.device.stack, 0}, {&*im.device.txt, 0});
+          !s.ok()) {
+        return std::move(s).take_error();
+      }
+      // The refiner is one L-token sequence; its smaller tensors use prefixes of the layerwise scratch
+      // whenever the layerwise sequence/scores capacities cover them.
+      for (const TextFusionBlockW& b : im.refiner) {
+        if (Status s = text_fusion_block(im.ctx, b, {&*im.device.txt, 0}, 1, L, im.device.fusion); !s.ok()) {
           return std::move(s).take_error();
         }
       }
-    }
-    zethus::ltx25::detail::GemmShape project;
-    project.m = 1;
-    project.n = kTxtdim;
-    project.k = kTxtLayers;
-    project.batch = L;
-    project.lda = kTxtLayers;
-    project.ldb = project.ldc = kTxtdim;
-    project.stride_a = kTxtLayers;
-    project.stride_b = kTxtLayers * kTxtdim;
-    project.stride_c = kTxtdim;
-    if (Status s = zethus::ltx25::detail::run_gemm(im.ctx, "", project, {&*im.device.projector_rows, 0},
-                                                  {&*im.device.stack, 0}, {&*im.device.txt, 0});
-        !s.ok()) {
-      return std::move(s).take_error();
-    }
-    // The refiner is one L-token sequence; its smaller tensors use prefixes of the layerwise scratch
-    // whenever the layerwise sequence/scores capacities cover them.
-    for (const TextFusionBlockW& b : im.refiner) {
-      if (Status s = text_fusion_block(im.ctx, b, {&*im.device.txt, 0}, 1, L, im.device.fusion); !s.ok()) {
+      if (Status s = ensure_dev_vector(im.ctx, im.txtmlp_norm, im.dev_txtmlp_norm); !s.ok()) return std::move(s).take_error();
+      if (Status s = zero_center_rms_norm(im.ctx, {&*im.device.txt, 0}, {&*im.device.normed, 0}, L, kTxtdim,
+                                          *im.dev_txtmlp_norm);
+          !s.ok()) {
         return std::move(s).take_error();
       }
+      if (Status s = device_linear(im.ctx, im.txtmlp1, {&*im.device.normed, 0}, L, {&*im.device.hidden, 0}); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      zethus_op_desc gelu = zethus::ltx25::detail::op_desc(ZETHUS_OP_GELU_TANH, DType::F32, L, kFeatures);
+      if (Status s = run_op(im.ctx, gelu, {{&*im.device.hidden, 0}, {&*im.device.hidden, 0}}); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (Status s = device_linear(im.ctx, im.txtmlp3, {&*im.device.hidden, 0}, L, {&*im.device.encoded, 0}); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      std::vector<float> encoded(static_cast<std::size_t>(L) * kFeatures);
+      if (Status s = im.ctx.download(*im.device.encoded, 0, std::as_writable_bytes(std::span<float>(encoded))); !s.ok()) {
+        return std::move(s).take_error();
+      }
+      if (im.prepared.size() == 2) im.prepared.pop_front();  // a third context: the oldest goes
+      im.prepared.push_back({context, std::move(encoded)});
+      prepared_at = std::prev(im.prepared.end());
+      ++im.text_encodes;
+      if (im.free_prompt_weights && im.prepared.size() >= im.free_after_contexts) {
+        // The prompt-only weights and text scratch did their precompute for every context the job brings; free them before the
+        // block loop goes on (with CFG that is after the second leg's first preparation, the first still needing them).
+        const auto release_lin = [](const Lin& l) { l.dev_w.reset(); l.dev_b.reset(); };
+        const auto release_fusion = [&](const TextFusionBlockW& b) {
+          release_lin(b.wq); release_lin(b.wk); release_lin(b.wv); release_lin(b.wo); release_lin(b.gate);
+          release_lin(b.mlp_gate); release_lin(b.mlp_up); release_lin(b.mlp_down);
+          b.dev_qnorm.reset(); b.dev_knorm.reset(); b.dev_prenorm.reset(); b.dev_postnorm.reset();
+        };
+        for (const TextFusionBlockW& b : im.layerwise) release_fusion(b);
+        for (const TextFusionBlockW& b : im.refiner) release_fusion(b);
+        release_lin(im.txtmlp1);
+        release_lin(im.txtmlp3);
+        im.device.stack.reset();
+        im.device.txt.reset();
+        im.device.normed.reset();
+        im.device.hidden.reset();
+        im.device.encoded.reset();
+        im.device.projector_rows.reset();
+        im.device.fusion = TextFusionScratch{};
+      }
     }
-    if (Status s = ensure_dev_vector(im.ctx, im.txtmlp_norm, im.dev_txtmlp_norm); !s.ok()) return std::move(s).take_error();
-    if (Status s = zero_center_rms_norm(im.ctx, {&*im.device.txt, 0}, {&*im.device.normed, 0}, L, kTxtdim,
-                                        *im.dev_txtmlp_norm);
-        !s.ok()) {
-      return std::move(s).take_error();
-    }
-    if (Status s = device_linear(im.ctx, im.txtmlp1, {&*im.device.normed, 0}, L, {&*im.device.hidden, 0}); !s.ok()) {
-      return std::move(s).take_error();
-    }
-    zethus_op_desc gelu = zethus::ltx25::detail::op_desc(ZETHUS_OP_GELU_TANH, DType::F32, L, kFeatures);
-    if (Status s = run_op(im.ctx, gelu, {{&*im.device.hidden, 0}, {&*im.device.hidden, 0}}); !s.ok()) {
-      return std::move(s).take_error();
-    }
-    if (Status s = device_linear(im.ctx, im.txtmlp3, {&*im.device.hidden, 0}, L, {&*im.device.encoded, 0}); !s.ok()) {
-      return std::move(s).take_error();
-    }
-    std::vector<float> encoded(static_cast<std::size_t>(L) * kFeatures);
-    if (Status s = im.ctx.download(*im.device.encoded, 0, std::as_writable_bytes(std::span<float>(encoded))); !s.ok()) {
-      return std::move(s).take_error();
-    }
-    if (im.prepared.size() == 2) im.prepared.erase(im.prepared.begin());  // a third context: the oldest goes
-    im.prepared.push_back({context, std::move(encoded)});
-    prepared_at = im.prepared.size() - 1;
-    ++im.text_encodes;
-    if (im.free_prompt_weights && im.prepared.size() >= im.free_after_contexts) {
-      // The prompt-only weights and text scratch did their precompute for every context the job brings; free them before the
-      // block loop goes on (with CFG that is after the second leg's first preparation, the first still needing them).
-      const auto release_lin = [](const Lin& l) { l.dev_w.reset(); l.dev_b.reset(); };
-      const auto release_fusion = [&](const TextFusionBlockW& b) {
-        release_lin(b.wq); release_lin(b.wk); release_lin(b.wv); release_lin(b.wo); release_lin(b.gate);
-        release_lin(b.mlp_gate); release_lin(b.mlp_up); release_lin(b.mlp_down);
-        b.dev_qnorm.reset(); b.dev_knorm.reset(); b.dev_prenorm.reset(); b.dev_postnorm.reset();
-      };
-      for (const TextFusionBlockW& b : im.layerwise) release_fusion(b);
-      for (const TextFusionBlockW& b : im.refiner) release_fusion(b);
-      release_lin(im.txtmlp1);
-      release_lin(im.txtmlp3);
-      im.device.stack.reset();
-      im.device.txt.reset();
-      im.device.normed.reset();
-      im.device.hidden.reset();
-      im.device.encoded.reset();
-      im.device.projector_rows.reset();
-      im.device.fusion = TextFusionScratch{};
-    }
+    leg.txt = &prepared_at->txt_emb;  // the list keeps its elements where they are while a later leg's context is added
   }
-  const std::vector<float>& ctx = im.prepared[prepared_at].txt_emb;
 
-  // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t).
+  // 3. Time vector: t = tmlp(temb(t)); tvec = tproj(t). Once: every leg of the step is at the same time.
   const std::vector<float> tv = temb(t, kTdim, 1e4F, 1e3F);
   std::vector<float> tm(kFeatures), tvec(6 * kFeatures);
   if (Status s = matvec_cached(im.ctx, im.tmlp0, tv.data(), 1, tm.data(), im.step_tv_x, im.step_tv_y); !s.ok()) {
@@ -941,106 +1043,104 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     return std::move(s).take_error();
   }
 
-  // 4. The stream [ctx, cond..., img], assembled below where the blocks read it: the conditioning latents ride through the
-  // same `first` projection and sit between the text and the image tokens, exactly the reference's
-  // torch.cat(reference_tokens + [latents]) (krea2_main.py).
-  std::uint32_t cond_count = 0;
-  for (const CondSpan& s : cond_spans) cond_count += s.grid_h * s.grid_w;
-  if (!cond_tokens.empty() || !cond_spans.empty()) {
-    if (cond_tokens.size() != static_cast<std::size_t>(cond_count) * 64) {
-      return make_error(Errc::InvalidArgument, "dit2d(K2): the conditioning tokens do not match the spans");
-    }
-    if (grid_h == 0 || grid_w == 0) {
-      return make_error(Errc::InvalidArgument, "dit2d(K2): conditioning needs the target grid for its rope");
-    }
-  }
-  const std::uint32_t T_total = L + cond_count + T;
-
-  // The real interleaved 3-axis rope, built once and shared by the blocks. Without a grid the
-  // host smoke test keeps the identity rope it always used. The tables depend only on
-  // (L, grid, cond spans), so they are cached across denoise steps of a job.
-  const h3::RopeTables* rope = nullptr;
-  if (grid_h != 0 && grid_w != 0) {
-    if (static_cast<std::uint64_t>(grid_h) * grid_w != T) {
-      return make_error(Errc::InvalidArgument, "dit2d(K2): the image grid is not the latent's token count");
-    }
-    const bool spans_match = im.rope_key_spans.size() == cond_spans.size() &&
-        std::equal(im.rope_key_spans.begin(), im.rope_key_spans.end(), cond_spans.begin(),
-                   [](const CondSpan& a, const CondSpan& b) { return a.grid_h == b.grid_h && a.grid_w == b.grid_w; });
-    if (!im.cached_rope || im.rope_key_tokens != T_total || im.rope_key_gh != grid_h || im.rope_key_gw != grid_w || !spans_match) {
-      Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w, cond_spans);
-      if (!freqs) return std::move(freqs).take_error();
-      constexpr std::uint32_t kPairs = 64;
-      std::vector<float> cos(static_cast<std::size_t>(T_total) * kPairs), sin(cos.size());
-      for (std::uint32_t i = 0; i < T_total * kPairs; ++i) {
-        cos[i] = freqs.value()[static_cast<std::size_t>(i) * 2];
-        sin[i] = freqs.value()[static_cast<std::size_t>(i) * 2 + 1];
-      }
-      h3::BlockDims rd;
-      rd.hidden = kFeatures;
-      rd.heads = 48;
-      rd.head_dim = 128;
-      rd.ffn = kTxtFfn;
-      rd.rope_pairs = kPairs;
-      Result<h3::RopeTables> made =
-          h3::RopeTables::create(im.ctx, rd, kBlockActivation(), T_total, cos, sin, h3::RopeMode::Interleaved);
-      if (!made) return std::move(made).take_error();
-      im.cached_rope = std::move(made).value();
-      im.rope_key_tokens = T_total;
-      im.rope_key_gh = grid_h;
-      im.rope_key_gw = grid_w;
-      im.rope_key_spans = cond_spans;
-    }
-    rope = &*im.cached_rope;
-  }
-
   // 5. The native K2 blocks with the worker's DoubleSharedModulation (out = tvec + blocks.N.mod.lin).
   // BF16 residual storage selects H3Block's W8A8 path, preserving the checkpoint's INT8 weights
   // instead of expanding every block to F32. Conversion is a device operation, not a host repack.
-  // The two buffers are kept across steps (see Impl::step_input_f32): a per-step hipMalloc/hipFree
-  // pair waits for the queue and serialized the GPU at every step boundary.
   //
   // The stream is assembled in the F32 buffer where the blocks' narrowing reads it: the text rows go up to its head, and the `first`
   // projection writes the reference latents and then the image patches straight into their own rows behind them, [text, ordered
-  // references, image]. Only the tokens cross (a sixty-fourth of the rows they become): the projected rows used to come down to
-  // the host, be packed, and go up again - at 1024 squared the image rows alone were 96 MiB down and as much again up, every step.
-  const std::size_t stream_values = static_cast<std::size_t>(T_total) * kFeatures;
-  if (!im.step_input_f32 || im.step_input_f32->size_bytes() < stream_values * sizeof(float)) {
-    Result<host::Buffer> made = im.ctx.allocate(stream_values * sizeof(float));
-    if (!made) return std::move(made).take_error();
-    im.step_input_f32.emplace(std::move(made).value());
-  }
-  host::Buffer& dev_input = *im.step_input_f32;
-  if (Status s = im.ctx.upload(dev_input, 0, std::as_bytes(std::span<const float>(ctx))); !s.ok()) {
-    return std::move(s).take_error();
-  }
+  // references, image]. Only the tokens cross (a sixty-fourth of the rows they become): the projected rows used to come down to the
+  // host, be packed, and go up again - at 1024 squared the image rows alone were 96 MiB down and as much again up, every step.
+  const DType act = kBlockActivation();
   const std::uint64_t row_bytes = kFeatures * sizeof(float);
-  if (cond_count > 0) {
-    if (Status s = project_rows_into(im.ctx, im.first, cond_tokens, cond_count, im.step_cond_x, dev_input,
-                                     static_cast<std::uint64_t>(L) * row_bytes);
+  std::array<std::size_t, 2> rope_taken{2, 2};  // the rope slot each leg of this step holds (2: none)
+  std::size_t leg_index = 0;
+  for (LegState& leg : legs) {
+    const std::uint32_t T = leg.T, L = leg.L, T_total = leg.total;
+    // The real interleaved 3-axis rope, built once and shared by the blocks. Without a grid the
+    // host smoke test keeps the identity rope it always used. The tables depend only on
+    // (L, grid, cond spans), so they are cached across denoise steps of a job.
+    leg.rope = nullptr;
+    if (grid_h != 0 && grid_w != 0) {
+      if (static_cast<std::uint64_t>(grid_h) * grid_w != T) {
+        return make_error(Errc::InvalidArgument, "dit2d(K2): the image grid is not the latent's token count");
+      }
+      const auto key_is = [&](const RopeSlot& slot) {
+        const bool spans_match = slot.spans.size() == cond_spans.size() &&
+            std::equal(slot.spans.begin(), slot.spans.end(), cond_spans.begin(),
+                       [](const CondSpan& a, const CondSpan& b) { return a.grid_h == b.grid_h && a.grid_w == b.grid_w; });
+        return slot.tables.has_value() && slot.tokens == T_total && slot.gh == grid_h && slot.gw == grid_w && spans_match;
+      };
+      std::size_t at = 2;
+      for (std::size_t k = 0; k < im.rope.size(); ++k) {
+        if (key_is(im.rope[k])) {
+          at = k;
+          break;
+        }
+      }
+      if (at == 2) {
+        // an empty slot first; with both taken, the one no leg of this step holds (the other is a leg's table right now)
+        at = !im.rope[0].tables ? 0 : (!im.rope[1].tables ? 1 : (rope_taken[0] == 0 ? 1 : 0));
+        Result<std::vector<float>> freqs = krea2_rope_table(L, grid_h, grid_w, cond_spans);
+        if (!freqs) return std::move(freqs).take_error();
+        constexpr std::uint32_t kPairs = 64;
+        std::vector<float> cos(static_cast<std::size_t>(T_total) * kPairs), sin(cos.size());
+        for (std::uint32_t i = 0; i < T_total * kPairs; ++i) {
+          cos[i] = freqs.value()[static_cast<std::size_t>(i) * 2];
+          sin[i] = freqs.value()[static_cast<std::size_t>(i) * 2 + 1];
+        }
+        h3::BlockDims rd;
+        rd.hidden = kFeatures;
+        rd.heads = 48;
+        rd.head_dim = 128;
+        rd.ffn = kTxtFfn;
+        rd.rope_pairs = kPairs;
+        Result<h3::RopeTables> made =
+            h3::RopeTables::create(im.ctx, rd, kBlockActivation(), T_total, cos, sin, h3::RopeMode::Interleaved);
+        if (!made) return std::move(made).take_error();
+        im.rope[at] = RopeSlot{std::move(made).value(), T_total, grid_h, grid_w, cond_spans};
+      }
+      leg.rope = &*im.rope[at].tables;
+      rope_taken[leg_index] = at;
+    }
+    const std::size_t stream_values = static_cast<std::size_t>(T_total) * kFeatures;
+    if (!*leg.input || leg.input->value().size_bytes() < stream_values * sizeof(float)) {
+      Result<host::Buffer> made = im.ctx.allocate(stream_values * sizeof(float));
+      if (!made) return std::move(made).take_error();
+      leg.input->emplace(std::move(made).value());
+    }
+    host::Buffer& dev_input = **leg.input;
+    if (Status s = im.ctx.upload(dev_input, 0, std::as_bytes(std::span<const float>(*leg.txt))); !s.ok()) {
+      return std::move(s).take_error();
+    }
+    if (cond_count > 0) {
+      if (Status s = project_rows_into(im.ctx, im.first, cond_tokens, cond_count, im.step_cond_x, dev_input,
+                                       static_cast<std::uint64_t>(L) * row_bytes);
+          !s.ok()) {
+        return std::move(s).take_error();
+      }
+    }
+    if (Status s = project_rows_into(im.ctx, im.first, *leg.img_tokens, T, im.step_patch_x, dev_input,
+                                     static_cast<std::uint64_t>(L + cond_count) * row_bytes);
         !s.ok()) {
       return std::move(s).take_error();
     }
-  }
-  if (Status s = project_rows_into(im.ctx, im.first, img_tokens, T, im.step_patch_x, dev_input,
-                                   static_cast<std::uint64_t>(L + cond_count) * row_bytes);
-      !s.ok()) {
-    return std::move(s).take_error();
-  }
-  im.projected_row_bytes += static_cast<std::uint64_t>(T + cond_count) * row_bytes;
-  const DType act = kBlockActivation();
-  if (act != DType::F32 && (!im.step_stream || im.step_stream->size_bytes() < stream_values * act_bytes(act))) {
-    Result<host::Buffer> made = im.ctx.allocate(stream_values * act_bytes(act));
-    if (!made) return std::move(made).take_error();
-    im.step_stream.emplace(std::move(made).value());
-  }
-  host::Buffer& dev_stream = act == DType::F32 ? dev_input : *im.step_stream;  // nothing to narrow reads the rows as they are
-  if (act != DType::F32) {
-    zethus_op_desc narrow = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T_total, kFeatures);
-    narrow.aux_dtype = ZETHUS_DTYPE_F32;
-    if (Status s = run_op(im.ctx, narrow, {{&dev_input, 0}, {&dev_stream, 0}}); !s.ok()) {
-      return std::move(s).take_error();
+    im.projected_row_bytes += static_cast<std::uint64_t>(T + cond_count) * row_bytes;
+    if (act != DType::F32 && (!*leg.stream || leg.stream->value().size_bytes() < stream_values * act_bytes(act))) {
+      Result<host::Buffer> made = im.ctx.allocate(stream_values * act_bytes(act));
+      if (!made) return std::move(made).take_error();
+      leg.stream->emplace(std::move(made).value());
     }
+    leg.rows = &dev_input;  // nothing to narrow reads the rows as they are
+    if (act != DType::F32) {
+      leg.rows = &**leg.stream;
+      zethus_op_desc narrow = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::BF16, T_total, kFeatures);
+      narrow.aux_dtype = ZETHUS_DTYPE_F32;
+      if (Status s = run_op(im.ctx, narrow, {{&dev_input, 0}, {leg.rows, 0}}); !s.ok()) {
+        return std::move(s).take_error();
+      }
+    }
+    ++leg_index;
   }
   host_seconds("host: run setup", run_begun);
   const auto loop_begun = std::chrono::steady_clock::now();
@@ -1096,13 +1196,17 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
     for (std::size_t j = 0; j < mod.size(); ++j) mod[j] = tvec[j] + im.block_mod_lin[i][j];
     const std::vector<float> row = native_mod_row(double_modulation(mod));
     if (row.empty()) return make_error(Errc::Corrupt, "dit2d(K2): a modulation row is not 6 * features");
-    DitBlockIO io;
-    io.hidden = &dev_stream;
-    io.tokens = T_total;
-    io.modulation_row = &row;
-    if (rope != nullptr) io.rope = rope;
-    Result<DitBlockResult> r = im.block->run(io);
-    if (!r) return std::move(r).take_error();
+    // The block is loaded (and adapted) once, and every leg runs through it on its own stream, length and rope; leg-major would
+    // load it once a leg (handoff Section 4, item 5). Each leg is the arithmetic it always was, in the order it always ran.
+    for (const LegState& leg : legs) {
+      DitBlockIO io;
+      io.hidden = leg.rows;
+      io.tokens = leg.total;
+      io.modulation_row = &row;
+      io.rope = leg.rope;
+      Result<DitBlockResult> r = im.block->run(io);
+      if (!r) return std::move(r).take_error();
+    }
     // The next block is streamed (every block after a pinned one is, and so is every one after a streamed one) and is not the one
     // already in the streaming slot (a bank's last set holds the step's first streamed block on the first step): its weights go up
     // now, into the set the block before this one
@@ -1134,55 +1238,57 @@ Result<std::vector<float>> K2DiT::run(const std::vector<float>& img_tokens, cons
   host_seconds("host: block loop", loop_begun);
   // 6. The final norm/modulation and projection consume the image suffix in place on the device.
   // Keep the worker's two affine steps (and their rounding) instead of algebraically folding them.
-  if (Status s = im.device.ensure_final(im.ctx, T); !s.ok()) return std::move(s).take_error();
-  if (Status s = ensure_dev_vector(im.ctx, im.last_norm, im.dev_last_norm); !s.ok()) return std::move(s).take_error();
-  const std::uint64_t image_offset =
-      static_cast<std::uint64_t>(L + cond_count) * kFeatures * act_bytes(act);
-  if (Status s = zero_center_rms_norm(im.ctx, {&dev_stream, image_offset}, {&*im.device.last_y, 0}, T,
-                                      kFeatures, *im.dev_last_norm, act);
-      !s.ok()) {
-    return std::move(s).take_error();
-  }
-  std::vector<float> modulation(2 * kFeatures);
-  for (std::uint32_t j = 0; j < kFeatures; ++j) {
-    modulation[j] = tm[j] + im.last_mod_lin[j];
-    modulation[kFeatures + j] = tm[j] + im.last_mod_lin[kFeatures + j];
-  }
-  if (Status s = im.ctx.upload(*im.device.last_mod, 0, std::as_bytes(std::span<const float>(modulation))); !s.ok()) {
-    return std::move(s).take_error();
-  }
-  zethus_op_desc modulate = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, act, T, kFeatures);
-  modulate.aux_dtype = ZETHUS_DTYPE_F32;
-  modulate.flags = ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
-  if (Status s = run_op(im.ctx, modulate,
-                        {{&*im.device.last_y, 0}, {&*im.device.last_y, 0}, {&*im.device.last_mod, 0},
-                         {&*im.device.last_mod, kFeatures * sizeof(float)}});
-      !s.ok()) {
-    return std::move(s).take_error();
-  }
-  if (act != DType::F32) {
-    zethus_op_desc widen = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, kFeatures);
-    widen.aux_dtype = ZETHUS_DTYPE_BF16;
-    if (Status s = run_op(im.ctx, widen, {{&*im.device.last_y, 0}, {&*im.device.last_y_f32, 0}}); !s.ok()) {
+  for (LegState& leg : legs) {
+    const std::uint32_t T = leg.T;
+    if (Status s = im.device.ensure_final(im.ctx, T); !s.ok()) return std::move(s).take_error();
+    if (Status s = ensure_dev_vector(im.ctx, im.last_norm, im.dev_last_norm); !s.ok()) return std::move(s).take_error();
+    const std::uint64_t image_offset = static_cast<std::uint64_t>(leg.total - T) * kFeatures * act_bytes(act);
+    if (Status s = zero_center_rms_norm(im.ctx, {leg.rows, image_offset}, {&*im.device.last_y, 0}, T,
+                                        kFeatures, *im.dev_last_norm, act);
+        !s.ok()) {
       return std::move(s).take_error();
     }
-  } else {
-    zethus_op_desc widen = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, kFeatures);
-    widen.aux_dtype = ZETHUS_DTYPE_F32;
-    if (Status s = run_op(im.ctx, widen, {{&*im.device.last_y, 0}, {&*im.device.last_y_f32, 0}}); !s.ok()) {
+    std::vector<float> modulation(2 * kFeatures);
+    for (std::uint32_t j = 0; j < kFeatures; ++j) {
+      modulation[j] = tm[j] + im.last_mod_lin[j];
+      modulation[kFeatures + j] = tm[j] + im.last_mod_lin[kFeatures + j];
+    }
+    if (Status s = im.ctx.upload(*im.device.last_mod, 0, std::as_bytes(std::span<const float>(modulation))); !s.ok()) {
       return std::move(s).take_error();
     }
-  }
-  if (Status s = device_linear(im.ctx, im.last_linear, {&*im.device.last_y_f32, 0}, T, {&*im.device.last_out, 0});
-      !s.ok()) {
-    return std::move(s).take_error();
-  }
-  std::vector<float> out(static_cast<std::size_t>(T) * 64);
-  if (Status s = im.ctx.download(*im.device.last_out, 0, std::as_writable_bytes(std::span<float>(out))); !s.ok()) {
-    return std::move(s).take_error();
+    zethus_op_desc modulate = zethus::ltx25::detail::op_desc(ZETHUS_OP_ROW_NORM, act, T, kFeatures);
+    modulate.aux_dtype = ZETHUS_DTYPE_F32;
+    modulate.flags = ZETHUS_ROWNORM_SCALE | ZETHUS_ROWNORM_SCALE_PLUS_ONE | ZETHUS_ROWNORM_SHIFT;
+    if (Status s = run_op(im.ctx, modulate,
+                          {{&*im.device.last_y, 0}, {&*im.device.last_y, 0}, {&*im.device.last_mod, 0},
+                           {&*im.device.last_mod, kFeatures * sizeof(float)}});
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    if (act != DType::F32) {
+      zethus_op_desc widen = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, kFeatures);
+      widen.aux_dtype = ZETHUS_DTYPE_BF16;
+      if (Status s = run_op(im.ctx, widen, {{&*im.device.last_y, 0}, {&*im.device.last_y_f32, 0}}); !s.ok()) {
+        return std::move(s).take_error();
+      }
+    } else {
+      zethus_op_desc widen = zethus::ltx25::detail::op_desc(ZETHUS_OP_CONVERT_ROWS, DType::F32, T, kFeatures);
+      widen.aux_dtype = ZETHUS_DTYPE_F32;
+      if (Status s = run_op(im.ctx, widen, {{&*im.device.last_y, 0}, {&*im.device.last_y_f32, 0}}); !s.ok()) {
+        return std::move(s).take_error();
+      }
+    }
+    if (Status s = device_linear(im.ctx, im.last_linear, {&*im.device.last_y_f32, 0}, T, {&*im.device.last_out, 0});
+        !s.ok()) {
+      return std::move(s).take_error();
+    }
+    leg.out.resize(static_cast<std::size_t>(T) * 64);
+    if (Status s = im.ctx.download(*im.device.last_out, 0, std::as_writable_bytes(std::span<float>(leg.out))); !s.ok()) {
+      return std::move(s).take_error();
+    }
   }
   host_seconds("host: run total", run_begun);
-  return out;
+  return {};
 }
 
 void K2DiT::release_transient() {
@@ -1208,9 +1314,9 @@ void K2DiT::release_transient() {
   im.step_patch_x.reset();
   im.step_tv_x.reset(); im.step_tv_y.reset();
   im.step_cond_x.reset();
-  im.step_input_f32.reset(); im.step_stream.reset();
+  for (std::optional<host::Buffer>& buffer : im.leg_input) buffer.reset();
+  for (std::optional<host::Buffer>& buffer : im.leg_stream) buffer.reset();
   im.prepared.clear();  // a job's contexts are its own: the next job prepares its
-  im.prepared.shrink_to_fit();
   if (im.block) (void)im.block->release_scratch();
 }
 

@@ -1052,13 +1052,19 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   // reports the difference.
   Residency residency = Residency::Full;
   std::uint32_t blocks_streamed = 0;
-  std::uint64_t tail_prefetches_before = 0, tail_reloads_before = 0, projected_before = 0;
+  std::uint64_t tail_prefetches_before = 0, tail_reloads_before = 0, projected_before = 0, block_major_before = 0;
+  // A guided Krea job with a streamed tail can run each step's two legs block-major (K2DiT::run_pair under ZETHUS_CFG_BLOCK_MAJOR, a
+  // diagnostic): every streamed block goes up once a step instead of once a leg. With every block resident there is no transfer to
+  // save, and the second leg's stream would be paid for nothing, so such a job keeps the leg-major way whatever the knob says.
+  bool legs_block_major = false;
   if (krea && model.krea_dit) {
     residency = model.krea_dit->residency();
     blocks_streamed = model.krea_dit->streamed_block_count();
     tail_prefetches_before = model.krea_dit->tail_prefetch_count();
     tail_reloads_before = model.krea_dit->tail_reload_count();
     projected_before = model.krea_dit->projected_row_bytes();
+    block_major_before = model.krea_dit->block_major_step_count();
+    legs_block_major = legs_run_block_major(cfg, model.krea_dit->cfg_block_major(), blocks_streamed);
   }
 
   emit_vram(ctx.value());
@@ -1145,16 +1151,30 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
       if (krea) return model.krea_dit.value().run(latent.value(), states, t, gh, gw, cond_tokens, cond_spans);
       return model.qwen_dit.value().run(latent.value(), states, gh, gw, t);
     };
-    Result<std::vector<float>> velocity = predict(text);
-    if (!velocity) return std::move(velocity).take_error();
-    if (cfg) {
-      Result<std::vector<float>> negative = predict(negative_text_hidden);
-      if (!negative) return std::move(negative).take_error();
-      for (std::size_t i = 0; i < velocity->size(); ++i) {
-        (*velocity)[i] = negative.value()[i] + job.guide_scale * ((*velocity)[i] - negative.value()[i]);
+    std::vector<float> velocity, negative;
+    if (legs_block_major) {
+      // both legs of the step through the blocks together: the same two runs, each block loaded once
+      Result<K2DiT::CfgStep> both =
+          model.krea_dit->run_pair(latent.value(), text, negative_text_hidden, t, gh, gw, cond_tokens, cond_spans);
+      if (!both) return std::move(both).take_error();
+      velocity = std::move(both->positive);
+      negative = std::move(both->negative);
+    } else {
+      Result<std::vector<float>> guided = predict(text);
+      if (!guided) return std::move(guided).take_error();
+      velocity = std::move(guided).value();
+      if (cfg) {
+        Result<std::vector<float>> unguided = predict(negative_text_hidden);
+        if (!unguided) return std::move(unguided).take_error();
+        negative = std::move(unguided).value();
       }
     }
-    models::dit2d::euler_update(*latent, *velocity, t, sigmas[step + 1]);
+    if (cfg) {  // the same Euler merge either way: the guidance is not the traversal's to change
+      for (std::size_t i = 0; i < velocity.size(); ++i) {
+        velocity[i] = negative[i] + job.guide_scale * (velocity[i] - negative[i]);
+      }
+    }
+    models::dit2d::euler_update(*latent, velocity, t, sigmas[step + 1]);
     const double step_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - step_begun).count();
     if (callbacks.step) callbacks.step(static_cast<std::uint32_t>(step + 1), total_steps, step_s);
     emit_vram(ctx.value());
@@ -1163,10 +1183,12 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   host::trace_mark("denoise_done");
   const std::uint64_t live_at_denoise_end = cache_enabled ? cached_model().live_bytes() : 0;
   std::uint64_t tail_prefetches = 0, tail_reloads = 0, projected_row_bytes = 0;  // the job's own, read while the model is still here
+  std::uint64_t cfg_block_major_steps = 0;
   if (krea && model.krea_dit) {
     tail_prefetches = model.krea_dit->tail_prefetch_count() - tail_prefetches_before;
     tail_reloads = model.krea_dit->tail_reload_count() - tail_reloads_before;
     projected_row_bytes = model.krea_dit->projected_row_bytes() - projected_before;
+    cfg_block_major_steps = model.krea_dit->block_major_step_count() - block_major_before;
   }
   // The transformer's stage is its load and its ladder together; what follows (the decoder's buffers) is the decoder's.
   StageLog::merge(dit_route, stage_log.end("transformer", "denoise"));
@@ -1314,6 +1336,7 @@ Result<PipelineOutcome> Dit2dPipeline::run(const PipelineJob& job, const CancelF
   outcome.tail_prefetches = tail_prefetches;
   outcome.tail_reloads = tail_reloads;
   outcome.projected_row_bytes = projected_row_bytes;
+  outcome.cfg_block_major_steps = cfg_block_major_steps;
   outcome.duration_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begun).count();
   outcome.peak_memory_bytes = peak_bytes;
   outcome.format = "png";

@@ -1132,3 +1132,73 @@ ZT_TEST(dit2d_pipeline, a_krea_job_with_references_keeps_their_order_and_says_wh
   ZT_REQUIRE_EQ(both.projected, std::uint64_t{2} * (8 + 16) * row);
   ZT_REQUIRE_EQ(one.projected, std::uint64_t{2} * (8 + 8) * row);
 }
+
+// A guided Krea job with a streamed tail can run each step's two legs block-major (ZETHUS_CFG_BLOCK_MAJOR, a diagnostic: off until a
+// device receipt has shown the gain): every streamed block goes up once a step instead of once a leg, and the picture is the same file
+// to the byte. The job's record says how many steps ran that way - none without the knob, every denoise step with it.
+ZT_TEST(dit2d_pipeline, a_guided_krea_job_with_a_streamed_tail_can_run_its_legs_block_major_and_is_the_same_picture) {
+  const MockMemory mock_memory("8192");
+  const models::dit2d::FamilySpec* spec = models::dit2d::find_family("krea_noct");
+  ZT_REQUIRE(spec != nullptr);
+  const std::filesystem::path root(ZETHUS_REPO_ROOT_DIR);
+  core::dit2d::PipelineFiles files;
+  files.transformer = root / "ckpts" / "krea" / "KreaNoct_V4_int8_convrot.safetensors";
+  files.vae = root / "ckpts" / "qwen_2_1" / "qwen_vae.safetensors";
+  files.plugin_dir = ZETHUS_BIN_DIR;
+  files.backend = "mock";
+  core::dit2d::Dit2dPipeline pipe(files, *spec);
+
+  core::dit2d::PipelineJob job;
+  job.family = "krea_noct";
+  job.width = 32;
+  job.height = 32;
+  job.steps = 2;
+  job.seed = 42;
+  job.text_tokens = 3;
+  job.text_hidden.assign(static_cast<std::size_t>(job.text_tokens) * 12 * 2560, 0.02F);
+  job.negative_text_hidden.assign(std::size_t{2} * 12 * 2560, -0.01F);  // a shorter negative leg
+  job.guide_scale = 2.0F;
+  job.block_count = 2;  // more than the mock's zero budget holds: the second block streams through the born set every leg
+  const auto render = [&](const char* name, core::dit2d::PipelineOutcome& seen) {
+    const std::filesystem::path out_file = zt::scratch_dir() / name;
+    std::error_code ec;
+    std::filesystem::remove(out_file, ec);
+    job.output_file = out_file;
+    const Result<core::dit2d::PipelineOutcome> res = pipe.run(job, {});
+    ZT_REQUIRE_OK(res);
+    seen = res.value();
+    std::ifstream in(out_file, std::ios::binary);
+    ZT_REQUIRE(in.good());
+    return std::vector<char>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  };
+  core::dit2d::PipelineOutcome leg_major, block_major;
+  std::vector<char> legs, blocks;
+  {
+    const ProcessVariable off("ZETHUS_CFG_BLOCK_MAJOR", "");
+    legs = render("dit2d_krea_cfg_leg_major.png", leg_major);
+  }
+  {
+    const ProcessVariable on("ZETHUS_CFG_BLOCK_MAJOR", "1");
+    blocks = render("dit2d_krea_cfg_block_major.png", block_major);
+  }
+  ZT_CHECK_EQ(leg_major.blocks_streamed, 2u);  // the tail streams: that is what the traversal is for
+  ZT_CHECK_EQ(block_major.blocks_streamed, 2u);
+  ZT_CHECK_EQ(leg_major.cfg_block_major_steps, std::uint64_t{0});
+  ZT_CHECK_EQ(block_major.cfg_block_major_steps, std::uint64_t{2});
+  if (blocks != legs) {
+    zt::record_failure(__FILE__, __LINE__, "the block-major guided job is not the leg-major one's picture");
+  }
+}
+
+// The rule for whether a Krea job's steps run their two legs block-major, named and proved apart from any run: a guided job, the
+// knob on, and a tail to stream - all three, and nothing else. With every block resident there is no transfer to save and the second
+// leg's stream would be paid for nothing; without guidance there are not two legs; and without the knob the verified way stays.
+ZT_TEST(dit2d_pipeline, legs_run_block_major_only_for_a_guided_job_with_a_streamed_tail_under_the_knob) {
+  using core::dit2d::legs_run_block_major;
+  ZT_CHECK(legs_run_block_major(true, true, 2));
+  ZT_CHECK(legs_run_block_major(true, true, 12));
+  ZT_CHECK(!legs_run_block_major(true, true, 0));   // full residency: nothing to save
+  ZT_CHECK(!legs_run_block_major(false, true, 2));  // no guidance: one leg
+  ZT_CHECK(!legs_run_block_major(true, false, 2));  // the knob off: the verified way
+  ZT_CHECK(!legs_run_block_major(false, false, 0));
+}

@@ -846,3 +846,133 @@ ZT_TEST(dit2d_k2_dit, the_projected_rows_stay_on_the_card_in_the_order_text_refe
   ZT_REQUIRE_EQ(dit.value().projected_row_bytes() - counted_plain, picture_rows);
 }
 
+// A CFG step's two legs, block-major (handoff Section 4, item 5, K2DiT::run_pair): every block is loaded once and runs both legs on
+// their own stream, length and rope, where leg-major (run, then run) loads every streamed block once a leg. With two of three blocks
+// resident (a tail through the second's set) and with the born set alone, both ways give the same bits, leg for leg, with legs of
+// different lengths, and each context is prepared once either way. The DiT's own ledger says what was saved over two steps: two
+// streamed blocks reloaded 7 times leg-major and 3 times block-major (the born set counts once either way), and three streamed blocks
+// 11 against 5. (A DiT with every block resident has nothing to reload either way, and the pipeline never asks it to: that rule has its
+// own case in the pipeline suite.) The traversal is off unless the knob says so (a diagnostic: no default before a device receipt).
+ZT_TEST(dit2d_k2_dit, cfg_legs_block_major_load_each_streamed_block_once_a_step_and_are_the_leg_major_bits) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t T = 2, L = 2, Ln = 3;  // the negative leg is longer: its stream and its rope are its own
+  constexpr std::uint32_t gh = 1, gw = 2;        // a 1x2 grid: the real rope, a table per length
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+  std::vector<float> negative(static_cast<std::size_t>(Ln) * 12 * 2560, -0.01F);
+  for (std::size_t i = 0; i < negative.size(); i += 97) negative[i] = 0.02F;
+
+  struct Ledger {
+    std::vector<float> positive, negative;
+    std::uint32_t streamed{0};
+    std::uint64_t reloads{0}, prefetches{0}, encodes{0}, block_major_steps{0};
+    bool knob{false};
+  };
+  const auto read = [&](const K2DiT& dit, Ledger& l) {
+    l.streamed = dit.streamed_block_count();
+    l.reloads = dit.tail_reload_count();
+    l.prefetches = dit.tail_prefetch_count();
+    l.encodes = dit.text_encode_count();
+    l.block_major_steps = dit.block_major_step_count();
+    l.knob = dit.cfg_block_major();
+  };
+  // leg-major: run, then run, twice (what a CFG step was)
+  const auto leg_major = [&](std::uint64_t budget) {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, budget);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run(img, context, 0.8, gh, gw));
+    ZT_REQUIRE_OK(dit.value().run(img, negative, 0.8, gh, gw));
+    Result<std::vector<float>> p = dit.value().run(img, context, 0.4, gh, gw);
+    ZT_REQUIRE_OK(p);
+    Result<std::vector<float>> n = dit.value().run(img, negative, 0.4, gh, gw);
+    ZT_REQUIRE_OK(n);
+    Ledger l;
+    l.positive = std::move(p).value();
+    l.negative = std::move(n).value();
+    read(dit.value(), l);
+    return l;
+  };
+  // block-major: each step's two legs through the blocks together
+  const auto block_major = [&](std::uint64_t budget) {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 3, nullptr, budget);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run_pair(img, context, negative, 0.8, gh, gw));
+    Result<K2DiT::CfgStep> second = dit.value().run_pair(img, context, negative, 0.4, gh, gw);
+    ZT_REQUIRE_OK(second);
+    Ledger l;
+    l.positive = std::move(second->positive);
+    l.negative = std::move(second->negative);
+    read(dit.value(), l);
+    return l;
+  };
+
+  struct Case {
+    const char* name;
+    std::uint64_t budget;
+    std::uint32_t streamed;
+    std::uint64_t leg_reloads, block_reloads;
+  };
+  const std::uint64_t two = budget_holding(2);
+  const Case cases[] = {
+      {"partial", two, 2, 7, 3},
+      {"streaming", 0, 3, 11, 5},
+  };
+  for (const Case& c : cases) {
+    const Ledger legs = leg_major(c.budget);
+    const Ledger blocks = block_major(c.budget);
+    ZT_REQUIRE_EQ(legs.streamed, c.streamed);
+    ZT_CHECK_EQ(blocks.streamed, legs.streamed);
+    ZT_CHECK_EQ(legs.reloads, c.leg_reloads);
+    ZT_CHECK_EQ(blocks.reloads, c.block_reloads);
+    ZT_CHECK_EQ(legs.encodes, std::uint64_t{2});  // each context once, both ways
+    ZT_CHECK_EQ(blocks.encodes, std::uint64_t{2});
+    ZT_CHECK_EQ(legs.block_major_steps, std::uint64_t{0});
+    ZT_CHECK_EQ(blocks.block_major_steps, std::uint64_t{2});
+    ZT_CHECK(!legs.knob && !blocks.knob);  // off unless the knob says so
+    ZT_CHECK_EQ(legs.prefetches, std::uint64_t{0});
+    ZT_CHECK_EQ(blocks.prefetches, std::uint64_t{0});
+    if (blocks.positive != legs.positive || blocks.negative != legs.negative) {
+      zt::record_failure(__FILE__, __LINE__,
+                         strf("%s residency: the block-major legs are not the leg-major ones (%zu against %zu values, %zu against %zu)",
+                              c.name, blocks.positive.size(), legs.positive.size(), blocks.negative.size(), legs.negative.size()));
+    }
+  }
+
+  // The two rope slots: when both hold other lengths' tables and neither leg of this step holds one, a leg's table is never made
+  // into the slot the other leg of the step has just taken. The pair that follows two other lengths is what a fresh DiT gives.
+  {
+    const std::vector<float> other4(static_cast<std::size_t>(4) * 12 * 2560, 0.03F);
+    const std::vector<float> other5(static_cast<std::size_t>(5) * 12 * 2560, -0.03F);
+    Result<K2DiT> primed = K2DiT::create(ctx, file.value(), 1, nullptr, 0);
+    ZT_REQUIRE_OK(primed);
+    ZT_REQUIRE_OK(primed.value().run_pair(img, other4, other5, 0.8, gh, gw));  // both slots hold other lengths now
+    Result<K2DiT::CfgStep> after = primed.value().run_pair(img, context, negative, 0.4, gh, gw);
+    ZT_REQUIRE_OK(after);
+    Result<K2DiT> fresh = K2DiT::create(ctx, file.value(), 1, nullptr, 0);
+    ZT_REQUIRE_OK(fresh);
+    Result<K2DiT::CfgStep> plain = fresh.value().run_pair(img, context, negative, 0.4, gh, gw);
+    ZT_REQUIRE_OK(plain);
+    if (after->positive != plain->positive || after->negative != plain->negative) {
+      zt::record_failure(__FILE__, __LINE__, "after two other lengths, a CFG step's legs are not a fresh DiT's");
+    }
+  }
+
+  // the knob is read when the DiT is made: "1" and nothing else
+  {
+    const ProcessVariable on("ZETHUS_CFG_BLOCK_MAJOR", "1");
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1, nullptr, 0);
+    ZT_REQUIRE_OK(dit);
+    ZT_CHECK(dit.value().cfg_block_major());
+    ZT_CHECK_EQ(dit.value().streamed_block_count(), 1u);
+  }
+  {
+    const ProcessVariable other("ZETHUS_CFG_BLOCK_MAJOR", "true");
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 1, nullptr, 0);
+    ZT_REQUIRE_OK(dit);
+    ZT_CHECK(!dit.value().cfg_block_major());
+  }
+}
