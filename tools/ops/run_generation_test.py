@@ -2028,8 +2028,8 @@ def main() -> int:
                          f"{LORA_WEIGHT_RANGE[0]} to {LORA_WEIGHT_RANGE[1]} (default 1.0); the receipt checks that the engine reports "
                          "the adapters attached, at those strengths, in that order (a refused request gets a receipt too)")
     ap.add_argument("--cancel-at", default="", metavar="STATUS:STEP",
-                    help="cancel once a progress event with this status reaches this step (enhancing:20, denoising:3, loading:2) "
-                         "and verify the job ends as cancelled")
+                    help="cancel once a progress event with this status reaches this step (the status is the phase the core reports, "
+                         "the words in the receipt's step_progress_phases: denoise:3, cold_load:1) and verify the job ends as cancelled")
     ap.add_argument("--cancel-delay-ms", type=float, default=0.0,
                     help="delay in milliseconds after the trigger event before sending the cancel request")
     ap.add_argument("--save-previews", action="store_true",

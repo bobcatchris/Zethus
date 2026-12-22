@@ -1207,13 +1207,15 @@ Status K2DiT::Impl::run_legs(std::span<LegState> legs, double t, std::uint32_t g
       Result<DitBlockResult> r = im.block->run(io);
       if (!r) return std::move(r).take_error();
     }
-    // The next block is streamed (every block after a pinned one is, and so is every one after a streamed one) and is not the one
-    // already in the streaming slot (a bank's last set holds the step's first streamed block on the first step): its weights go up
-    // now, into the set the block before this one
-      // (read, behind the mark after that run (standby_reader_mark; the set was never read before the first prefetch), so the copy runs
-      // while nothing reads it and the device is still on this block). The second set is one block more on the card, and it is made
-      // only from what the device has free when it is first needed: without a whole set free, the original sequence from here on.
-    if (im.tail_ahead && idx + 1 < im.block_total && idx + 1 != im.loaded_block) {
+    // The next block is one the streaming slot has to hold - every block after the last pinned one - and is not the one already in it
+    // (a bank's last set holds the step's first streamed block on the first step). A pinned block is on the card already and is never
+    // staged: the first form of this asked only whether the next block was the one in the slot, and staged every pinned block too (431
+    // staged blocks for an eight-step guided job on the card whose tail was three, 2026-12-21, each a block's weights copied for nothing,
+    // and 41% more time a step). Its weights go up now, into the set the block before this one
+    // (read, behind the mark after that run (standby_reader_mark; the set was never read before the first prefetch), so the copy runs
+    // while nothing reads it and the device is still on this block). The second set is one block more on the card, and it is made
+    // only from what the device has free when it is first needed: without a whole set free, the original sequence from here on.
+    if (im.tail_ahead && idx + 1 >= pinned_count && idx + 1 < im.block_total && idx + 1 != im.loaded_block) {
       if (!im.tail_set_made) {
         std::uint64_t free_bytes = 0;
         if (Result<host::DeviceInfo> info = im.ctx.info(); info) free_bytes = info.value().free_memory_bytes;

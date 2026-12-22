@@ -366,6 +366,58 @@ ZT_TEST(dit2d_k2_dit, the_tail_streams_ahead_of_its_run_and_is_the_serial_tail_b
   }
 }
 
+// The tail is staged ahead only where there is a tail. With three of four blocks resident (two pinned and two streamed through the third's
+// set), a step stages its two streamed blocks and nothing else: the first run stages the second behind the first's run, and from the second
+// step on the first goes up behind the last pinned block's run. A pinned block is on the card already. The first form of the staging asked
+// only whether the next block was the one in the streaming slot, so it staged every pinned block too: four hundred and thirty-one staged
+// blocks for an eight-step guided job on the card whose tail was three (2026-12-21), each one a block's weights copied for nothing.
+ZT_TEST(dit2d_k2_dit, only_the_streamed_blocks_are_staged_ahead_never_a_pinned_one) {
+  const MockDevice device;
+  Result<SafetensorsFile> file = SafetensorsFile::open(kK2Checkpoint);
+  ZT_REQUIRE_OK(file);
+  host::Context ctx = mock_context();
+  constexpr std::uint32_t T = 2, L = 2;
+  std::vector<float> img(static_cast<std::size_t>(T) * 64);
+  for (std::size_t i = 0; i < img.size(); ++i) img[i] = 0.02F * (static_cast<float>(i % 5) - 2.0F);
+  const std::vector<float> context(static_cast<std::size_t>(L) * 12 * 2560, 0.01F);
+  const std::uint64_t three = budget_holding(3);  // three of four blocks resident: two pinned, two streamed
+
+  const auto two_steps = [&]() {
+    Result<K2DiT> dit = K2DiT::create(ctx, file.value(), 4, nullptr, three);
+    ZT_REQUIRE_OK(dit);
+    ZT_REQUIRE_OK(dit.value().run(img, context, 0.8));  // a step before: the tail has been through once
+    Result<std::vector<float>> out = dit.value().run(img, context, 0.4);
+    ZT_REQUIRE_OK(out);
+    TailLedger ledger;
+    ledger.out = std::move(out).value();
+    ledger.resident = dit.value().resident_block_count();
+    ledger.streamed = dit.value().streamed_block_count();
+    ledger.prefetches = dit.value().tail_prefetch_count();
+    ledger.reloads = dit.value().tail_reload_count();
+    return ledger;
+  };
+  TailLedger serial, ahead;
+  {
+    const ProcessVariable off("ZETHUS_TAIL_PREFETCH", "");
+    serial = two_steps();
+  }
+  {
+    const ProcessVariable on("ZETHUS_TAIL_PREFETCH", "1");
+    ahead = two_steps();
+  }
+  ZT_REQUIRE_EQ(ahead.resident, std::uint32_t{3});
+  ZT_REQUIRE_EQ(ahead.streamed, std::uint32_t{2});
+  ZT_CHECK_EQ(serial.resident, ahead.resident);
+  ZT_CHECK_EQ(serial.streamed, ahead.streamed);
+  ZT_CHECK_EQ(serial.prefetches, std::uint64_t{0});
+  ZT_CHECK_EQ(serial.reloads, std::uint64_t{3});  // two streamed blocks over two steps, the first load not a reload
+  ZT_CHECK_EQ(ahead.prefetches, std::uint64_t{3});  // one behind the first streamed block's run, then two a step
+  ZT_CHECK_EQ(ahead.reloads, std::uint64_t{0});
+  if (ahead.out != serial.out) {
+    zt::record_failure(__FILE__, __LINE__, "three of four resident: the tail staged ahead is not the serial tail");
+  }
+}
+
 // The second set the tail streams ahead into is one block more on the card, and it is taken only from what the device has free when
 // the first prefetch would make it (the born set's layers and vectors measured, not a share of the bank's budget). A card that holds the
 // model and its working set but not a second set keeps the serial tail from the first step on, without asking again: the model is whole
