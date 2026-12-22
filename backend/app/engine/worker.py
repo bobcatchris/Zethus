@@ -701,6 +701,11 @@ class EngineWorker:
         # reading + uploading the enhancer's weights, which the core reloads for every job
         if res.get("load_seconds") is not None:
             out["load_seconds"] = res["load_seconds"]
+        # what the core says about the rewrite (handoff Section 5): whether the model rewrote anything, and the reasoning block's
+        # counts and how it ended - counts, never its text. A core built before the field says none of it.
+        for key in ("rewritten", "thinking_tokens", "answer_tokens", "thinking_end", "decoder"):
+            if key in res:
+                out[key] = res[key]
         return out
 
     def _benchmark_gemm(self, flag: threading.Event) -> dict:

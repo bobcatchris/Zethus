@@ -810,6 +810,8 @@ class GenerateRequest(BaseModel):
     base_image_url: str | None = Field(None, description="inpaint: the picture the mask covers (data URL or /outputs/... "
                                                          "URL). The job is sized to this picture; `resolution` is ignored")
     prompt_enhancer: Literal["", "T"] = Field("", description="Prompt+ (image models): '' = off, 'T' = rewrite the text prompt before rendering")
+    # Prompt+'s reasoning allowance when prompt_enhancer is 'T' (handoff Section 5): omitted = the family's own, 0 = no thinking.
+    prompt_enhancer_thinking: int | None = Field(None, ge=0, le=512)
     rgba: bool = Field(False, description="image models: keep the generated alpha channel (transparent-background PNG)")
     # --- conditioning rack (owner msg-010) ---
     image_end_b64: str | None = Field(None, description="last frame of the clip (data URL): first/last-frame video")
@@ -917,6 +919,9 @@ class EnhanceRequest(BaseModel):
     seed: int | None = 42
     # Z-648: the clip length the writer is told (a video family only); omitted, no length is written
     duration_seconds: float | None = Field(None, gt=0, le=120.0)
+    # The reasoning allowance the rewrite is given (handoff Section 5): omitted = the family's own, 0 = no thinking. Only a request
+    # that names one carries it on; the ceiling is the core's (kMaxThinkingTokens), which it also advertises as a capability.
+    thinking_tokens: int | None = Field(None, ge=0, le=512)
 
 
 class SettingsRequest(BaseModel):
@@ -2201,6 +2206,8 @@ async def generate(req: GenerateRequest):
                "image_b64": req.image_b64, "image_path": req.image_path,
                "mask_png": req.mask_png, "base_image_url": req.base_image_url,
                "prompt_enhancer": req.prompt_enhancer, "rgba": req.rgba,
+               # handoff Section 5: only a request that names a thinking allowance carries the key (0 included: it means "no thinking")
+               **({"thinking_tokens": req.prompt_enhancer_thinking} if req.prompt_enhancer_thinking is not None else {}),
                # conditioning rack (Z-051)
                "image_end_b64": req.image_end_b64, "image_end_path": req.image_end_path,
                "guide_frames": req.guide_frames, "guide_mode": req.guide_mode,
@@ -2269,6 +2276,8 @@ def enhance_queue_job(req: EnhanceRequest, job_id: str) -> tuple[dict, str, str]
         "duration_seconds": req.duration_seconds,
         "family": family,
         "generation_kind": kind,
+        # the thinking allowance, presence-aware: 0 is "no thinking"; only a request that names one carries it
+        **({"thinking_tokens": req.thinking_tokens} if req.thinking_tokens is not None else {}),
     }, family, kind
 
 
@@ -2306,6 +2315,10 @@ async def enhance_prompt_endpoint(req: EnhanceRequest, response: Response):
             "status": "completed",
             "enhanced_prompt": result.get("text", ""),
             "seconds": result.get("seconds", 0.0),
+            # what the core says about the rewrite (handoff Section 5): whether the model rewrote anything (false: `enhanced_prompt`
+            # is the prompt as it came) and the reasoning block's counts. Absent when a core built before the field answered.
+            **{key: result[key] for key in ("rewritten", "thinking_tokens", "answer_tokens", "thinking_end", "decoder")
+               if key in result},
             # the core names a picture it did not read (native enhancer is text-only); say so to the caller
             "note": result.get("note", ""),
             "last_stage": (state.hub.job_progress(job_id) or {}).get("stage", ""),

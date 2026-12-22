@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
 import { DEFAULT_CLIP_SECONDS, normalizeClipSeconds } from "@/lib/clipLength";
 import type { ResolutionTier } from "@/lib/imageShape";
+import { isPromptPlusThinking, type PromptPlusThinking } from "@/lib/promptPlusThinking";
 import { normalizeStyleIds, toggleStyleId } from "@/lib/stylePresets";
 import { CAMERA_MOTIONS, type CameraMotion } from "@/types/canvas";
 
@@ -56,6 +57,11 @@ interface ComposerStoreState {
   clipSeconds: number;
   /** Prompt+: rewrite the prompt before rendering (image models). */
   promptPlus: boolean;
+  /**
+   * The reasoning allowance a Prompt+ rewrite is given (handoff Section 5): the family's own, none, or a brief pass. Persisted
+   * like the toggle beside it; it is a preference about how the rewrite is written, not part of a preset.
+   */
+  promptPlusThinking: PromptPlusThinking;
   /** RGBA: keep the generated alpha channel (image models that support it). */
   rgba: boolean;
   /**
@@ -75,6 +81,7 @@ interface ComposerStoreState {
   setTier: (tier: ResolutionTier) => void;
   setClipSeconds: (seconds: number) => void;
   setPromptPlus: (on: boolean) => void;
+  setPromptPlusThinking: (choice: PromptPlusThinking) => void;
   setRgba: (on: boolean) => void;
   /** Press one style chip: on -> off, off -> on. */
   toggleStyle: (id: string) => void;
@@ -112,6 +119,7 @@ export const useComposerStore = create<ComposerStoreState>()(
       tier: "auto",
       clipSeconds: DEFAULT_CLIP_SECONDS,
       promptPlus: false,
+      promptPlusThinking: "default" as PromptPlusThinking,
       rgba: false,
       styleIds: [],
       cameraMotion: "static" as CameraMotion,
@@ -123,6 +131,7 @@ export const useComposerStore = create<ComposerStoreState>()(
       // the family's grid at dispatch.
       setClipSeconds: (clipSeconds) => set({ clipSeconds: normalizeClipSeconds(clipSeconds) }),
       setPromptPlus: (promptPlus) => set({ promptPlus }),
+      setPromptPlusThinking: (promptPlusThinking) => set({ promptPlusThinking }),
       setRgba: (rgba) => set({ rgba }),
       toggleStyle: (id) => set((state) => ({ styleIds: toggleStyleId(state.styleIds, id) })),
       setStyles: (ids) => set({ styleIds: normalizeStyleIds(ids) }),
@@ -143,6 +152,7 @@ export const useComposerStore = create<ComposerStoreState>()(
         tier: state.tier,
         clipSeconds: state.clipSeconds,
         promptPlus: state.promptPlus,
+        promptPlusThinking: state.promptPlusThinking,
         rgba: state.rgba,
         styleIds: state.styleIds,
         cameraMotion: state.cameraMotion,
@@ -155,6 +165,8 @@ export const useComposerStore = create<ComposerStoreState>()(
           clipSeconds: normalizeClipSeconds(
             typeof stored.clipSeconds === "number" ? stored.clipSeconds : DEFAULT_CLIP_SECONDS
           ),
+          // a stored choice this build does not know (or none: a copy from before the control) is the family's own
+          promptPlusThinking: isPromptPlusThinking(stored.promptPlusThinking) ? stored.promptPlusThinking : "default",
           // a stored preset this build no longer ships is dropped rather than left dangling
           styleIds: normalizeStyleIds(stored.styleIds),
           // a stored move this build no longer ships falls back to the still that holds

@@ -1,5 +1,5 @@
 // =============================================================================
-// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.7
+// zethus_ipc.proto — the gateway <-> native-core wire contract, version 1.9
 // =============================================================================
 // Owner: Agent-Bridge (backend/app/engine/ipc/). The Python gateway encodes
 // these messages through the dependency-free codec in ipc/wire.py +
@@ -48,6 +48,12 @@ package zethus.ipc.v1;
 // a 1.6 peer skips them. (The AMD lane wrote this as its own 1.5 with the tags 34 and 35 while the NVIDIA lane's 1.5 and 1.6 took 34, 36 and 37 for H3;
 // the two lanes were joined by moving the LTX pixel fields to 38 and 39 and keeping every tag and every minor the other lane had already used.)
 // Framing, handshake and Envelope are unchanged.
+// Protocol 1.8: minor-additive over 1.7 (Z-845). The core can draw an H3 job's noise tape itself, from the job's seed, where 1.2 staged
+// it: a text-only job that sends neither noise file gets the core's own. No new tag; a gateway sends such a job only to a core that
+// advertises tape.h3. (The constants on both sides went to 8 with this; this file's header and this entry caught up at 1.9.)
+// Protocol 1.9: minor-additive over 1.8. A Prompt+ rewrite can be given a reasoning allowance: EnhancePromptSpec 7 (thinking_tokens)
+// carries it when a request names one, and 0 is a named value (no thinking), written with explicit presence like the vram fields. A
+// new tag, so a 1.8 peer skips it; a gateway sends it only to a core that advertises prompt.enhancer.thinking (the most it takes).
 
 message Envelope {
   uint32 protocol_major   = 1;   // 1; a mismatch fails the handshake
@@ -239,6 +245,7 @@ message EnhancePromptSpec {
   int64  seed            = 4;
   string family          = 5;
   string generation_kind = 6;    // image | video
+  int64  thinking_tokens = 7;    // 1.9: the rewrite's reasoning allowance, only when a request names one (0 = none; explicit presence)
 }
 
 message BenchmarkCmd {

@@ -123,7 +123,7 @@ def decode(type_name: str, buf: bytes, registry: dict | None = None) -> dict:
 _MESSAGE = re.compile(r"message\s+(\w+)\s*\{([^{}]*)\}")
 _FIELD = re.compile(r"^\s*(repeated\s+|optional\s+)?([\w.]+)\s+(\w+)\s*=\s*(\d+)\s*;", re.M)
 _SCALAR_KINDS = {"string": {"s"}, "double": {"d", "D"}, "uint32": {"v"}, "uint64": {"v"}, "bool": {"v"},
-                 "int64": {"i"}, "int32": {"i"}, "bytes": {"b"}}
+                 "int64": {"i", "I"}, "int32": {"i"}, "bytes": {"b"}}  # "I": an integer with explicit presence, the twin of "D"
 # proto type -> (the C++ Writer call, the C++ wire:: reader) that carries it
 _CPP_CARRIER = {"string": ("string", "string"), "double": ("double", "double"), "uint32": ("uint", "u32")}
 

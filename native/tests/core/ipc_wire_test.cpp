@@ -735,12 +735,11 @@ ZT_TEST(ipc_messages, the_adapter_descriptor_skips_unknown_fields_and_refuses_a_
 
 // ------------------------------------------------------------------------------------- protocol 1.4 and 1.5
 
-// 1.8: the CFG leg's negative token ids (tag 35, `negative_token_ids`) ride the GenerateSpec. The pin
-// moved with the bump in 2fe85d389; the golden frames were regenerated with
-// tools/ops/make_ipc_golden_frames.py.
-ZT_TEST(ipc_messages, the_core_speaks_protocol_1_8) {
+// 1.9: EnhancePromptSpec.thinking_tokens (tag 7) carries a Prompt+ rewrite's reasoning allowance, written with explicit presence. The
+// pin moved with the bump; the golden frames were regenerated with tools/ops/make_ipc_golden_frames.py.
+ZT_TEST(ipc_messages, the_core_speaks_protocol_1_9) {
   ZT_CHECK_EQ(kProtocolMajor, 1u);
-  ZT_CHECK_EQ(kProtocolMinor, 8u);
+  ZT_CHECK_EQ(kProtocolMinor, 9u);
 }
 
 // 1.6: GenerateSpec.first_picture_rgb and last_picture_rgb (tags 36 and 37, PayloadRefs naming raw pixel files) hand an H3 job's pictures to the core's own picture
@@ -1045,6 +1044,32 @@ ZT_TEST(ipc_messages, the_other_commands_round_trip_and_unimplemented_ones_keep_
   ZT_CHECK_EQ(enh.seed, 99);
   ZT_CHECK_EQ(enh.family, std::string("krea2_turbo"));
   ZT_CHECK_EQ(enh.generation_kind, std::string("image"));
+  // A request that names no thinking allowance carries no field 7 (handoff Section 5): the bytes are what they were before it.
+  ZT_CHECK(!enh.thinking_tokens.has_value());
+
+  // The thinking allowance is presence-aware on the wire: 0 is a value (no thinking) and travels as one; absent stays absent. And
+  // a frame from a gateway that never heard of the field (no field 7) reads as "not named".
+  Command thinking;
+  thinking.body = EnhancePromptSpec{"a rainy alley", "prompt+", std::nullopt, 0, "krea2_turbo", "image", std::int64_t{0}};
+  const Result<Command> thinking_back = decode_command(encode_command(thinking));
+  ZT_REQUIRE_OK(thinking_back);
+  ZT_REQUIRE(std::holds_alternative<EnhancePromptSpec>(thinking_back->body));
+  const auto& named = std::get<EnhancePromptSpec>(thinking_back->body);
+  ZT_REQUIRE(named.thinking_tokens.has_value());
+  ZT_CHECK_EQ(*named.thinking_tokens, std::int64_t{0});
+  ZT_CHECK_EQ(named.seed, std::int64_t{0});
+  const std::vector<std::uint8_t> named_frame = encode_command(thinking);
+  Command unnamed;
+  unnamed.body = EnhancePromptSpec{"a rainy alley", "prompt+", std::nullopt, 0, "krea2_turbo", "image"};
+  const Result<Command> unnamed_back = decode_command(encode_command(unnamed));
+  ZT_REQUIRE_OK(unnamed_back);
+  ZT_CHECK(!std::get<EnhancePromptSpec>(unnamed_back->body).thinking_tokens.has_value());
+  ZT_CHECK(named_frame.size() > encode_command(unnamed).size());  // the allowance is on the wire, zero included
+  Command brief;
+  brief.body = EnhancePromptSpec{"a rainy alley", "prompt+", std::nullopt, 7, "krea2_turbo", "image", std::int64_t{64}};
+  const Result<Command> brief_back = decode_command(encode_command(brief));
+  ZT_REQUIRE_OK(brief_back);
+  ZT_CHECK_EQ(*std::get<EnhancePromptSpec>(brief_back->body).thinking_tokens, std::int64_t{64});
 
   Command up;
   up.body = UpscaleSpec{"fast4x", "", PayloadRef{std::nullopt, std::nullopt, "pic.png"}, 0.0, "png", 2.0};

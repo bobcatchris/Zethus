@@ -152,6 +152,10 @@ REGISTRY: dict[str, dict[int, tuple[str, str]]] = {
         4: ("seed", "i"),
         5: ("family", "s"),
         6: ("generation_kind", "s"),
+        # the reasoning allowance a request names (handoff Section 5): absent = the family's own, 0 = none. It is written with
+        # explicit presence ("I"), so a named 0 reaches the wire instead of being left out like a default. Only a request that
+        # names one carries the field; a core built before it does not advertise `prompt.enhancer.thinking` and is not sent one
+        7: ("thinking_tokens", "I"),
     },
     "BenchmarkCmd": {
         1: ("iterations", "v"),

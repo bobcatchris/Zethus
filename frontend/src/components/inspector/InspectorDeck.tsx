@@ -108,6 +108,10 @@ import {
   type EnhanceDraft,
 } from "@/lib/enhancedPrompt";
 import { dispatchEnhancePrompt, dispatchGenerate, resolutionForAspect } from "@/lib/gateway";
+import {
+  promptPlusThinkingTokens as promptPlusThinkingTokensOf,
+  type PromptPlusThinking,
+} from "@/lib/promptPlusThinking";
 import { BatchStrip } from "@/components/stage/BatchStrip";
 import { batchPromptLines, expandBatchManifest } from "@/lib/batchManifest";
 import { batchOutcomeSentence, runBatch, type BatchSettlement } from "@/lib/batchRunner";
@@ -259,6 +263,10 @@ export function InspectorDeck({
   const setClipSeconds = useComposerStore((s) => s.setClipSeconds);
   const promptPlus = useComposerStore((s) => s.promptPlus);
   const setPromptPlus = useComposerStore((s) => s.setPromptPlus);
+  const promptPlusThinking = useComposerStore((s) => s.promptPlusThinking);
+  const setPromptPlusThinking = useComposerStore((s) => s.setPromptPlusThinking);
+  // What the choice puts on the wire: nothing for the family's own, 0 for none (a real value, kept with !== undefined)
+  const promptPlusThinkingTokens = promptPlusThinkingTokensOf(promptPlusThinking);
   const rgba = useComposerStore((s) => s.rgba);
   const setRgba = useComposerStore((s) => s.setRgba);
 
@@ -389,6 +397,15 @@ export function InspectorDeck({
   const attentionRefusal = attentionRefusalNote(family, chosenAttentionId);
   const runnable = isRunnable(selectedModel);
   const promptPlusState = featureOfModel(selectedModel, "prompt_enhancer");
+  // What Prompt+ puts on a generate call, the same at every site: on only when the checkpoint can run it, and the
+  // reasoning allowance only when the Studio chose one (0 is a choice, kept with !== undefined)
+  const promptPlusOptions =
+    promptPlus && promptPlusState === "ready"
+      ? {
+          promptEnhancer: true,
+          ...(promptPlusThinkingTokens !== undefined ? { promptEnhancerThinking: promptPlusThinkingTokens } : {}),
+        }
+      : {};
   const rgbaState = featureOfModel(selectedModel, "rgba");
   const kreaPosePvState = featureOfModel(selectedModel, "krea_pose_pv");
 
@@ -417,6 +434,9 @@ export function InspectorDeck({
   // The rewrite waits here until it is accepted (Z-159). It is deliberately not written into the prompt
   // field on arrival: the user's own words are theirs until they say otherwise.
   const [enhanceDraft, setEnhanceDraft] = useState<EnhanceDraft | null>(null);
+  // The core said the rewrite changed nothing (handoff Section 5): there is no card to accept, and the owner is
+  // told so rather than shown their own words as what Prompt+ wrote.
+  const [enhanceUnchanged, setEnhanceUnchanged] = useState(false);
   const [enhanceSavedNote, setEnhanceSavedNote] = useState<string | null>(null);
   const [savePromptStatus, setSavePromptStatus] = useState<string | null>(null);
   const [qualityState, setQualityState] = useState<QualityState>(DEFAULT_QUALITY_STATE);
@@ -461,6 +481,7 @@ export function InspectorDeck({
     setEnhanceMode(enhanceModeChoice);
     setEnhanceError(null);
     setEnhanceSavedNote(null);
+    setEnhanceUnchanged(false);
     try {
       // Z-648: the selected clip's own length, so the rewrite is scaled to the clip it will be sent with
       const enhanceSeconds = clip ? enhanceDurationSeconds(secondsOfFrames(clip, clipChoice(clip, clipSeconds, family).frames)) : null;
@@ -469,9 +490,13 @@ export function InspectorDeck({
         enhanceModeChoice,
         enhanceModeChoice === "text_image" ? controlImageUrl : undefined,
         seed ?? 42,
-        enhanceSeconds
+        enhanceSeconds,
+        promptPlusThinkingTokens
       );
-      if (res.ok && res.enhancedPrompt) {
+      if (res.ok && res.rewritten === false) {
+        setEnhanceDraft(null);
+        setEnhanceUnchanged(true);
+      } else if (res.ok && res.enhancedPrompt) {
         // Into the card, not into the prompt field: Accept is the only path from here to the field.
         setEnhanceDraft({
           text: res.enhancedPrompt,
@@ -872,7 +897,7 @@ export function InspectorDeck({
           : null;
       // an option only travels when the checkpoint can run it right now
       const options = {
-        ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+        ...promptPlusOptions,
         ...(rgba && rgbaState === "ready" ? { rgba: true } : {}),
       };
       const item: StudioItem = {
@@ -929,7 +954,7 @@ export function InspectorDeck({
     // M458 Z-644 mirror (msg-475): the partial denoise the run would send, refused without a picture before it exists
     if (denoiseRefusal(denoiseInEffect, family, Boolean(startImage))) return null;
     const videoOptions = {
-      ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+      ...promptPlusOptions,
     };
     const item: StudioItem = {
       ...base,
@@ -1074,7 +1099,7 @@ export function InspectorDeck({
       setSeed(runSeed);
     }
     const videoOptions = {
-      ...(promptPlus && promptPlusState === "ready" ? { promptEnhancer: true } : {}),
+      ...promptPlusOptions,
     };
     const item: StudioItem = {
       id: newStudioItemId(),
@@ -1299,6 +1324,21 @@ export function InspectorDeck({
                   Prompt+
                 </button>
               )}
+              {/* Prompt+'s reasoning allowance: the family's own, none, or a brief pass (handoff Section 5) */}
+              {promptPlusState !== "none" && (
+                <select
+                  aria-label="Prompt+ thinking"
+                  value={promptPlusThinking}
+                  disabled={promptPlusState !== "ready"}
+                  title="Prompt+ thinking: the family's default, no reasoning pass, or a brief one (64 tokens)"
+                  onChange={(e) => setPromptPlusThinking(e.target.value as PromptPlusThinking)}
+                  className="cursor-pointer rounded-md border border-[var(--line)] bg-secondary px-2 py-1 text-[11px] text-[var(--text-1)]"
+                >
+                  <option value="default">Default thinking</option>
+                  <option value="none">No thinking</option>
+                  <option value="brief">Brief thinking</option>
+                </select>
+              )}
               {/* Advanced prompt options: type, text-only enhance, vision enhance, history & save */}
               <button
                 type="button"
@@ -1348,6 +1388,11 @@ export function InspectorDeck({
             {enhanceError && (
               <p className="deck-note" role="alert" style={{ color: "var(--danger, #ef4444)" }}>
                 {enhanceError}
+              </p>
+            )}
+            {enhanceUnchanged && (
+              <p className="deck-note" role="status">
+                Prompt+ left the prompt unchanged; the words as typed are what will be used.
               </p>
             )}
             {/* Advanced Prompt Drawer / Panel */}

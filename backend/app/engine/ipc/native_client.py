@@ -415,6 +415,20 @@ class ZethusCoreClient:
             "family": str(job.get("family") or "qwen21_turbo"),
             "generation_kind": str(job.get("generation_kind") or "image"),
         }
+        # The thinking allowance (handoff Section 5) is presence-aware: omitted asks for the family's own, 0 asks for none and must
+        # survive this hop (an `or` would read it as omitted). It goes on the wire only when the job names one, so a job that names
+        # none is the bytes it always was. A core that never heard of the field is not handed one in silence: the capability it
+        # advertises (prompt.enhancer.thinking: the most it takes) is read first, and a choice it cannot take is refused by name.
+        thinking = job.get("thinking_tokens")
+        if thinking is not None:
+            thinking = int(thinking)
+            most = str(self.capabilities.get("prompt.enhancer.thinking") or "")
+            if not most.isdigit():
+                raise JobRejected(job_id, "this core does not take a thinking allowance for Prompt+ (it was built before the "
+                                          "field): the choice was not sent")
+            if thinking < 0 or thinking > int(most):
+                raise JobRejected(job_id, f"the thinking allowance {thinking} is outside what this core takes (0 to {most})")
+            spec["thinking_tokens"] = thinking
         self._send_command("enhance_prompt", spec, job_id=job_id)
         watcher = None
         if cancel_flag is not None:

@@ -96,6 +96,11 @@ export interface GenerateCall {
   /** Prompt+ (image models): rewrite the text prompt before rendering. */
   promptEnhancer?: boolean;
   /**
+   * The reasoning allowance a Prompt+ rewrite is given (handoff Section 5): 0 is no thinking, a positive number is that many
+   * tokens. Omitted sends nothing, and the family's own allowance decides; sent only when Prompt+ itself is.
+   */
+  promptEnhancerThinking?: number;
+  /**
    * Z-646: the continuation the rack asks for (`continue_video_path`, `continue_last_video`, `continue_truncate`), built by
    * `lib/continuation.ts`, which has already refused anything the gateway would refuse. Absent when there is none.
    */
@@ -312,6 +317,10 @@ export async function dispatchGenerate(call: GenerateCall): Promise<boolean> {
     ...(call.seed !== undefined ? { seed: call.seed } : {}),
     ...(call.frames && call.frames > 0 ? { frames: Math.round(call.frames) } : {}),
     ...(call.promptEnhancer ? { prompt_enhancer: "T" } : {}),
+    // present only when chosen: 0 is a real choice (no thinking) and is not left out for being falsy
+    ...(call.promptEnhancer && call.promptEnhancerThinking !== undefined
+      ? { prompt_enhancer_thinking: call.promptEnhancerThinking }
+      : {}),
     ...(call.rgba ? { rgba: true } : {}),
     ...(call.maskPng ? { mask_png: call.maskPng } : {}),
     // "static" is a real answer (a shot that holds), so it travels too rather than being read as "unset"
@@ -562,6 +571,12 @@ export interface EnhancePromptResult {
   enhancedPrompt?: string;
   seconds?: number;
   error?: string;
+  /** False when the model left the prompt as it came (`enhancedPrompt` is the prompt then); absent on a core built before it said. */
+  rewritten?: boolean;
+  /** What the reasoning block took, in tokens. Its text is never sent. */
+  thinkingTokens?: number;
+  answerTokens?: number;
+  thinkingEnd?: string;
 }
 
 /**
@@ -577,6 +592,7 @@ export async function dispatchEnhancePrompt(
   imageUrl?: string,
   seed?: number,
   durationSeconds?: number | null,
+  thinkingTokens?: number,
 ): Promise<EnhancePromptResult> {
   const modelId = useModelStore.getState().selectedModelId;
   const body: Record<string, unknown> = {
@@ -585,6 +601,9 @@ export async function dispatchEnhancePrompt(
     model_id: modelId,
     seed: seed ?? 42,
   };
+  // The reasoning allowance (handoff Section 5), present only when the Studio chose one: 0 is "no thinking", a positive number
+  // is that many tokens, and an omitted field asks for the family's own.
+  if (thinkingTokens !== undefined) body.thinking_tokens = thinkingTokens;
   // Z-648: the selected clip's length, so the rewrite is scaled to it. The caller sends only a value the gateway accepts
   // (enhanceDurationSeconds); no clip means the key is absent.
   if (durationSeconds !== undefined && durationSeconds !== null) body.duration_seconds = durationSeconds;
@@ -621,6 +640,10 @@ export async function dispatchEnhancePrompt(
       ok: true,
       enhancedPrompt: data.enhanced_prompt,
       seconds: data.seconds,
+      rewritten: typeof data.rewritten === "boolean" ? data.rewritten : undefined,
+      thinkingTokens: typeof data.thinking_tokens === "number" ? data.thinking_tokens : undefined,
+      answerTokens: typeof data.answer_tokens === "number" ? data.answer_tokens : undefined,
+      thinkingEnd: typeof data.thinking_end === "string" ? data.thinking_end : undefined,
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

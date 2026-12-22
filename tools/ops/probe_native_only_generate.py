@@ -610,7 +610,8 @@ def case_prompt_plus(h: Harness) -> None:
     """The inline Prompt+ branch (engine_bridge._dispatch_generate): on a core route the core's own enhancer rewrites the prompt before
     a pre-stage tokenizes it. Never fatal - a failed rewrite keeps the original prompt and the outcome says so; cancelling is the one
     exception. The cases probe_engine_helpers section 7 held for the Python stage this branch replaced."""
-    caps = {"model.ltx25_distilled": "e2e_verified"}
+    # the core also says it takes a thinking allowance (handoff Section 5), which is what lets the gateway send one
+    caps = {"model.ltx25_distilled": "e2e_verified", "prompt.enhancer.thinking": "512"}
     rewrite = "a lighthouse in a gale, seen from the cliff path at dusk"
     plain = "a lighthouse"
     h.reset(gate_caps=caps)
@@ -637,6 +638,20 @@ def case_prompt_plus(h: Harness) -> None:
           f"{status} {(evt or {}).get('event')} enhance={json.dumps(enh)[:220]} spec_prompt={spec.get('prompt')!r} feats={json.dumps(feats)[:200]}")
     check("P1b the core's enhance lifecycle never reaches the gateway as the job's own: one job_started and one terminal event, the worker's",
           own == ["job_started", "job_completed"] and not [e for e in h.events if e.get("kind") == "enhance_prompt"], json.dumps(own))
+    check("P1c a request that names no thinking allowance sends the core no thinking field (the request is the bytes it always was)",
+          len(enh) == 1 and "thinking_tokens" not in enh[0], json.dumps(enh)[:200])
+    status, evt, feats, enh, spec, _ = run(prompt_enhancer="T", prompt_enhancer_thinking=0)
+    check("P1d the Studio's thinking choice rides the whole way: prompt_enhancer_thinking 0 reaches the core's enhance job as "
+          "thinking_tokens 0, over the real wire",
+          status == 200 and (evt or {}).get("event") == "job_completed" and len(enh) == 1 and enh[0].get("thinking_tokens") == 0
+          and spec.get("prompt") == rewrite and feats.get("prompt_enhancer_applied") is True,
+          f"{status} {(evt or {}).get('event')} enhance={json.dumps(enh)[:220]}")
+    status, evt, feats, enh, spec, _ = run(prompt_enhancer="T", prompt_enhancer_thinking=64)
+    check("P1e ...and 64 reaches the core as 64",
+          status == 200 and len(enh) == 1 and enh[0].get("thinking_tokens") == 64, json.dumps(enh)[:220])
+    status, evt, feats, enh, spec, _ = run(prompt_enhancer_thinking=64)
+    check("P1f an allowance named on a job that does not ask for Prompt+ sends no enhance job at all",
+          status == 200 and enh == [] and spec.get("prompt") == plain, f"enhance={len(enh)} spec_prompt={spec.get('prompt')!r}")
     status, evt, feats, enh, spec, _ = run()
     check("P2 a job that does not ask for Prompt+ sends no enhance job and runs its prompt as written",
           status == 200 and (evt or {}).get("event") == "job_completed" and enh == [] and spec.get("prompt") == plain
@@ -649,6 +664,18 @@ def case_prompt_plus(h: Harness) -> None:
           and feats.get("prompt_enhancer_applied") is True and feats.get("prompt_enhancer_seconds") == 0.0
           and feats.get("notes") == ["Using accepted Prompt+ rewrite"],
           f"enhance={len(enh)} spec_prompt={spec.get('prompt')!r} feats={json.dumps(feats)[:200]}")
+
+    h.reset(gate_caps=caps)
+    if not h.start_core(caps, enhance="unchanged"):
+        return skip("P6 an unchanged prompt", "no mock core")
+    status, evt, feats, enh, spec, _ = run(prompt_enhancer="T")
+    notes = feats.get("notes") or []
+    check("P6 a rewrite that left the prompt as it came is not reported as applied: the job runs its original prompt, the outcome says "
+          "Prompt+ is off for it and why",
+          status == 200 and (evt or {}).get("event") == "job_completed" and len(enh) == 1 and spec.get("prompt") == plain
+          and feats.get("prompt_enhancer_applied") is False and "prompt_used" not in feats
+          and notes == ["Prompt+ left the prompt unchanged; the original prompt was used"],
+          f"{status} {(evt or {}).get('event')} spec_prompt={spec.get('prompt')!r} notes={notes}")
 
     h.reset(gate_caps=caps)
     if not h.start_core(caps, enhance="fail"):

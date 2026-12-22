@@ -35,7 +35,8 @@ class MockZethusCore:
                  decode_outputs: bool = False,        # answer an H3 job as a core that advertises decode.h3 does: the clip as two files (IPC 1.5)
                  decoded_dir: str | None = None,     # where those files go (the temp dir when not given)
                  enhance: str = "ok"):                # the core's enhancer (enhance_prompt): "ok" = a plain rewrite; "fail" = the job fails by
-                                                       # name; "hang" = nothing until the job is cancelled; any other text = the rewrite it returns
+                                                       # name; "hang" = nothing until the job is cancelled; "unchanged" = the prompt as it came
+                                                       # with `rewritten` false (handoff Section 5); any other text = the rewrite it returns
         self.control_endpoint = control_endpoint
         self.event_endpoint = event_endpoint
         self.capabilities = dict(capabilities or {})
@@ -301,11 +302,18 @@ class MockZethusCore:
         elif scenario == "fail":
             emit({"event": "job_failed", "job_id": job_id, "error": "mock: the enhancer's weights could not be read",
                   "wall_s": 0.1})
+        elif scenario == "unchanged":
+            # what a core that rewrote nothing answers (handoff Section 5): the prompt as it came, `rewritten` false, and the counts
+            emit({"event": "job_completed", "job_id": job_id, "wall_s": 0.3,
+                  "result": {"text": str(spec.get("prompt") or ""), "seconds": 0.3, "load_seconds": 0.1, "tokens_generated": 0,
+                             "rewritten": False, "thinking_tokens": 0, "answer_tokens": 0, "thinking_end": "none",
+                             "decoder": "scalar", "execution_mode": "native", "engine": "zethus-core"}})
         else:
             text = "a plain rewrite of the prompt (mock core)" if scenario == "ok" else str(scenario)
             emit({"event": "job_completed", "job_id": job_id, "wall_s": 0.3,
                   "result": {"text": text, "seconds": 0.3, "load_seconds": 0.1, "tokens_generated": 12,
-                             "execution_mode": "native", "engine": "zethus-core"}})
+                             "rewritten": True, "thinking_tokens": 17, "answer_tokens": 12, "thinking_end": "capped",
+                             "decoder": "device", "execution_mode": "native", "engine": "zethus-core"}})
         emit({"event": "job_released", "job_id": job_id, "lock_released": True})
         self._active_job = None
 

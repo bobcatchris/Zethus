@@ -401,6 +401,10 @@ std::vector<std::uint8_t> encode_enhance_prompt(const EnhancePromptSpec& c) {
   w.put_string(1, c.prompt).put_string(2, c.mode);
   if (c.image) w.put_message(3, encode_payload_ref(*c.image));
   w.put_int(4, c.seed).put_string(5, c.family).put_string(6, c.generation_kind);
+  // Only a request that names a thinking allowance carries the field (0 included: it means none), so the bytes of every other
+  // request are what they were, and a gateway that never heard of the field reads one that carries it without a thought. It is
+  // put_int_if_set, not put_int: put_int leaves a zero out like a default, and "no thinking" would read back as "not named".
+  w.put_int_if_set(7, c.thinking_tokens);
   return std::move(w).take();
 }
 
@@ -421,6 +425,7 @@ Result<EnhancePromptSpec> decode_enhance_prompt(std::span<const std::uint8_t> by
       case 4: return take(wire::as_i64(f), &out.seed);
       case 5: return take(wire::as_string(f), &out.family);
       case 6: return take(wire::as_string(f), &out.generation_kind);
+      case 7: return take(wire::as_i64(f), &out.thinking_tokens);
       default: return {};
     }
   });

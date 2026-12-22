@@ -15,7 +15,7 @@ import os
 import sys
 
 PROTOCOL_MAJOR = 1
-PROTOCOL_MINOR = 8                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
+PROTOCOL_MINOR = 9                 # 1.1: hybrid staging fields on GenerateSpec (Z-110)
                                   # 1.2: H3 hybrid tape fields (Z-131): GenerateSpec tags 25..31
                                   #      (token tags, initial video/audio noise, attention mode
                                   #      and sparsity, first/end frame latents) and JobOutcome's
@@ -39,6 +39,9 @@ PROTOCOL_MINOR = 8                 # 1.1: hybrid staging fields on GenerateSpec 
                                   #      ltx.picture_encode, and never beside the staged latent of the same picture
                                   # 1.8: the dit2d stills' CFG leg: GenerateSpec tag 35 (negative_token_ids,
                                   #      inline int32 ids, same grounding splice as tag 33); a 1.7 core ignores it
+                                  # 1.9: a Prompt+ rewrite's reasoning allowance: EnhancePromptSpec tag 7 (thinking_tokens,
+                                  #      explicit presence: 0 is "no thinking", not "not named"); sent only when a request
+                                  #      names one, and only to a core that advertises prompt.enhancer.thinking (the most it takes)
 SCHEMA_REVISION = 1
 
 # Envelope.kind — every frame on either channel carries exactly one of these.

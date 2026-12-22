@@ -130,6 +130,13 @@ Writer& Writer::put_double_if_set(std::uint32_t field, const std::optional<doubl
   return *this;
 }
 
+Writer& Writer::put_int_if_set(std::uint32_t field, const std::optional<std::int64_t>& value) {
+  if (!value.has_value()) return *this;
+  put_tag(field, WireType::Varint);
+  put_varint(static_cast<std::uint64_t>(*value));
+  return *this;
+}
+
 Writer& Writer::put_string(std::uint32_t field, std::string_view value) {
   if (value.empty()) return *this;
   put_tag(field, WireType::Len);

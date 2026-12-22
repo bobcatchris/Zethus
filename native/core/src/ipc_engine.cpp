@@ -526,6 +526,9 @@ Capabilities JobEngine::capabilities() const {
   const bool prompt_enhancer_carried = std::filesystem::is_directory(enhancer_dir, enhancer_ec);
   if (prompt_enhancer_carried) {
     add(std::string(kPromptEnhancerStageName), qualification_for(kPromptEnhancerStageName));
+    // Handoff Section 5: this core takes a thinking allowance on enhance_prompt (EnhancePromptSpec's thinking_tokens), and this is
+    // the most. A gateway reads it before it sends one, and does not send one to a core that does not say it.
+    add("prompt.enhancer.thinking", std::to_string(core::qwen9b::kMaxThinkingTokens));
   }
   const bool upscale_carried = !resolve_mosr_weights(config_.checkpoint_root).empty();
   std::string cmds = "generate,cancel,settings,ping,shutdown";
@@ -1592,6 +1595,13 @@ void JobEngine::submit_enhance_prompt(std::uint64_t owner, std::string job_id, E
     reject(owner, job_id, "prompt is required for prompt enhancement");
     return;
   }
+  if (spec.thinking_tokens &&
+      (*spec.thinking_tokens < 0 || *spec.thinking_tokens > static_cast<std::int64_t>(core::qwen9b::kMaxThinkingTokens))) {
+    // An allowance this core does not take is refused by name, never cut down to one it does: the choice was the caller's.
+    reject(owner, job_id, "thinking_tokens " + std::to_string(*spec.thinking_tokens) + " is outside what this core takes (0 to " +
+                              std::to_string(core::qwen9b::kMaxThinkingTokens) + ")");
+    return;
+  }
   launch_worker_job(owner, job_id, [this, s = std::move(spec)](const std::shared_ptr<Job>& job) mutable {
     run_enhance_prompt(job, std::move(s));
   });
@@ -2022,6 +2032,7 @@ void JobEngine::run_enhance_prompt(const std::shared_ptr<Job>& job, EnhancePromp
       rewrite.generation_kind = spec.generation_kind;
       rewrite.image_bytes = std::move(image_bytes);
       rewrite.seed = spec.seed;
+      if (spec.thinking_tokens) rewrite.thinking = static_cast<std::uint32_t>(*spec.thinking_tokens);  // 0 is a choice: none
       rewrite.on_progress = on_progress;
       rewrite.cancel = cancel_fn;
       if (config_.prompt_rewrite) return config_.prompt_rewrite(rewrite);

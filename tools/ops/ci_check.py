@@ -512,6 +512,9 @@ NODE_PROBES = (
     # Z-844: the 2026-11-22 browser QA fixes - the seed row's clamp sentence (NW-5), the empty prompt's
     # written refusal (NW-4/S-5), and a preset Save that can no longer fail silently (NW-3/S-4)
     "probe_studio_qa_fixes.mjs",
+    # Handoff Section 5: Prompt+'s reasoning allowance is a choice of three, and an explicit 0 survives every hop of
+    # the Studio side (the generate call, the standalone rewrite call, the composer store and its merge)
+    "probe_prompt_plus_thinking.mjs",
 )
 NODE_PROBE_TIMEOUT_S = 240
 
@@ -1158,6 +1161,7 @@ SHARED_ACCOUNTING_TIMEOUT_S = 120  # Z-508: probe_shared_accounting.py is CPU on
 CORE_FRESHNESS_TIMEOUT_S = 120  # Z-531: probe_core_freshness.py is CPU only and takes about 13 s (fast mocks, no real git hang); 120 s is a hang
 VENV_HARD_DEPS_TIMEOUT_S = 60  # Z-540: probe_venv_hard_deps.py imports nothing and takes about a second; 60 s is a hang
 ENHANCE_PAYLOAD_TIMEOUT_S = 60  # Z-845: probe_enhance_payload_integrity.py drives two seams with no server; 60 s is a hang
+PROMPT_PLUS_CONTROL_TIMEOUT_S = 120  # probe_prompt_plus_control.py is CPU only: its pins take a second, its 14 mutants about 20 s; 120 s is a hang
 VENV_ISOLATION_TIMEOUT_S = 240  # Z-264: probe_venv_isolation.py drives -ResolveOnly three times and imports the gateway; 240 s is a hang
 # Z-821: probe_venv_hard_deps.py asks the interpreter that runs it for the engine's and the gateway's hard
 # dependencies. Run under a foreign interpreter (miniconda on PATH, a bare system Python) it read RED on
@@ -1390,7 +1394,8 @@ def check_gateway_pins():
     p5 = ROOT / "tools" / "ops" / "probe_ci_venv_interpreter.py"     # Z-821: the stage's own venv rule, so it cannot rot ungated
     p6 = ROOT / "tools" / "ops" / "probe_device_counters.py"        # Z-497: the Z-444 hold instrumentation and its six mutants
     p7 = ROOT / "tools" / "ops" / "probe_enhance_payload_integrity.py"  # Z-845: a Prompt+ answer that never arrived is a failed job, not an echo
-    for p in (p0, p1, p2, p3, p4, p5, p6, p7):
+    p8 = ROOT / "tools" / "ops" / "probe_prompt_plus_control.py"  # handoff Section 5: seed 0, the thinking allowance's presence, and what a rewrite says
+    for p in (p0, p1, p2, p3, p4, p5, p6, p7, p8):
         if not p.is_file():
             log(f"{p.name}: probe file missing (a renamed probe is a failure, not a skip)", ok=False)
             return False
@@ -1487,6 +1492,30 @@ def check_gateway_pins():
             print(f"       {line}")
         return False
     log(f"probe_enhance_payload_integrity.py: {tail6[-1] if tail6 else 'exit 0'}")
+
+    # 0c4. probe_prompt_plus_control.py (handoff Section 5): a seed of 0 is a seed on all three Prompt+ hops; the thinking allowance a
+    # request names reaches the core's spec and an explicit 0 survives the wire codec; a core too old to take one is refused by name; a
+    # rewrite the core says changed nothing is not reported as applied. Drives named functions and the codec under the project's venv
+    # (it imports the gateway); no core, no card. Its 14 mutants run with it, each having to turn its case red.
+    if not PROJECT_VENV_PYTHON.is_file():
+        log(f"probe_prompt_plus_control.py: the project venv's interpreter is missing at "
+            f"{PROJECT_VENV_PYTHON.relative_to(ROOT)}; the probe imports the gateway, so it cannot run (restore backend/.venv)",
+            ok=False)
+        return False
+    for extra8 in ([], ["--mutants"]):
+        try:
+            res8 = subprocess.run([str(PROJECT_VENV_PYTHON), str(p8), *extra8], cwd=str(ROOT), capture_output=True, text=True,
+                                  timeout=PROMPT_PLUS_CONTROL_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            log(f"probe_prompt_plus_control.py {' '.join(extra8)}: exceeded {PROMPT_PLUS_CONTROL_TIMEOUT_S} s and was killed", ok=False)
+            return False
+        tail8 = [line for line in ((res8.stdout or "") + (res8.stderr or "")).splitlines() if line.strip()]
+        if res8.returncode != 0:
+            log(f"probe_prompt_plus_control.py {' '.join(extra8)}: exit {res8.returncode}", ok=False)
+            for line in tail8[-12:]:
+                print(f"       {line}")
+            return False
+        log(f"probe_prompt_plus_control.py {' '.join(extra8) or 'pins'}: {tail8[-1] if tail8 else 'exit 0'}")
 
     # 0d. probe_bank_plan_provenance.py (Z-547): the plan's provenance fields, the aliasing case and the stale stash, each with a mutant; CPU only (fake counter).
     if not _check_bank_plan_provenance_probe():

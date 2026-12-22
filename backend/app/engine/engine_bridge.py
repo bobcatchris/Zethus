@@ -2458,7 +2458,7 @@ def prompt_plus_job(job: dict, family: str) -> dict:
     The seed travels as it came: 0 is a seed (the core's sampler takes it), and only a job without one gets 42. It did not
     used to - ``job.get("seed") or 42`` read a 0 as "none" here, on the standalone route and in the client (handoff Section 5)."""
     has_image = bool(job.get("image_b64") or job.get("image_path"))
-    return {
+    enhance = {
         "job_id": job.get("job_id") or "",
         "prompt": job.get("prompt") or "",
         "mode": "text_image" if has_image else "text",
@@ -2467,6 +2467,11 @@ def prompt_plus_job(job: dict, family: str) -> dict:
         "family": family,
         "generation_kind": FAMILY_SPECS.get(family, {}).get("kind", "image"),
     }
+    # The job's thinking choice, presence-aware (handoff Section 5): omitted is the family's own, 0 is no thinking, and neither is
+    # invented here.
+    if job.get("thinking_tokens") is not None:
+        enhance["thinking_tokens"] = int(job["thinking_tokens"])
+    return enhance
 
 
 def core_geometry(resolution, multiple: int) -> dict:
@@ -2842,10 +2847,18 @@ def _dispatch_generate(job: dict, *, emit, cancel_flag=None, hardware: dict | No
                 finally:
                     _ec.close()
                 _text = str(_res.get("text") or "")
-                if _text.strip():
+                # The core says whether the model rewrote anything (`rewritten`, handoff Section 5): an answer that was empty or the
+                # prompt as it came is not a rewrite, and the text that comes back is the user's own. A core that does not say (one
+                # built before the field) is read as before, by its text.
+                _rewritten = _res.get("rewritten")
+                _applied = bool(_text.strip()) if _rewritten is None else bool(_rewritten)
+                if _applied:
                     job["prompt"] = _text
                     prompt_enhancer_outcome = {"applied": True, "prompt": _text,
                                                "seconds": _res.get("seconds"), "notes": []}
+                elif _rewritten is False:
+                    prompt_enhancer_outcome = {"applied": False,
+                                               "notes": ["Prompt+ left the prompt unchanged; the original prompt was used"]}
                 else:
                     prompt_enhancer_outcome = {"applied": False,
                                                "notes": ["Prompt+ returned no rewrite; the original prompt was used"]}

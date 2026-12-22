@@ -4937,3 +4937,66 @@ ZT_TEST(ipc_engine, an_enhance_job_says_what_the_rewrite_did_and_a_cancelled_one
   ZT_CHECK_EQ(sink.count("job_completed", "enh-3"), std::size_t{1});
   ZT_CHECK(cancelled.wait_idle(kLong));
 }
+
+
+// The control's other end: a core that carries the enhancer says how much thinking it takes (the capability a gateway reads before it
+// sends an allowance), a named allowance reaches the rewrite as it came - 0 included, which means none - and one the core does not
+// take is refused by name at the door, never cut down.
+ZT_TEST(ipc_engine, an_enhance_request_names_its_thinking_allowance_and_the_core_says_how_much_it_takes) {
+  using core::qwen9b::RewriteJob;
+  const std::filesystem::path root = zt::scratch_dir() / "ipc_enhance_caps";
+  const std::filesystem::path enhancer = root / "encoders" / "Qwen3_5_9B_Abliterated";
+  std::error_code ec;
+  std::filesystem::create_directories(enhancer, ec);  // the directory is what the core looks for; the rewrite below is the seam's
+  ZT_REQUIRE(std::filesystem::is_directory(enhancer));
+  std::vector<RewriteJob> seen;
+  EngineConfig config = zt::rig::engine_config();
+  config.checkpoint_root = root;
+  config.prompt_rewrite = [&seen](const RewriteJob& job) -> Result<core::qwen9b::EnhanceOutcome> {
+    seen.push_back(RewriteJob{job.prompt, job.mode, job.family, job.generation_kind, {}, job.seed, job.thinking, {}, {}});
+    core::qwen9b::EnhanceOutcome out;
+    out.text = "A fox bounds through fresh snow.";
+    out.rewritten = true;
+    return out;
+  };
+  Collector sink;
+  JobEngine engine(std::move(config), sink);
+  ZT_REQUIRE_OK(engine.prepare());
+  const Capabilities caps = engine.capabilities();
+  const auto value = [&](std::string_view key) { return find_capability(caps, key); };
+  ZT_REQUIRE(value("prompt.enhancer.thinking").has_value());
+  ZT_CHECK_EQ(std::string(*value("prompt.enhancer.thinking")), std::to_string(core::qwen9b::kMaxThinkingTokens));
+  ZT_CHECK(contains(std::string(*value("commands")), "enhance_prompt"));
+
+  EnhancePromptSpec spec;
+  spec.prompt = "a fox in the snow";
+  spec.mode = "text";
+  spec.family = "krea2_turbo";
+  spec.generation_kind = "image";
+  spec.seed = 1;
+  const auto run = [&](const char* job_id, std::optional<std::int64_t> thinking) {
+    EnhancePromptSpec s = spec;
+    s.thinking_tokens = thinking;
+    engine.submit_enhance_prompt(1, job_id, s);
+    ZT_REQUIRE(sink.wait_for("job_released", job_id, kLong));
+    return sink.names(job_id);
+  };
+  ZT_CHECK(run("enh-none", std::int64_t{0}) == (std::vector<std::string>{"job_started", "job_completed", "job_released"}));
+  ZT_CHECK(run("enh-brief", std::int64_t{64}) == (std::vector<std::string>{"job_started", "job_completed", "job_released"}));
+  ZT_CHECK(run("enh-own", std::nullopt) == (std::vector<std::string>{"job_started", "job_completed", "job_released"}));
+  ZT_REQUIRE_EQ(seen.size(), std::size_t{3});
+  ZT_REQUIRE(seen[0].thinking.has_value());
+  ZT_CHECK_EQ(*seen[0].thinking, std::uint32_t{0});  // explicit zero survives the door and the route
+  ZT_REQUIRE(seen[1].thinking.has_value());
+  ZT_CHECK_EQ(*seen[1].thinking, std::uint32_t{64});
+  ZT_CHECK(!seen[2].thinking.has_value());  // not named: the family's own
+  // what this core does not take is refused by name, and nothing runs
+  const std::vector<std::string> over = run("enh-over", std::int64_t{513});
+  ZT_CHECK(over == (std::vector<std::string>{"job_rejected", "job_released"}));
+  ZT_CHECK(contains(zt::rig::string_at(outcome_of(sink, "job_rejected", "enh-over"), {"reason"}), "outside what this core takes"));
+  const std::vector<std::string> negative = run("enh-negative", std::int64_t{-1});
+  ZT_CHECK(negative == (std::vector<std::string>{"job_rejected", "job_released"}));
+  ZT_REQUIRE_EQ(seen.size(), std::size_t{3});
+  ZT_CHECK(engine.wait_idle(kLong));
+  std::filesystem::remove_all(root, ec);
+}

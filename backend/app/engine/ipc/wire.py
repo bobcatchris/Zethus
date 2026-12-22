@@ -71,7 +71,7 @@ def _parse_kind(kind: str) -> tuple[bool, str]:
 
 # the wire type each scalar kind rides; a nested message (m:...) is length-delimited
 # like "s"/"b" and is checked separately
-_KIND_WIRE_TYPE = {"v": _WT_VARINT, "i": _WT_VARINT, "B": _WT_VARINT,
+_KIND_WIRE_TYPE = {"v": _WT_VARINT, "i": _WT_VARINT, "I": _WT_VARINT, "B": _WT_VARINT,
                    "d": _WT_FIXED64, "D": _WT_FIXED64,
                    "s": _WT_LEN, "b": _WT_LEN}
 
@@ -99,6 +99,10 @@ def _encode_field(out: bytearray, registry: dict, number: int, base: str, value)
         ivalue = int(value)
         if ivalue:
             out += _tag(number, _WT_VARINT) + encode_varint(ivalue & _U64)
+    elif base == "I":
+        # explicit presence (proto3 `optional`), the integer twin of "D": 0 is a meaningful value (a thinking
+        # allowance of 0 is "no thinking", not "unspecified") and must reach the wire
+        out += _tag(number, _WT_VARINT) + encode_varint(int(value) & _U64)
     elif base == "d":
         fvalue = float(value)
         if fvalue != 0.0:
@@ -178,7 +182,7 @@ def decode_message(registry: dict, type_name: str, buf: bytes | memoryview) -> d
                              f"type {expected}, frame carries {wire_type}")
         if base == "v":
             decoded = value
-        elif base == "i":
+        elif base == "i" or base == "I":
             decoded = value - (1 << 64) if value >= (1 << 63) else value
         elif base == "d" or base == "D":
             decoded = value

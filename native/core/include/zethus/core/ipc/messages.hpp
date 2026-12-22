@@ -41,7 +41,7 @@
 namespace zethus::ipc {
 
 inline constexpr std::uint32_t kProtocolMajor = 1;
-inline constexpr std::uint32_t kProtocolMinor = 8;
+inline constexpr std::uint32_t kProtocolMinor = 9;  // 1.9: EnhancePromptSpec 7 (thinking_tokens), capability prompt.enhancer.thinking
 inline constexpr std::uint32_t kSchemaRevision = 1;
 inline constexpr std::string_view kCoreImplementation = "zethus-core";
 inline constexpr std::string_view kGatewayImplementation = "zethus-gateway";
@@ -265,6 +265,9 @@ struct EnhancePromptSpec {
   std::int64_t seed{0};
   std::string family;
   std::string generation_kind;
+  // The reasoning allowance the request names (handoff Section 5): absent, the family's own is used; 0, none. A gateway sends it
+  // only to a core that advertises the capability `prompt.enhancer.thinking`, which carries the most this core takes.
+  std::optional<std::int64_t> thinking_tokens;
 };
 
 // A command of the protocol that this core does not implement (benchmark). Only

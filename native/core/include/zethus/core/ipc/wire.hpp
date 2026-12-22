@@ -52,6 +52,10 @@ class Writer {
   // `optional double`: written when the value is set, including 0.0.
   Writer& put_double_if_set(std::uint32_t field, const std::optional<double>& value);
 
+  // `optional int64`: written when the value is set, 0 included. A named 0 is a value (EnhancePromptSpec.thinking_tokens: no
+  // thinking), where put_int leaves a zero out like a default and the reader would see "not named".
+  Writer& put_int_if_set(std::uint32_t field, const std::optional<std::int64_t>& value);
+
   // An embedded message or a repeated element: always written.
   Writer& put_message(std::uint32_t field, std::span<const std::uint8_t> encoded);
   Writer& put_message(std::uint32_t field, const Writer& body) { return put_message(field, body.bytes()); }
