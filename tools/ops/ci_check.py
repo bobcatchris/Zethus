@@ -1496,12 +1496,8 @@ def check_gateway_pins():
     # 0c4. probe_prompt_plus_control.py (handoff Section 5): a seed of 0 is a seed on all three Prompt+ hops; the thinking allowance a
     # request names reaches the core's spec and an explicit 0 survives the wire codec; a core too old to take one is refused by name; a
     # rewrite the core says changed nothing is not reported as applied. Drives named functions and the codec under the project's venv
-    # (it imports the gateway); no core, no card. Its 14 mutants run with it, each having to turn its case red.
-    if not PROJECT_VENV_PYTHON.is_file():
-        log(f"probe_prompt_plus_control.py: the project venv's interpreter is missing at "
-            f"{PROJECT_VENV_PYTHON.relative_to(ROOT)}; the probe imports the gateway, so it cannot run (restore backend/.venv)",
-            ok=False)
-        return False
+    # (it imports the gateway); no core, no card. Its 14 mutants run with it, each having to turn its case red. A missing venv was
+    # already refused by name at 0c, before this; the one guard is the one probe_ci_venv_interpreter.py pins.
     for extra8 in ([], ["--mutants"]):
         try:
             res8 = subprocess.run([str(PROJECT_VENV_PYTHON), str(p8), *extra8], cwd=str(ROOT), capture_output=True, text=True,

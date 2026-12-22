@@ -1,8 +1,8 @@
 """Z-444 instrumentation probe: the device counters on `job_released` and after the pre-stage flush, with a fake torch.
 
 The worker held about 3.5 GB of dedicated memory flat after an H3 hybrid job (W4 3,513 MB, W6 3,529 MB). Five candidates are ranked in
-`Temp/zc1/z444_hold_analysis.md`; one read separates them: what the runtime itself says is allocated, reserved, split-inactive, and whether
-the memory manager's module global still names a manager. This probe pins the instrumentation, not the answer:
+`Temp/zc1/z444_hold_analysis.md`; one read separates them: what the runtime itself says is allocated, reserved and split-inactive. This
+probe pins the instrumentation, not the answer (no memory manager runs in this process any more: its state is neither read nor reported):
 
   A. `engine_bridge.device_counters` reads each figure from the runtime when it runs: two different fake runtimes give two different answers
      (no default, no stamp), and a figure that cannot be read is ABSENT, never 0.
@@ -382,9 +382,11 @@ def main(modules=None) -> int:
     check("D1 job_released is emitted once, job id and lock_released as before",
           len(released) == 1 and released[0].get("job_id") == "J1" and released[0].get("lock_released") is True, str(released))
     dev = (released[0].get("device_after_teardown") if released else None) or {}
-    check("D2 it carries device_after_teardown read from the runtime (7.0 / 9.0 / 1.0, manager cleared)",
+    # no memory manager runs in this process (handoff 2026-12-20: its package left the tree), so the event carries the runtime's
+    # three figures and none of a manager's state (A5 says the same of the counters themselves)
+    check("D2 it carries device_after_teardown read from the runtime (7.0 / 9.0 / 1.0, and no manager's state)",
           dev.get("allocated_mb") == 7.0 and dev.get("reserved_mb") == 9.0 and dev.get("inactive_split_mb") == 1.0
-          and dev.get("last_offload_obj_is_none") is True, str(dev))
+          and "last_offload_obj_is_none" not in dev, str(dev))
     check("D3 the flush is unchanged: synchronize then empty_cache, once each", calls == ["synchronize", "empty_cache"], str(calls))
     check("D4 the lock was released once", worker.lock.release.call_count == 1)
 
