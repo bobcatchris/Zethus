@@ -62,4 +62,17 @@ struct SmartSize {
 };
 SmartSize smart_resize(std::uint32_t height, std::uint32_t width);
 
+// The 2D rotary table of the tower (reference: Qwen3_5VisionRotaryEmbedding, rot_pos_emb and the
+// forward's `emb = torch.cat((rotary_pos_emb, rotary_pos_emb), dim=-1)`): for a gh x gw patch grid
+// (gh, gw = height/16, width/16), per patch in merged-block order, cos and sin over 72 dims laid
+// out as [row frequencies (18) | col frequencies (18) | row frequencies (18) | col frequencies (18)].
+// The vision block rotates the first half of a head against the second (rotate_half), so a patch's
+// row angle pairs dimension i with i + 36 and its col angle pairs 18 + i with 54 + i.
+inline constexpr std::uint32_t kVisionHeadDim = 72;
+struct VisionRotaryTable {
+  std::vector<float> cos;  // [gh * gw * 72]
+  std::vector<float> sin;
+};
+VisionRotaryTable vision_rotary_table(std::uint32_t gh, std::uint32_t gw);
+
 }  // namespace zethus::core::qwen35_vision

@@ -286,6 +286,58 @@ ZT_TEST(hip_qwen_stage, attn_prep_and_core_match_the_host) {
   ZT_CHECK(worst_rel(got_kc, kc_h) < 2.0e-3);
 }
 
+// ABI 1.29: QWEN_ATTN_PREP with ZETHUS_QWEN_ATTN_MROPE on the device matches the host reference - per-row (t, h, w)
+// rope positions after the first KV row (row 0 text-like, rows 1-2 image-style triples), KV rows still p0 + t.
+ZT_TEST(hip_qwen_stage, attn_prep_mrope_matches_the_host) {
+  XorShift rng{4321};
+  const std::int64_t qheads = 16, dim = 256, cap = 64;
+  const std::int64_t T = 3, p0 = 5;
+  const std::size_t qg_n = static_cast<std::size_t>(T * qheads * dim * 2), kv_n = static_cast<std::size_t>(T * (qheads / 4) * dim);
+  std::vector<float> qg(qg_n), k(kv_n), v(kv_n), qk_w(dim * 2);
+  std::vector<float> kc(static_cast<std::size_t>(cap * (qheads / 4) * dim), 0.0f), vc = kc;
+  for (auto& x : qg) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (auto& x : k) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (auto& x : v) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (auto& x : qk_w) x = (static_cast<float>(rng.next() % 201u) - 100.0f) / 500.0f;
+  for (auto& x : kc) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (auto& x : vc) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  const std::vector<float> posv = {5.0f, 0.0f, 5.0f, 5.0f, 5.0f, 5.0f, 5.0f, 6.0f, 5.0f, 6.0f, 5.0f};
+  auto dprep = qwen_desc(ZETHUS_OP_QWEN_ATTN_PREP, T, cap, qheads, dim, 1e-6);
+  dprep.flags = ZETHUS_QWEN_ATTN_MROPE;
+  ZT_CHECK_OK(device().plugin.op_check(dprep));
+
+  std::vector<float> qg_h = qg, k_h = k, kc_h = kc, vc_h = vc;
+  std::vector<float> posv_h(posv);
+  host_run(dprep, {qg_h.data(), k_h.data(), v.data(), qk_w.data(), kc_h.data(), vc_h.data(), posv_h.data()});
+
+  Arena ar;
+  ar.fill(ar.add(qg_n * 4), qg);
+  const std::size_t i_qg = ar.off.size() - 1;
+  ar.fill(ar.add(kv_n * 4), k);
+  const std::size_t i_k = ar.off.size() - 1;
+  ar.fill(ar.add(kv_n * 4), v);
+  const std::size_t i_v = ar.off.size() - 1;
+  ar.fill(ar.add(qk_w.size() * 4), qk_w);
+  const std::size_t i_w = ar.off.size() - 1;
+  ar.fill(ar.add(kc.size() * 4), kc);
+  const std::size_t i_kc = ar.off.size() - 1;
+  ar.fill(ar.add(vc.size() * 4), vc);
+  const std::size_t i_vc = ar.off.size() - 1;
+  ar.fill(ar.add(posv.size() * 4), posv);
+  const std::size_t i_pos = ar.off.size() - 1;
+  ar.upload_all();
+  const BufferRef ops_prep[] = {{&ar.buf, ar.off[i_qg]}, {&ar.buf, ar.off[i_k]},   {&ar.buf, ar.off[i_v]},
+                                {&ar.buf, ar.off[i_w]},  {&ar.buf, ar.off[i_kc]},  {&ar.buf, ar.off[i_vc]}, {&ar.buf, ar.off[i_pos]}};
+  ZT_REQUIRE_OK(device().ctx.op(dprep, ops_prep));
+  ZT_REQUIRE_OK(device().ctx.synchronize());
+  const auto got_qg = ar.read(i_qg, qg_n);
+  const auto got_kc = ar.read(i_kc, kc.size());
+  std::printf("    [hip_qwen_stage] ATTN_PREP MROPE T=%lld p0=%lld: qg miss %.3e, kcache miss %.3e\n", static_cast<long long>(T),
+              static_cast<long long>(p0), worst_rel(got_qg, qg_h), worst_rel(got_kc, kc_h));
+  ZT_CHECK(worst_rel(got_qg, qg_h) < 2.0e-3);
+  ZT_CHECK(worst_rel(got_kc, kc_h) < 2.0e-3);
+}
+
 ZT_TEST(hip_qwen_stage, the_fused_kinds_refuse_malformed_arena_math) {
   {  // a call of more positions than the arenas hold is malformed; scalar is unused since 1.27
     ZT_CHECK_ERR(device().plugin.op_check(qwen_desc(ZETHUS_OP_QWEN_ATTN_PREP, 5, 4, 16, 256, 1e-6, 3.0)), Errc::InvalidArgument);

@@ -415,11 +415,12 @@ class HipOpRunner final : public backend::OpRunner {
                        static_cast<const void*>(o.ptr[4]), static_cast<const void*>(o.ptr[5]), o.ptr[6], o.ptr[7],
                        static_cast<uint32_t>(rows), static_cast<uint32_t>(p.heads), static_cast<uint32_t>(p.head_dim), p.eps);
       case OpKind::QwenAttnPrep:
-        // qg, k (both in place), v, qk_w, kcache, vcache, pos: one block per (position, head-row) (ABI 1.27)
+        // qg, k (both in place), v, qk_w, kcache, vcache, pos: one block per (position, head-row) (ABI 1.27);
+        // flags carries ZETHUS_QWEN_ATTN_MROPE (ABI 1.29: pos = [2 + 3 * rows], per-row (t, h, w) rope positions)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(rows) * (static_cast<std::uint64_t>(p.heads) + p.heads / 4), kMaxBlocks)),
                        o.ptr[0], o.ptr[1], static_cast<const void*>(o.ptr[2]), static_cast<const void*>(o.ptr[3]), o.ptr[4], o.ptr[5],
                        static_cast<const float*>(o.ptr[6]), static_cast<uint32_t>(rows), static_cast<uint32_t>(p.heads),
-                       static_cast<uint32_t>(p.head_dim), static_cast<uint32_t>(cols), p.eps);
+                       static_cast<uint32_t>(p.head_dim), static_cast<uint32_t>(cols), p.eps, static_cast<uint32_t>(p.flags));
       case OpKind::QwenAttnCore:
         // qg, kcache, vcache, attn_out: one block per (position, query head) (ABI 1.26)
         return enqueue(ctx, function.value(), static_cast<std::uint32_t>(std::min<std::uint64_t>(static_cast<std::uint64_t>(rows) * p.heads, kMaxBlocks)), static_cast<const void*>(o.ptr[0]),

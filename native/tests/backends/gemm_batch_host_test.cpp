@@ -218,7 +218,17 @@ ZT_TEST(gemm_batch_host, qwen_stage_descriptor_rules) {
     d = qwen(ZETHUS_OP_QWEN_GDN_HEADS, 3, 8192, 32, 128, 1e-5, 0.0);
     ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
   }
-    zethus_op_desc okc = qwen(ZETHUS_OP_QWEN_GDN_CONV, 3, 8192, 0, 128, 1e-6, 0.0);
+    {  // ABI 1.29: the MROPE flag belongs to QWEN_ATTN_PREP alone, and an undefined bit is rejected
+    zethus_op_desc d = qwen(ZETHUS_OP_QWEN_ATTN_PREP, 3, 64, 16, 256, 1e-6);
+    d.flags = ZETHUS_QWEN_ATTN_MROPE;
+    ZT_CHECK_OK(backend::validate_op_desc(&d));
+    d.flags = 1u << 1;
+    ZT_CHECK_ERR(backend::validate_op_desc(&d), Errc::InvalidArgument);
+    zethus_op_desc c = qwen(ZETHUS_OP_QWEN_ATTN_CORE, 1, 64, 16, 256, 0.0);
+    c.flags = ZETHUS_QWEN_ATTN_MROPE;
+    ZT_CHECK_ERR(backend::validate_op_desc(&c), Errc::InvalidArgument);
+  }
+  zethus_op_desc okc = qwen(ZETHUS_OP_QWEN_GDN_CONV, 3, 8192, 0, 128, 1e-6, 0.0);
   zethus_op_desc okh = qwen(ZETHUS_OP_QWEN_GDN_HEADS, 3, 0, 32, 128, 1e-5, 0.0);
   zethus_op_desc okp = qwen(ZETHUS_OP_QWEN_ATTN_PREP, 3, 64, 16, 256, 1e-6);
   zethus_op_desc oko = qwen(ZETHUS_OP_QWEN_ATTN_CORE, 1, 64, 16, 256, 0.0);
@@ -226,4 +236,94 @@ ZT_TEST(gemm_batch_host, qwen_stage_descriptor_rules) {
   ZT_CHECK_OK(backend::validate_op_desc(&okh));
   ZT_CHECK_OK(backend::validate_op_desc(&okp));
   ZT_CHECK_OK(backend::validate_op_desc(&oko));
+}
+
+// ABI 1.29: QWEN_ATTN_PREP with ZETHUS_QWEN_ATTN_MROPE turns each partial-RoPE pair i by the position of its axis
+// (interleaved mrope, mrope_section [11, 11, 10]: H on i % 3 == 1, W on i % 3 == 2, T otherwise) read from the row's
+// (t, h, w) triple after the call's first KV row, while the KV rows stay the first KV row + t.
+ZT_TEST(gemm_batch_host, qwen_attn_prep_mrope_turns_each_pair_by_its_axis) {
+  XorShift rng{7331};
+  const std::int64_t heads = 16, dim = 256, kv = heads / 4, cap = 64, T = 2, p0 = 9;
+  const std::size_t qg_n = static_cast<std::size_t>(T * heads * dim * 2), kn = static_cast<std::size_t>(T * kv * dim);
+  std::vector<float> qg(qg_n), k(kn), v(kn), qk_w(dim * 2, 1.0f);
+  for (auto& x : qg) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (auto& x : k) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  for (auto& x : v) x = (static_cast<float>(rng.next() % 2001u) - 1000.0f) / 500.0f;
+  const std::size_t cache_n = static_cast<std::size_t>(cap * kv * dim);
+  // Row 0 is a text row (its triple equals the linear position); row 1 an image-style row: t = h = 9, w = 10.
+  const std::uint32_t triple[2][3] = {{9, 9, 9}, {9, 9, 10}};
+
+  zethus_op_desc d = qwen(ZETHUS_OP_QWEN_ATTN_PREP, T, cap, heads, dim, 1e-6);
+  d.flags = ZETHUS_QWEN_ATTN_MROPE;
+  std::vector<float> posv = {static_cast<float>(p0), 0.0f};
+  for (int t = 0; t < 2; ++t) for (int a = 0; a < 3; ++a) posv.push_back(static_cast<float>(triple[t][a]));
+  std::vector<float> qg_m = qg, k_m = k, kc_m(cache_n, 0.0f), vc_m(cache_n, 0.0f);
+  std::vector<void*> ptrs = {qg_m.data(), k_m.data(), v.data(), qk_w.data(), kc_m.data(), vc_m.data(), posv.data()};
+  const auto prob = backend::validate_op_desc(&d);
+  ZT_REQUIRE_OK(prob);
+  backend::OpOperands ops;
+  ops.count = static_cast<std::uint32_t>(ptrs.size());
+  for (std::size_t i = 0; i < ptrs.size(); ++i) ops.ptr[i] = ptrs[i];
+  ZT_REQUIRE_OK(backend::host_op_run(prob.value(), ops));
+
+  // The expectation, computed here: RMS norm (weights 1), then pair i turned by its axis's position.
+  bool ok = true;
+  for (std::int64_t t = 0; t < T; ++t) {
+    for (std::int64_t h = 0; h < heads; ++h) {  // the q halves
+      const float* raw = qg.data() + static_cast<std::size_t>((t * heads + h) * dim * 2);
+      std::vector<float> x(raw, raw + dim);
+      double ss = 0.0;
+      for (float a : x) ss += static_cast<double>(a) * a;
+      const float inv = static_cast<float>(1.0 / std::sqrt(ss / dim + 1e-6));
+      for (auto& a : x) a *= inv;
+      for (int i = 0; i < 32; ++i) {
+        const std::uint32_t axis = i % 3 == 1 ? 1u : (i % 3 == 2 ? 2u : 0u);
+        const double freq = static_cast<double>(triple[t][axis]) / std::pow(1.0e7, static_cast<double>(2 * i) / 64.0);
+        const float c = static_cast<float>(std::cos(freq)), s = static_cast<float>(std::sin(freq));
+        const float a = x[static_cast<std::size_t>(i)], b = x[static_cast<std::size_t>(i + 32)];
+        const float* got = qg_m.data() + static_cast<std::size_t>((t * heads + h) * dim * 2);
+        const float w0 = a * c - b * s, w1 = b * c + a * s;
+        if (std::fabs(got[i] - w0) > 1e-4f * (1.0f + std::fabs(w0))) ok = false;
+        if (std::fabs(got[i + 32] - w1) > 1e-4f * (1.0f + std::fabs(w1))) ok = false;
+      }
+      // the gate half never moves
+      if (qg_m[static_cast<std::size_t>((t * heads + h) * dim * 2) + 256] != raw[256]) ok = false;
+    }
+    for (std::int64_t h = 0; h < kv; ++h) {  // the KV arena rows are the first KV row + t, and carry the roped k
+      const float* raw = k.data() + static_cast<std::size_t>((t * kv + h) * dim);
+      std::vector<float> x(raw, raw + dim);
+      double ss = 0.0;
+      for (float a : x) ss += static_cast<double>(a) * a;
+      const float inv = static_cast<float>(1.0 / std::sqrt(ss / dim + 1e-6));
+      for (auto& a : x) a *= inv;
+      const float* slot = kc_m.data() + static_cast<std::size_t>(((p0 + t) * kv + h) * dim);
+      for (int i = 0; i < 32; ++i) {
+        const std::uint32_t axis = i % 3 == 1 ? 1u : (i % 3 == 2 ? 2u : 0u);
+        const double freq = static_cast<double>(triple[t][axis]) / std::pow(1.0e7, static_cast<double>(2 * i) / 64.0);
+        const float c = static_cast<float>(std::cos(freq)), s = static_cast<float>(std::sin(freq));
+        const float a = x[static_cast<std::size_t>(i)], b = x[static_cast<std::size_t>(i + 32)];
+        const float w0 = a * c - b * s, w1 = b * c + a * s;
+        if (std::fabs(slot[i] - w0) > 1e-4f * (1.0f + std::fabs(w0))) ok = false;
+        if (std::fabs(slot[i + 32] - w1) > 1e-4f * (1.0f + std::fabs(w1))) ok = false;
+      }
+    }
+  }
+  ZT_CHECK(ok);
+  // Without the flag the same call turns every pair by the linear position p0 + t: row 1's H pair (i = 1, pos 10) differs
+  // from the mrope row's (h = 9) - so the flag is what changed the result, and the flagless path is the old one.
+  std::vector<float> qg_p = qg, k_p = k, kc_p(cache_n, 0.0f), vc_p(cache_n, 0.0f);
+  zethus_op_desc plain = qwen(ZETHUS_OP_QWEN_ATTN_PREP, T, cap, heads, dim, 1e-6);
+  std::vector<void*> ptrs_p = {qg_p.data(), k_p.data(), v.data(), qk_w.data(), kc_p.data(), vc_p.data(), posv.data()};
+  const auto prob_p = backend::validate_op_desc(&plain);
+  ZT_REQUIRE_OK(prob_p);
+  backend::OpOperands ops_p;
+  ops_p.count = static_cast<std::uint32_t>(ptrs_p.size());
+  for (std::size_t i = 0; i < ptrs_p.size(); ++i) ops_p.ptr[i] = ptrs_p[i];
+  ZT_REQUIRE_OK(backend::host_op_run(prob_p.value(), ops_p));
+  bool row1_differs = false;
+  for (std::int64_t h = 0; h < heads && !row1_differs; ++h) {
+    const std::size_t base = static_cast<std::size_t>((1 * heads + h) * dim * 2);
+    if (std::fabs(qg_p[base + 1] - qg_m[base + 1]) > 1e-6f) row1_differs = true;
+  }
+  ZT_CHECK(row1_differs);
 }

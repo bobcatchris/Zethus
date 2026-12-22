@@ -133,6 +133,40 @@ SmartSize smart_resize(std::uint32_t height, std::uint32_t width) {
   return SmartSize{static_cast<std::uint32_t>(hb), static_cast<std::uint32_t>(wb)};
 }
 
+VisionRotaryTable vision_rotary_table(std::uint32_t gh, std::uint32_t gw) {
+  const std::uint32_t mw = gw / kMerge;
+  const auto seq_of = [mw](std::uint32_t r, std::uint32_t c) -> std::uint32_t {
+    return ((r / kMerge) * mw + (c / kMerge)) * kMerge * kMerge + (r % kMerge) * kMerge + (c % kMerge);
+  };
+  VisionRotaryTable table;
+  table.cos.assign(static_cast<std::size_t>(gh) * gw * kHeadDim, 0.0F);
+  table.sin.assign(static_cast<std::size_t>(gh) * gw * kHeadDim, 0.0F);
+  // The 18 frequencies of a 36-wide axis table: inv_freq = 1 / theta^(2i / 36).
+  constexpr std::uint32_t kHalf = kHeadDim / 2;
+  std::vector<double> inv_freq(kHalf / 2);
+  for (std::uint32_t i = 0; i < kHalf / 2; ++i) {
+    inv_freq[i] = 1.0 / std::pow(kRopeTheta, static_cast<double>(2 * i) / static_cast<double>(kHalf));
+  }
+  // The reference's layout: rotary_pos_emb per patch is [row(18) | col(18)] (36 dims) and the forward
+  // doubles it, emb = cat((rot, rot)) -> 72 = [row(18) | col(18) | row(18) | col(18)], so dims i and
+  // i + 36 carry the same angle (rotate_half pairs them) and the same holds for 18 + i / 54 + i.
+  for (std::uint32_t r = 0; r < gh; ++r) {
+    for (std::uint32_t c = 0; c < gw; ++c) {
+      float* oc = table.cos.data() + static_cast<std::size_t>(seq_of(r, c)) * kHeadDim;
+      float* os = table.sin.data() + static_cast<std::size_t>(seq_of(r, c)) * kHeadDim;
+      for (std::uint32_t i = 0; i < kHalf / 2; ++i) {
+        const double fr = static_cast<double>(r) * inv_freq[i];
+        const double fc = static_cast<double>(c) * inv_freq[i];
+        oc[i] = oc[kHalf + i] = static_cast<float>(std::cos(fr));
+        os[i] = os[kHalf + i] = static_cast<float>(std::sin(fr));
+        oc[kHalf / 2 + i] = oc[kHalf + kHalf / 2 + i] = static_cast<float>(std::cos(fc));
+        os[kHalf / 2 + i] = os[kHalf + kHalf / 2 + i] = static_cast<float>(std::sin(fc));
+      }
+    }
+  }
+  return table;
+}
+
 struct VisionTower::Impl {
   explicit Impl(host::Context& c) : ctx(c) {}
   host::Context& ctx;
@@ -261,31 +295,7 @@ Result<std::vector<float>> VisionTower::encode(const VisionInput& image) const {
   // ---- 2D rotary per patch in merged order: rot_pos_emb returns [freq(row); freq(col)]
   // flattened (36 + 36 = 72 = head_dim), freq_table[i] = pos * inv_freq repeated pairs.
   // Stored host-side [tokens, 72] for the host rotary apply below.
-  std::vector<float> rot_cos(static_cast<std::size_t>(tokens) * kHeadDim);
-  std::vector<float> rot_sin(static_cast<std::size_t>(tokens) * kHeadDim);
-  {
-    constexpr std::uint32_t kHalf = kHeadDim / 2;  // 36 frequencies pairs per axis table row... 
-    // freq_table has dim = head_dim//2 = 36 columns: inv_freq over arange(0,36,2) -> 18
-    // frequencies, each repeated twice (even/odd) to make 36. emb = [row36; col36] = 72.
-    std::vector<double> inv_freq(kHalf / 2);
-    for (std::uint32_t i = 0; i < kHalf / 2; ++i) {
-      inv_freq[i] = 1.0 / std::pow(kRopeTheta, static_cast<double>(2 * i) / static_cast<double>(kHalf));
-    }
-    for (std::uint32_t r = 0; r < gh; ++r) {
-      for (std::uint32_t c = 0; c < gw; ++c) {
-        float* oc = rot_cos.data() + static_cast<std::size_t>(seq_of(r, c)) * kHeadDim;
-        float* os = rot_sin.data() + static_cast<std::size_t>(seq_of(r, c)) * kHeadDim;
-        for (std::uint32_t i = 0; i < kHalf / 2; ++i) {
-          const double fr = static_cast<double>(r) * inv_freq[i];
-          const double fc = static_cast<double>(c) * inv_freq[i];
-          oc[2 * i] = oc[2 * i + 1] = static_cast<float>(std::cos(fr));
-          os[2 * i] = os[2 * i + 1] = static_cast<float>(std::sin(fr));
-          oc[kHalf + 2 * i] = oc[kHalf + 2 * i + 1] = static_cast<float>(std::cos(fc));
-          os[kHalf + 2 * i] = os[kHalf + 2 * i + 1] = static_cast<float>(std::sin(fc));
-        }
-      }
-    }
-  }
+  const VisionRotaryTable rotary = vision_rotary_table(gh, gw);
 
   // ---- device scratch discipline (the VAE encoder's): b0 holds the stream `cur`; b1..b5
   // are per-op scratch, never live across a call that needs them.
@@ -440,8 +450,8 @@ Result<std::vector<float>> VisionTower::encode(const VisionInput& image) const {
       }
       auto rotate = [&](std::vector<float>& v) {
         for (std::uint32_t t = 0; t < tokens; ++t) {
-          const float* oc = rot_cos.data() + static_cast<std::size_t>(t) * kHeadDim;
-          const float* os = rot_sin.data() + static_cast<std::size_t>(t) * kHeadDim;
+          const float* oc = rotary.cos.data() + static_cast<std::size_t>(t) * kHeadDim;
+          const float* os = rotary.sin.data() + static_cast<std::size_t>(t) * kHeadDim;
           for (std::uint32_t hd = 0; hd < kHeads; ++hd) {
             float* row = v.data() + (static_cast<std::size_t>(t) * kHeads + hd) * kHeadDim;
             std::array<float, kHeadDim> orig{};

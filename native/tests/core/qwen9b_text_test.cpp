@@ -406,6 +406,37 @@ ZT_TEST(qwen35_vision, smart_resize_matches_transformers_table) {
   ZT_CHECK(static_cast<double>(huge.height) * static_cast<double>(huge.width) <= 14.0 * 14.0 * 4.0 * 1280.0 + 1.0);
 }
 
+ZT_TEST(qwen35_vision, rotary_table_follows_the_reference_layout) {
+  using namespace zethus::core::qwen35_vision;
+  // The reference's rot_pos_emb + forward: per patch, pos_ids = (row, col) over the patch grid; the
+  // axis table has 18 frequencies (inv_freq = 1 / 10000^(2i / 36)); rotary_pos_emb per patch is
+  // [row(18) | col(18)] (36) and emb = cat((rot, rot)) gives 72 as [row(18) | col(18) | row(18) | col(18)].
+  // Paired by rotate_half (i with i + 36): dim i and dim i + 36 hold the same row (or col) angle.
+  const std::uint32_t gh = 4, gw = 4;
+  const VisionRotaryTable t = vision_rotary_table(gh, gw);
+  ZT_CHECK_EQ(t.cos.size(), std::size_t(gh * gw * 72));
+  ZT_CHECK_EQ(t.sin.size(), std::size_t(gh * gw * 72));
+  const std::uint32_t mw = gw / 2;
+  bool ok = true;
+  for (std::uint32_t r = 0; r < gh; ++r) {
+    for (std::uint32_t c = 0; c < gw; ++c) {
+      const std::size_t tok = ((r / 2) * mw + (c / 2)) * 4 + (r % 2) * 2 + (c % 2);  // merged-block order
+      for (std::uint32_t i = 0; i < 18; ++i) {
+        const double inv = 1.0 / std::pow(10000.0, static_cast<double>(2 * i) / 36.0);
+        const double fr = static_cast<double>(r) * inv, fc = static_cast<double>(c) * inv;
+        const float* oc = &t.cos[tok * 72];
+        const float* os = &t.sin[tok * 72];
+        auto near = [](float a, double b) { return std::fabs(static_cast<double>(a) - b) <= 1e-5; };
+        if (!near(oc[i], std::cos(fr)) || !near(oc[36 + i], std::cos(fr))) ok = false;
+        if (!near(oc[18 + i], std::cos(fc)) || !near(oc[54 + i], std::cos(fc))) ok = false;
+        if (!near(os[i], std::sin(fr)) || !near(os[36 + i], std::sin(fr))) ok = false;
+        if (!near(os[18 + i], std::sin(fc)) || !near(os[54 + i], std::sin(fc))) ok = false;
+      }
+    }
+  }
+  ZT_CHECK(ok);
+}
+
 namespace {
 host::Context vision_mock_context() {
   static const Result<host::Plugin> plugin = host::Plugin::load(host::plugin_path(ZETHUS_BIN_DIR, "mock"));
@@ -492,6 +523,103 @@ ZT_TEST(qwen35_vision, encodes_a_gradient_to_finite_merged_features) {
     diff += d * d;
   }
   ZT_CHECK(diff > 1.0);
+}
+
+// The tower against the vendored reference (modeling_qwen3_5.Qwen3_5VisionModel, float32 on CPU) on the same
+// 64x64 gradient: tools/ops/gen_qwen35_vision_golden.py wrote the golden (native/tests/data/qwen35_vision_64x64_golden.f32).
+// A wrong rotary layout (the tower's own 2D angles) or any other step drift shows up here at once.
+ZT_TEST(qwen35_vision, the_tower_matches_the_reference_features_on_a_gradient) {
+  using namespace zethus::core::qwen35_vision;
+  const std::filesystem::path dir = vision_checkpoint_dir();
+  if (!std::filesystem::is_regular_file(dir / "Qwen3.5-9B-vision_bf16.safetensors")) {
+    ZT_SKIP("the Qwen3.5 vision checkpoint is not at " + dir.string());
+  }
+  std::filesystem::path root;
+#ifdef ZETHUS_REPO_ROOT_DIR
+  root = std::filesystem::path(ZETHUS_REPO_ROOT_DIR);
+#else
+  root = std::filesystem::current_path();
+#endif
+  const auto gold = read_f32(root / "native/tests/data/qwen35_vision_64x64_golden.f32", 4 * 4096);
+  ZT_REQUIRE(!gold.empty());
+#ifdef _WIN32
+  (void)_putenv_s("ZETHUS_MOCK_MEMORY_MB", "6144");
+#else
+  (void)setenv("ZETHUS_MOCK_MEMORY_MB", "6144", 1);
+#endif
+  host::Context ctx = vision_mock_context();
+  Result<core::qwen35_vision::VisionTower> tower = core::qwen35_vision::VisionTower::create(ctx, dir);
+  ZT_REQUIRE_OK(tower);
+  // The golden's image (tools/ops/gen_qwen35_vision_golden.py): u8 = round(x * 255 / 63), v = u8 / 127.5 - 1 in every channel.
+  core::qwen35_vision::VisionInput img;
+  img.height = 64;
+  img.width = 64;
+  img.rgb.resize(static_cast<std::size_t>(64) * 64 * 3);
+  for (std::uint32_t x = 0; x < 64; ++x) {
+    const int u8 = static_cast<int>(std::lround(static_cast<double>(x) * 255.0 / 63.0));
+    const float v = static_cast<float>(u8) / 127.5F - 1.0F;
+    for (std::uint32_t y = 0; y < 64; ++y) {
+      for (std::size_t c = 0; c < 3; ++c) img.rgb[(static_cast<std::size_t>(y) * 64 + x) * 3 + c] = v;
+    }
+  }
+  Result<std::vector<float>> feats = tower.value().encode(img);
+  ZT_REQUIRE_OK(feats);
+  ZT_CHECK_EQ(feats.value().size(), std::size_t(4 * 4096));
+  double worst_cos = 1.0, worst_rms = 0.0;
+  for (std::size_t tok = 0; tok < 4; ++tok) {
+    std::vector<float> a(feats.value().begin() + static_cast<std::ptrdiff_t>(tok * 4096),
+                         feats.value().begin() + static_cast<std::ptrdiff_t>((tok + 1) * 4096));
+    std::vector<float> b(gold.begin() + static_cast<std::ptrdiff_t>(tok * 4096),
+                         gold.begin() + static_cast<std::ptrdiff_t>((tok + 1) * 4096));
+    const double cs = cosine(a, b);
+    double num = 0.0, den = 0.0;
+    for (std::size_t i = 0; i < 4096; ++i) {
+      num += (static_cast<double>(a[i]) - b[i]) * (static_cast<double>(a[i]) - b[i]);
+      den += static_cast<double>(b[i]) * b[i];
+    }
+    const double rms = std::sqrt(num / (den + 1e-30));
+    std::printf("  vision golden token %zu: cosine %.6f  rel rms %.4f\n", tok, cs, rms);
+    worst_cos = std::min(worst_cos, cs);
+    worst_rms = std::max(worst_rms, rms);
+  }
+  ZT_CHECK(worst_cos > 0.999);
+  ZT_CHECK(worst_rms < 0.05);
+}
+
+// The image prompt's rope positions against Qwen3_5Model.get_rope_index / get_vision_position_ids
+// (mrope_section [11, 11, 10]): text rows linear; image rows (t = the image's first position, h = t + row,
+// w = t + col over the merged grid); text after the image continues at t + max(merge_h, merge_w).
+// (Numbers pinned from the reference method on a toy sequence: 5 text rows, grid 1x4x6 -> 2x3 merged, 4 text rows.)
+ZT_TEST(qwen9b_text, the_image_prefill_plan_follows_the_reference_mrope_positions) {
+  std::uint32_t next = 0;
+  const auto plan = core::qwen9b::vision_rope_plan(5 + 6 + 4, 5, 6, 2, 3, &next);
+  ZT_REQUIRE_EQ(plan.size(), std::size_t(15));
+  const std::uint32_t expect[15][3] = {
+      {0, 0, 0},  {1, 1, 1},  {2, 2, 2},  {3, 3, 3},  {4, 4, 4},
+      {5, 5, 5},  {5, 5, 6},  {5, 5, 7},  {5, 6, 5},  {5, 6, 6},  {5, 6, 7},
+      {8, 8, 8},  {9, 9, 9},  {10, 10, 10}, {11, 11, 11}};
+  for (std::size_t i = 0; i < 15; ++i) {
+    ZT_CHECK_EQ(plan[i].t, expect[i][0]);
+    ZT_CHECK_EQ(plan[i].h, expect[i][1]);
+    ZT_CHECK_EQ(plan[i].w, expect[i][2]);
+  }
+  ZT_CHECK_EQ(next, 12u);  // one past the largest position (11): the first decode token
+  for (std::uint32_t i = 0; i < 32; ++i) {
+    ZT_CHECK_EQ(core::qwen9b::mrope_axis(i), i % 3 == 1 ? 1u : (i % 3 == 2 ? 2u : 0u));
+  }
+  // A taller grid (merged 3 x 2): rows and columns swap roles with merge_h / merge_w.
+  const auto p2 = core::qwen9b::vision_rope_plan(5 + 6 + 4, 5, 6, 3, 2, &next);
+  ZT_REQUIRE_EQ(p2.size(), std::size_t(15));
+  ZT_CHECK_EQ(p2[6].t, 5u);  ZT_CHECK_EQ(p2[6].h, 5u);  ZT_CHECK_EQ(p2[6].w, 6u);
+  ZT_CHECK_EQ(p2[7].t, 5u);  ZT_CHECK_EQ(p2[7].h, 6u);  ZT_CHECK_EQ(p2[7].w, 5u);
+  ZT_CHECK_EQ(p2[10].t, 5u); ZT_CHECK_EQ(p2[10].h, 7u); ZT_CHECK_EQ(p2[10].w, 6u);
+  ZT_CHECK_EQ(p2[11].t, 8u); ZT_CHECK_EQ(p2[11].h, 8u); ZT_CHECK_EQ(p2[11].w, 8u);
+  ZT_CHECK_EQ(next, 12u);
+  // A grid that disagrees with the token count, or a span outside the rows, has no plan.
+  ZT_CHECK(core::qwen9b::vision_rope_plan(15, 5, 6, 2, 2, &next).empty());
+  ZT_CHECK(core::qwen9b::vision_rope_plan(10, 5, 6, 2, 3, &next).empty());
+  ZT_CHECK(core::qwen9b::vision_rope_plan(15, 5, 6, 0, 3, &next).empty());
+  ZT_CHECK(core::qwen9b::vision_rope_plan(15, 5, 6, 2, 0, &next).empty());
 }
 
 // -- Prompt+ rewrite hygiene: the think trace never reaches the image model, and each family's

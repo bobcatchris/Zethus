@@ -1035,7 +1035,9 @@ Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
   const std::int64_t T = p.rows, heads = p.heads, dim = p.head_dim, capacity = p.cols;
   const std::int64_t kv_heads = heads / 4;
   const float eps = p.eps;
-  const float p0 = std::floor(static_cast<const float*>(o.ptr[6])[0]);  // ABI 1.27: the position buffer
+  const float* pos_buf = static_cast<const float*>(o.ptr[6]);
+  const float p0 = std::floor(pos_buf[0]);  // ABI 1.27: the position buffer
+  const bool mrope = p.has(ZETHUS_QWEN_ATTN_MROPE);  // ABI 1.29: each row's (t, h, w) rope position follows the first KV row
   auto* qg = static_cast<float*>(o.ptr[0]);
   auto* k = static_cast<float*>(o.ptr[1]);
   const float* v = static_cast<const float*>(o.ptr[2]);
@@ -1049,8 +1051,15 @@ Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
     const float inv = static_cast<float>(1.0 / std::sqrt(ss / static_cast<double>(dim) + eps));
     for (std::int64_t i = 0; i < dim; ++i) row[i] = row[i] * inv * w[i];  // the engine applies the stored scale as-is
   };
-  const auto rope = [&](float* vec, double pos) {
+  const auto rope = [&](float* vec, std::int64_t t) {
     for (std::int64_t i = 0; i < 32; ++i) {
+      // ABI 1.29: with ZETHUS_QWEN_ATTN_MROPE pair i reads the row's (t, h, w) triple - H on i % 3 == 1, W on
+      // i % 3 == 2, T otherwise (interleaved mrope, mrope_section [11, 11, 10]). Without it the linear row position.
+      double pos = static_cast<double>(p0) + static_cast<double>(t);
+      if (mrope) {
+        const float* trip = pos_buf + 2 + 3 * t;
+        pos = static_cast<double>(trip[i % 3 == 1 ? 1 : (i % 3 == 2 ? 2 : 0)]);
+      }
       const double freq = pos / std::pow(1.0e7, static_cast<double>(2 * i) / 64.0);
       const float c = static_cast<float>(std::cos(freq)), s = static_cast<float>(std::sin(freq));
       const float a = vec[i], b = vec[i + 32];
@@ -1059,16 +1068,15 @@ Status run_qwen_attn_prep(const OpProblem& p, const OpOperands& o) {
     }
   };
   for (std::int64_t t = 0; t < T; ++t) {
-    const double pos = static_cast<double>(p0) + static_cast<double>(t);
     for (std::int64_t h = 0; h < heads; ++h) {
       float* qh = qg + t * heads * dim * 2 + h * dim * 2;
       rms_norm(qh, qn_w);
-      rope(qh, pos);
+      rope(qh, t);
     }
     for (std::int64_t h = 0; h < kv_heads; ++h) {
       float* kh = k + t * kv_heads * dim + h * dim;
       rms_norm(kh, kn_w);
-      rope(kh, pos);
+      rope(kh, t);
       const std::size_t at = (static_cast<std::size_t>(p0 + t) * kv_heads + h) * dim;
       std::memcpy(kcache + at, kh, dim * sizeof(float));
       std::memcpy(vcache + at, v + t * kv_heads * dim + h * dim, dim * sizeof(float));

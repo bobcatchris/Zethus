@@ -42,6 +42,7 @@ std::uint32_t defined_flags(OpKind kind) noexcept {
     case OpKind::DepthToSpace: return kDepthToSpaceFlags;
     case OpKind::HeadRope: return ZETHUS_HEAD_ROPE_NORM;
     case OpKind::ConvertRows: return ZETHUS_CONVERT_AFFINE;
+    case OpKind::QwenAttnPrep: return ZETHUS_QWEN_ATTN_MROPE;
     default: return 0;
   }
 }
@@ -1311,7 +1312,8 @@ Result<std::vector<OpBuffer>> op_buffers(const OpProblem& p) {
       if (Status s = add(buffer("qk_w", DType::F32, {d * 2}, false, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("kcache", DType::F32, {cols, heads / 4, d}, true, -1)); !s.ok()) return std::move(s).take_error();
       if (Status s = add(buffer("vcache", DType::F32, {cols, heads / 4, d}, true, -1)); !s.ok()) return std::move(s).take_error();
-      if (Status s = add(buffer("pos", DType::F32, {1}, false, -1)); !s.ok()) return std::move(s).take_error();
+      // ABI 1.29: with ZETHUS_QWEN_ATTN_MROPE the buffer also carries each row's (t, h, w) rope position
+      if (Status s = add(buffer("pos", DType::F32, {p.has(ZETHUS_QWEN_ATTN_MROPE) ? 2 + 3 * rows : 1}, false, -1)); !s.ok()) return std::move(s).take_error();
       break;
     }
     case OpKind::QwenAttnCore: {

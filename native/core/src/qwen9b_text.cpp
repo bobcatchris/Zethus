@@ -290,6 +290,41 @@ const char* thinking_end_name(ThinkingEnd end) noexcept {
   return "none";
 }
 
+std::uint32_t mrope_axis(std::uint32_t i) noexcept {
+  // Interleaved mrope, mrope_section [11, 11, 10]: H on i % 3 == 1, W on i % 3 == 2, T otherwise.
+  return i % 3 == 1 ? 1u : (i % 3 == 2 ? 2u : 0u);
+}
+
+// The reference get_rope_index / get_vision_position_ids rule for one image span. The image rows take the temporal
+// position of the image's first row plus their row / column in the merged grid; the text after the image continues
+// at that temporal position + the larger grid side (not at the token count).
+std::vector<RopePos> vision_rope_plan(std::size_t total, std::size_t image_start, std::uint32_t image_tokens,
+                                      std::uint32_t merge_h, std::uint32_t merge_w, std::uint32_t* next_decode_pos) {
+  if (merge_h == 0 || merge_w == 0 ||
+      static_cast<std::uint64_t>(merge_h) * static_cast<std::uint64_t>(merge_w) != image_tokens) {
+    return {};
+  }
+  if (image_start > total || image_tokens > total - image_start) return {};
+  std::vector<RopePos> plan(total);
+  const auto first_image = static_cast<std::uint32_t>(image_start);
+  for (std::size_t i = 0; i < image_start; ++i) {
+    const auto p = static_cast<std::uint32_t>(i);
+    plan[i] = RopePos{p, p, p};
+  }
+  for (std::uint32_t k = 0; k < image_tokens; ++k) {
+    plan[image_start + k] = RopePos{first_image, first_image + k / merge_w, first_image + k % merge_w};
+  }
+  const auto after = first_image + std::max(merge_h, merge_w);
+  for (std::size_t i = image_start + image_tokens; i < total; ++i) {
+    const auto p = after + static_cast<std::uint32_t>(i - (image_start + image_tokens));
+    plan[i] = RopePos{p, p, p};
+  }
+  if (next_decode_pos) {
+    *next_decode_pos = after + static_cast<std::uint32_t>(total - image_start - image_tokens);
+  }
+  return plan;
+}
+
 std::string strip_thinking(std::string_view text) {
   std::string out(text);
   // The answer follows the first closing tag: the H3 image families generate their thinking inside
@@ -550,7 +585,9 @@ struct Qwen9bEngine::Impl {
     bool initialized{false};
   };
   std::vector<LayerState> layers;
-  std::uint32_t position{0};
+  std::uint32_t position{0};   // rows consumed: the KV arena row count and the linear text position (no plan row)
+  std::uint32_t rope_next{0};  // the rope position of the next row that has no explicit plan row: a text-only run tracks
+                               // `position`; after an image it is the position the plan's largest row + 1 reached
 
   // The dequantized weight cache (Z-845 item 5): one bf16 copy of every tensor the decoder
   // multiplies, built once, so a token stops re-dequantizing the whole 5.2 GB GGUF per forward
@@ -1218,7 +1255,7 @@ Result<void> q9b_dev_init(Qwen9bEngine::Impl& impl, const GgufFile& file, const 
   d.o_tmp = at; at += fbytes(static_cast<std::uint64_t>(T) * hidden);
   d.o_mlp1 = at; at += fbytes(static_cast<std::uint64_t>(T) * inter);
   d.o_mlp2 = at; at += fbytes(static_cast<std::uint64_t>(T) * inter);
-  d.o_pos = at; at += 16;  // two floats: position of the step's first row (ABI 1.27)
+  d.o_pos = at; at += 16 + fbytes(3ull * T);  // [slot base, 0], then per row its (t, h, w) rope position (ABI 1.29)
   auto wb = impl.context->allocate(at);
   if (!wb) return std::move(wb).take_error();
   d.work = std::make_shared<host::Buffer>(std::move(*wb));
@@ -1254,6 +1291,7 @@ Status q9b_dev_reset(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg) {
   }
   impl.dev->t1_steps = 0;
   impl.position = 0;
+  impl.rope_next = 0;
   return impl.context->synchronize();
 }
 
@@ -1270,9 +1308,12 @@ Result<std::vector<float>> q9b_embed_rows(Qwen9bEngine::Impl& impl, std::span<co
 }
 
 // One enqueued step over T positions. `embed` holds T rows of hidden_size (host embedding lookup),
-// and the last position's logits come back. No other tensor crosses the bus.
+// and the last position's logits come back. No other tensor crosses the bus. `rope_rows` (when set) are the
+// step's rows' (t, h, w) rope positions (an image prefill's plan); without it the rows take the linear positions
+// from `rope_next` (text rows: `rope_next` == `position`). The KV arena rows are always the linear positions.
 Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
-                                        std::span<const float> embed, std::uint32_t T, const CancelFn& cancel) {
+                                        std::span<const float> embed, std::uint32_t T, const CancelFn& cancel,
+                                        const RopePos* rope_rows = nullptr) {
   auto& file = *impl.gguf_file;
   const auto W = [&](const std::string& name) -> const GgufTensorInfo* { return file.index().find(name); };
   if (T == 0 || T > kDevTmax) return make_error(Errc::InvalidArgument, "qwen9b: device step T out of range");
@@ -1286,8 +1327,22 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
   // the direct path untouched.
   bool replay = T == 1 && impl.dev->step_graph != 0;
   if (Status s = dev_upload(impl, *impl.dev->work, impl.dev->o_x, embed); !s.ok()) return std::move(s).take_error();
-  {  // ABI 1.27: the attention stages read the first position from the arena
-    const std::vector<float> posv = {static_cast<float>(impl.position), 0.0f};
+  // ABI 1.27: the attention stages read the first KV row from the arena. ABI 1.29: with the image prompt's
+  // plan, or a decode step past an image (rope_next != position), each row's (t, h, w) rope position rides
+  // after the slot base and the PREP descriptor carries ZETHUS_QWEN_ATTN_MROPE.
+  const bool mrope = rope_rows != nullptr || impl.rope_next != impl.position;
+  {
+    std::vector<float> posv(mrope ? 2u + 3u * T : 2u, 0.0f);
+    posv[0] = static_cast<float>(impl.position);
+    if (mrope) {
+      for (std::uint32_t t = 0; t < T; ++t) {
+        const RopePos rp = rope_rows != nullptr ? rope_rows[t]
+                                                : RopePos{impl.rope_next + t, impl.rope_next + t, impl.rope_next + t};
+        posv[2u + 3u * t + 0u] = static_cast<float>(rp.t);
+        posv[2u + 3u * t + 1u] = static_cast<float>(rp.h);
+        posv[2u + 3u * t + 2u] = static_cast<float>(rp.w);
+      }
+    }
     if (Status ps = impl.context->upload(*impl.dev->work, impl.dev->o_pos,
                                          std::span<const std::byte>(reinterpret_cast<const std::byte*>(posv.data()), posv.size() * sizeof(float))); !ps.ok())
       return std::move(ps).take_error();
@@ -1442,6 +1497,7 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
         zethus_op_desc d = host::make_op_desc();
         d.kind = ZETHUS_OP_QWEN_ATTN_PREP;
         d.dtype = ZETHUS_DTYPE_F32;
+        d.flags = mrope ? ZETHUS_QWEN_ATTN_MROPE : 0u;  // ABI 1.29: per-row (t, h, w) rope positions in the pos buffer
         d.rows = static_cast<std::int64_t>(T);
         d.cols = kDevCap;
         d.heads = kQHeads;
@@ -1569,6 +1625,7 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
   if (timed) std::fprintf(stderr, "[q9b step T=%u] total %.1f ms\n", T,
                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - step_t0).count());
   impl.position += T;
+  if (rope_rows == nullptr) impl.rope_next += T;  // a plan's rows take their own positions; the caller sets rope_next after the prefill
   return out;
 }
 
@@ -1578,19 +1635,22 @@ Result<std::vector<float>> q9b_dev_step(Qwen9bEngine::Impl& impl, const Qwen9bCo
 // One decoder step from a precomputed embedding row (the vision splice feeds the tower's
 // merger rows here; ordinary tokens come through forward_token's lookup).
 Result<std::vector<float>> forward_embed(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
-                                         std::span<const float> embed_row, const CancelFn& cancel);
+                                         std::span<const float> embed_row, const CancelFn& cancel,
+                                         const RopePos* rope_row = nullptr);
 Result<std::vector<float>> forward_token(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
-                                         std::int64_t token, const CancelFn& cancel) {
+                                         std::int64_t token, const CancelFn& cancel,
+                                         const RopePos* rope_row = nullptr) {
   auto& file = *impl.gguf_file;
   const GgufTensorInfo* emb_t = file.index().find("token_embd.weight");
   if (emb_t == nullptr) return make_error(Errc::Corrupt, "qwen9b: token_embd.weight missing");
   auto emb = gguf_embedding_row(file, *emb_t, static_cast<std::uint32_t>(token), cfg.hidden_size);
   if (!emb) return std::move(emb).take_error();
-  return forward_embed(impl, cfg, emb.value(), cancel);
+  return forward_embed(impl, cfg, emb.value(), cancel, rope_row);
 }
 
 Result<std::vector<float>> forward_embed(Qwen9bEngine::Impl& impl, const Qwen9bConfig& cfg,
-                                         std::span<const float> embed_row, const CancelFn& cancel) {
+                                         std::span<const float> embed_row, const CancelFn& cancel,
+                                         const RopePos* rope_row) {
   // Z-845 item 5, the oracle seam: when the caller pins the 1-based prefill position, dump the
   // pre-norm hidden, the post-final-norm hidden (the exact tensor the lm head multiplies) and
   // the logits, so the native prefill can be compared against the real Python engine's capture
@@ -1844,14 +1904,18 @@ Result<std::vector<float>> forward_embed(Qwen9bEngine::Impl& impl, const Qwen9bC
       }
       trace_append("qn", qg);
       trace_append("kn", k);
-      // Partial RoPE: the first 64 of 256 head dims, theta 1e7 (config.rope_parameters).
+      // Partial RoPE: the first 64 of 256 head dims, theta 1e7 (config.rope_parameters). Interleaved mrope
+      // (mrope_section [11, 11, 10]): pair i reads the row's (t, h, w) position by mrope_axis(i). A text row's three
+      // are its linear position; an image row's are the plan's triple (reference get_rope_index).
       {
         constexpr std::uint32_t rotary_dim = 64, half = rotary_dim / 2;
-        const double pos = impl.position;
+        const RopePos rp = rope_row != nullptr ? *rope_row : RopePos{impl.rope_next, impl.rope_next, impl.rope_next};
         for (std::uint32_t h = 0; h < kQHeads + kKVHeads; ++h) {
           float* vec = (h < kQHeads) ? qg.data() + static_cast<std::size_t>(h) * kHeadDim * 2  // [q|gate] interleaved per head
                                      : k.data() + static_cast<std::size_t>(h - kQHeads) * kHeadDim;
           for (std::uint32_t i = 0; i < half; ++i) {
+            const std::uint32_t axis = mrope_axis(i);
+            const double pos = static_cast<double>(axis == 1 ? rp.h : (axis == 2 ? rp.w : rp.t));
             const double freq = pos / std::pow(1.0e7, static_cast<double>(2 * i) / rotary_dim);
             const float c = static_cast<float>(std::cos(freq)), sn = static_cast<float>(std::sin(freq));
             const float a = vec[i], b = vec[i + half];
@@ -1937,6 +2001,7 @@ Result<std::vector<float>> forward_embed(Qwen9bEngine::Impl& impl, const Qwen9bC
   }
 
   ++impl.position;
+  if (rope_row == nullptr) ++impl.rope_next;  // a plan row carries its own rope position; the caller sets rope_next after the prefill
   auto final_norm = q9b_vector(impl, file, "output_norm.weight");
   if (!final_norm) return std::move(final_norm).take_error();
   if (std::getenv("ZETHUS_QWEN9B_DUMP_FINAL")) {
@@ -2100,7 +2165,8 @@ std::size_t nucleus_pick(std::span<const float> logits, float temp, float top_p,
 Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::string_view mode,
                                                   std::string_view family, std::string_view generation_kind,
                                                   const std::vector<float>* image_feats,
-                                                  std::uint32_t image_tokens, std::int64_t seed,
+                                                  std::uint32_t image_tokens, std::uint32_t image_merge_h,
+                                                  std::uint32_t image_merge_w, std::int64_t seed,
                                                   const ProgressCallback& on_progress, const CancelFn& cancel,
                                                   std::optional<std::uint32_t> thinking) {
   if (cancel && cancel()) {
@@ -2156,6 +2222,7 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
   // identical tokens the real Python engine ran for Temp/prompt_enhancer_oracle.npz.
   std::vector<std::int64_t> prefill_ids;
   std::vector<std::span<const float>> pinned_rows;  // per-position embedding overrides (vision)
+  std::size_t image_start = 0;                      // the first <|image_pad|> row when a picture rides
   if (const char* raw_path = std::getenv("ZETHUS_QWEN9B_RAW_IDS")) {
     std::FILE* rf = std::fopen(raw_path, "r");
     if (rf == nullptr) {
@@ -2186,6 +2253,7 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
     push_ids(enc_head.value().ids);
     constexpr std::int64_t kVisionStart = 248053, kVisionEnd = 248054, kImagePad = 248056;
     push_ids(std::span<const std::int64_t>(&kVisionStart, 1));
+    image_start = prefill_ids.size();  // the first <|image_pad|> row: the reference's image mrope base
     for (std::uint32_t i = 0; i < image_tokens; ++i) {
       prefill_ids.push_back(kImagePad);
       pinned_rows.emplace_back(image_feats->data() + static_cast<std::size_t>(i) * config_.hidden_size,
@@ -2209,6 +2277,21 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
       for (std::size_t i = 0; i < prefill_ids.size(); ++i)
         std::fprintf(f, "%lld\n", static_cast<long long>(prefill_ids[i]));
       std::fclose(f);
+    }
+  }
+
+  // The image prompt's rope positions: the reference's interleaved mrope (the image rows on the merged grid, text
+  // linear around them, the text after the image continuing from the image's largest position + 1). A text-only
+  // prompt keeps its linear positions: rope_next tracks position and no plan row is passed.
+  std::vector<RopePos> rope_plan;
+  std::uint32_t next_decode_pos = 0;
+  if (has_image) {
+    rope_plan = vision_rope_plan(prefill_ids.size(), image_start, image_tokens, image_merge_h, image_merge_w,
+                                 &next_decode_pos);
+    if (rope_plan.size() != prefill_ids.size()) {
+      return make_error(Errc::InvalidArgument, "qwen9b: the image grid (" + std::to_string(image_merge_h) + " x " +
+                                                    std::to_string(image_merge_w) +
+                                                    ") does not match the prompt's image rows");
     }
   }
 
@@ -2300,7 +2383,8 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
         owned = std::move(rows).value();
         chunk = owned;
       }
-      auto step = q9b_dev_step(*impl_, config_, chunk, static_cast<std::uint32_t>(n), cancel);
+      auto step = q9b_dev_step(*impl_, config_, chunk, static_cast<std::uint32_t>(n), cancel,
+                               has_image ? rope_plan.data() + i : nullptr);
       if (!step) return std::move(step).take_error();
       logits = std::move(step).value();
       i += n;
@@ -2309,13 +2393,16 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_impl(std::string_view prompt, std::
     for (std::size_t i = 0; i < prefill_ids.size(); ++i) {
       if (cancel && cancel()) return make_error(Errc::Cancelled, "qwen9b: prompt enhancement cancelled");
       const bool pinned = i < pinned_rows.size() && !pinned_rows[i].empty();
+      const RopePos* rope_row = has_image ? &rope_plan[i] : nullptr;
       Result<std::vector<float>> step = pinned
-          ? forward_embed(*impl_, config_, pinned_rows[i], cancel)
-          : forward_token(*impl_, config_, prefill_ids[i], cancel);
+          ? forward_embed(*impl_, config_, pinned_rows[i], cancel, rope_row)
+          : forward_token(*impl_, config_, prefill_ids[i], cancel, rope_row);
       if (!step) return std::move(step).take_error();
       logits = std::move(step).value();
     }
   }
+  // The decode continues from the prompt's largest rope position + 1 (after an image that is not the row count).
+  if (has_image) impl_->rope_next = next_decode_pos;
 
   // The decode: the loop is the token state's (detail::decode_rewrite) and the forward is the device stage's or the host's.
   const detail::RewriteForward forward = [&](std::int64_t token) -> Result<std::vector<float>> {
@@ -2361,7 +2448,7 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt(std::string_view prompt, std
                                                    std::string_view family, std::string_view generation_kind,
                                                    std::int64_t seed, const ProgressCallback& on_progress,
                                                    const CancelFn& cancel, std::optional<std::uint32_t> thinking) {
-  return enhance_impl(prompt, mode, family, generation_kind, nullptr, 0, seed, on_progress, cancel, thinking);
+  return enhance_impl(prompt, mode, family, generation_kind, nullptr, 0, 0, 0, seed, on_progress, cancel, thinking);
 }
 
 Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt_with_image(std::string_view prompt, std::string_view mode,
@@ -2426,8 +2513,9 @@ Result<EnhanceOutcome> Qwen9bEngine::enhance_prompt_with_image(std::string_view 
   if (feats.value().size() != static_cast<std::size_t>(image_tokens) * config_.hidden_size) {
     return make_error(Errc::Corrupt, "qwen9b: the vision tower returned the wrong feature count");
   }
-  return enhance_impl(prompt, mode, family, generation_kind, &feats.value(), image_tokens, seed, on_progress,
-                      cancel, thinking);
+  const std::uint32_t merge_h = size.height / 32, merge_w = size.width / 32;  // the merged grid of the vision rows
+  return enhance_impl(prompt, mode, family, generation_kind, &feats.value(), image_tokens, merge_h, merge_w, seed,
+                      on_progress, cancel, thinking);
 }
 
 Result<EnhanceOutcome> Qwen9bEngine::rewrite(const RewriteJob& job) {

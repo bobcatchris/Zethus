@@ -184,6 +184,11 @@
  *        run the recurrent layer's conv/norm/scan/norm-gate over T positions, ATTN_PREP and
  *        ATTN_CORE its QK-norm/RoPE/KV-append and causal attention. All F32 only, no descriptor
  *        layout or function table change.
+ *   1.29 QWEN_ATTN_PREP gains the ZETHUS_QWEN_ATTN_MROPE flag: the Qwen3.5 text decoder's interleaved
+ *        mrope (mrope_section [11, 11, 10]) for a prompt that carries an image, where a row's rope
+ *        position is no longer its KV row. With the flag the pos buffer is F32 [2 + 3 * rows]: pos[0]
+ *        is the call's first KV row (as without it) and every row's (t, h, w) rope position follows at
+ *        pos[2 + 3 * t + 0..2]. No descriptor layout or function table change.
  */
 #ifndef ZETHUS_ABI_BACKEND_H
 #define ZETHUS_ABI_BACKEND_H
@@ -196,7 +201,7 @@ extern "C" {
 #endif
 
 #define ZETHUS_ABI_VERSION_MAJOR 1u
-#define ZETHUS_ABI_VERSION_MINOR 28u
+#define ZETHUS_ABI_VERSION_MINOR 29u
 
 #if defined(_WIN32)
 #define ZETHUS_EXPORT __declspec(dllexport)
@@ -1077,6 +1082,11 @@ typedef struct zethus_gemm_report {
  *                  vcache  F32 [cols, 4, head_dim]  the same
  *                  pos     F32 [1]                  the position of the call's FIRST row (the step
  *                                                   graph replays the same descriptor with a new value)
+ *                With ZETHUS_QWEN_ATTN_MROPE (ABI 1.29) in flags, pos is F32 [2 + 3 * rows]: pos[0] is the call's first KV row
+ *                (trunc, as above) and every row's 3D rope position (t, h, w) follows at pos[2 + 3 * t + 0..2]. Frequency pair
+ *                i (0 <= i < head rot dim / 2) reads h when i % 3 == 1, w when i % 3 == 2 and t otherwise (interleaved mrope,
+ *                mrope_section [11, 11, 10]); the KV rows are still pos[0] + t. Without the flag pos[0] is both the first KV
+ *                row and every row's (linear) rope position, as before.
  *                For row t with pos = trunc(pos[0]) + t: each query head's 256-wide q half and each kv head's k row
  *                get RMSNorm x * rsqrt(mean(x^2) + eps) * w (the checkpoint stores the final scales, as GDN's
  *                gated norm does), then partial RoPE over the first 64 dims:
@@ -1346,7 +1356,9 @@ enum {
   /* ABI 1.11 */
   ZETHUS_HEAD_ROPE_NORM = 1u << 0,
   /* ABI 1.14 */
-  ZETHUS_CONVERT_AFFINE = 1u << 0
+  ZETHUS_CONVERT_AFFINE = 1u << 0,
+  /* ABI 1.29 */
+  ZETHUS_QWEN_ATTN_MROPE = 1u << 0, /* QWEN_ATTN_PREP: pos is F32 [2 + 3 * rows], per-row (t, h, w); pair i reads h on i % 3 == 1, w on i % 3 == 2, t otherwise */
 };
 
 #define ZETHUS_OP_MAX_BUFFERS 8u

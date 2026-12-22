@@ -48,6 +48,7 @@ constexpr uint32_t kL2Clamp = 1u << 6;  // ABI 1.17: divide by max(L2 norm, eps)
 constexpr uint32_t kLayerNorm = 1u << 7;  // mean-subtracted LayerNorm: (x - mean) / sqrt(var + eps)
 constexpr uint32_t kHeadRopeNorm = 1u << 0;  // ABI 1.11: HEAD_ROPE's flag, the head's RMS norm with a weight before the rotation
 constexpr uint32_t kConvertAffine = 1u << 0;  // ABI 1.14: CONVERT_ROWS' flag, x * factor[c] + shift[c] before the rounding to the result's type
+constexpr uint32_t kQwenAttnMrope = 1u << 0;  // ABI 1.29: QWEN_ATTN_PREP's flag, per-row (t, h, w) rope positions after the first KV row
 
 // ------------------------------------------------------------------------------------------------ storage types
 
@@ -1732,9 +1733,10 @@ ZETHUS_KERNEL void zethus_qwen_gdn_heads_f32(const void* qkv, const void* z, con
 // (i, i+32)); the k row and the v row then append to the arenas at the position's row.
 ZETHUS_KERNEL void zethus_qwen_attn_prep_f32(void* qg, void* k, const void* v, const void* qk_w, void* kcache,
                                              void* vcache, const float* pos, uint32_t t_rows, uint32_t heads, uint32_t dim,
-                                             uint32_t capacity, float eps) {
+                                             uint32_t capacity, float eps, uint32_t flags) {
   __shared__ float scratch[8];
   const int32_t p0 = static_cast<int32_t>(floorf(pos[0]));  // ABI 1.27: the position buffer
+  const bool mrope = (flags & kQwenAttnMrope) != 0u;        // ABI 1.29: pos = [2 + 3 * rows], per-row (t, h, w) rope positions
   const uint32_t kv = heads / 4u;
   const uint32_t unit = blockIdx.x;                 // t * (heads + kv) + r
   const uint32_t per = heads + kv;
@@ -1761,8 +1763,13 @@ ZETHUS_KERNEL void zethus_qwen_attn_prep_f32(void* qg, void* k, const void* v, c
   // partial RoPE over the first 64 dims; only lanes under 32 on each side of a pair move, and the pair
   // lives in one thread (i and i+32 of the same head), so read the partner from shared after the store.
   if (tid < 32u) {
-    const double pos = static_cast<double>(p0) + static_cast<double>(t);
-    const double freq = pos / pow(1.0e7, static_cast<double>(2 * tid) / 64.0);
+    double rope_pos = static_cast<double>(p0) + static_cast<double>(t);
+    if (mrope) {
+      // Interleaved mrope (mrope_section [11, 11, 10]): H on i % 3 == 1, W on i % 3 == 2, T otherwise.
+      const float* trip = pos + 2u + 3u * t;
+      rope_pos = static_cast<double>(trip[tid % 3u == 1u ? 1u : (tid % 3u == 2u ? 2u : 0u)]);
+    }
+    const double freq = rope_pos / pow(1.0e7, static_cast<double>(2 * tid) / 64.0);
     const float c = static_cast<float>(cos(freq)), sn = static_cast<float>(sin(freq));
     const float a = row[tid], b = row[tid + 32u];
     row[tid] = a * c - b * sn;

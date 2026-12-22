@@ -62,6 +62,25 @@ inline constexpr std::uint32_t kMaxThinkingTokens = 512;
 // Brief thinking: the allowance the Krea 2 routes are meant to run by default (rewrite_budget_for says when they do).
 inline constexpr std::uint32_t kBriefThinkingTokens = 64;
 
+// The 3D rope position of one prefill row under Qwen3.5's interleaved mrope (mrope_section [11, 11, 10], the reference's
+// get_rope_index / get_vision_position_ids). A text token carries its linear position on all three axes; an image token
+// carries the image's first position as its temporal coordinate and its row / column in the merged grid as height and
+// width. After an image the text position advances by the larger grid side, not by the token count.
+struct RopePos {
+  std::uint32_t t{0}, h{0}, w{0};
+};
+
+// Which axis a partial-rotary frequency pair i (0 <= i < 32) reads: 0 temporal, 1 height, 2 width (mrope_section [11, 11, 10]:
+// H on i % 3 == 1, W on i % 3 == 2, T otherwise).
+std::uint32_t mrope_axis(std::uint32_t i) noexcept;
+
+// The rope positions of a prefill of `total` rows that carries one image span: `image_tokens` image rows starting at
+// `image_start` over a merged grid of `merge_h` x `merge_w` (image_tokens == merge_h * merge_w). `next_decode_pos`, when
+// given, receives the position the first decode token takes: one past the plan's largest position. An empty plan is
+// returned when the span does not fit the rows or the grid does not match the token count.
+std::vector<RopePos> vision_rope_plan(std::size_t total, std::size_t image_start, std::uint32_t image_tokens,
+                                      std::uint32_t merge_h, std::uint32_t merge_w, std::uint32_t* next_decode_pos);
+
 struct EnhanceOutcome {
   std::string text;
   double duration_seconds{0.0};
@@ -194,10 +213,12 @@ class Qwen9bEngine {
   struct Impl;
 
  private:
-  // Shared rewrite body; image_feats (nullable) splice vision rows into the prefill.
+  // Shared rewrite body; image_feats (nullable) splice vision rows into the prefill. `image_merge_h` / `image_merge_w`
+  // are the image's merged grid (its vision rows laid over merge_h rows x merge_w columns), for the mrope plan.
   Result<EnhanceOutcome> enhance_impl(std::string_view prompt, std::string_view mode, std::string_view family,
                                       std::string_view generation_kind, const std::vector<float>* image_feats,
-                                      std::uint32_t image_tokens, std::int64_t seed,
+                                      std::uint32_t image_tokens, std::uint32_t image_merge_h,
+                                      std::uint32_t image_merge_w, std::int64_t seed,
                                       const ProgressCallback& on_progress, const CancelFn& cancel,
                                       std::optional<std::uint32_t> thinking);
 
